@@ -104,9 +104,10 @@ uv run python scripts/run_taa.py
 
 ```bash
 make lint           # ruff check + format --check
-make typecheck      # mypy src/
+make typecheck      # mypy src/ scripts/, 이어서 mypy run.py
 ```
 
 패키지 관리는 **uv**(`uv.lock`)다. `pip install` 하지 않는다. 코드는
-`src/opt_portfolio/` 아래 `factor/`·`taa/`·`strategies/` 로 나뉘고 `analysis/`·`core/`
-를 공유한다.
+`src/opt_portfolio/` 아래 팩터 엔진 `factor/`, TAA `taa/`, 기존 VAA(`strategies/`·`analysis/`·
+`core/`·`ui/`)로 나뉜다. 서브시스템끼리 공유하는 것은 `analysis/metrics.py`·`analysis/risk.py`·
+`utils/visualization.py`·`constants.py`·`settings.py` 뿐이다 — [`ARCHITECTURE.md`](../ARCHITECTURE.md).
