@@ -17,12 +17,24 @@
 from __future__ import annotations
 
 import argparse
+import math
 import warnings
 from pathlib import Path
 
 import pandas as pd
+from pandas.errors import PerformanceWarning
 
-warnings.filterwarnings("ignore")
+# 전역 "ignore" 는 pandas 의 silent-downcasting·pct_change pad 경고까지 숨겼다 — 이 레포의
+# 조용한 절단 신호다(A 3-10). 결측 많은 횡단면에서 매번 나는 numpy 수치 경고만 끈다.
+for _numeric_noise in (
+    "Mean of empty slice",
+    "All-NaN slice encountered",
+    "invalid value encountered",
+    "divide by zero encountered",
+    "Degrees of freedom <= 0",
+):
+    warnings.filterwarnings("ignore", message=_numeric_noise, category=RuntimeWarning)
+warnings.filterwarnings("ignore", category=PerformanceWarning)
 
 import opt_portfolio.factor.library  # noqa: F401,E402  (레지스트리 등록)
 from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402
@@ -45,11 +57,14 @@ def evaluate(
     dates: pd.DatetimeIndex,
     fwd: pd.DataFrame,
     n_quantiles: int,
+    horizon: int = TRADING_DAYS_PER_MONTH,
 ) -> dict[str, str | float]:
     """한 팩터의 IC · 10분할 · 회전율.
 
-    팩터 점수를 월말 그리드로 ffill 한 뒤 rank IC(21일 기준 요약), 분위 분석,
-    횡단면 순위 변화로 잰 회전율을 계산하고 ``PROMOTION`` 기준 통과 여부를 표시한다.
+    팩터 점수를 월말 그리드로 ffill 한 뒤 rank IC, 분위 분석, 횡단면 순위 변화로 잰
+    회전율을 계산하고 ``PROMOTION`` 기준 통과 여부를 표시한다. IC·스프레드 t 의 겹침
+    배수는 보유기간 ÷ 월간 그리드 간격이다 — 21일 보유면 1(예전에는 IC 요약에 21 을
+    넘겨 t 가 √21 배 작았다, IC-5).
 
     Args:
         ctx: 일별 패널을 평가할 컨텍스트.
@@ -57,14 +72,16 @@ def evaluate(
         dates: 평가 날짜(월말 그리드).
         fwd: ``dates`` × ticker 선행 수익률.
         n_quantiles: 분위 수(기본 사용값 10).
+        horizon: ``fwd`` 의 보유기간(거래일).
 
     Returns:
         결과 한 행. ``factor``·``category``·``ic``·``ic_ir``·``spread``(%)·``spread_t``·
         ``mono``·``turnover``·``coverage``(0~1)와 승격 기준을 모두 넘으면 ``"✓"`` 인 ``pass``.
     """
     panel = spec.score_panel(ctx, dates)
-    ic = summarize_ic(rank_ic(panel, fwd), horizon=TRADING_DAYS_PER_MONTH)
-    q = analyze_quantiles(panel, fwd, n_quantiles=n_quantiles)
+    overlap = max(1, math.ceil(horizon / TRADING_DAYS_PER_MONTH))
+    ic = summarize_ic(rank_ic(panel, fwd), horizon=overlap)
+    q = analyze_quantiles(panel, fwd, n_quantiles=n_quantiles, horizon=horizon)
     turnover = float(panel.rank(axis=1, pct=True).diff().abs().mean().mean())
     passed = (
         abs(q.spread_t) >= PROMOTION["spread_t"]
@@ -128,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     rows, skipped = [], []
     for i, spec in enumerate(specs, 1):
         try:
-            rows.append(evaluate(ctx, spec, dates, fwd, args.quantiles))
+            rows.append(evaluate(ctx, spec, dates, fwd, args.quantiles, args.horizon))
         except Exception as exc:  # noqa: BLE001 — 한 팩터 실패로 연구소가 멈추지 않는다
             skipped.append((spec.name, type(exc).__name__))
         if i % 25 == 0:

@@ -92,14 +92,33 @@ class TestForwardReturnsAt:
         pd.testing.assert_frame_equal(new, old, check_exact=True)
 
     def test_edge_cases_are_actually_exercised(self) -> None:
-        """비교가 NaN 끼리만 맞는 것이 아님을 확인 — inf·NaN·유한값이 모두 나온다."""
+        """비교가 NaN 끼리만 맞는 것이 아님을 확인 — 0 진입가·NaN·유한값이 모두 나온다.
+
+        IC-6 이후 진입가 0 이 만드는 ±inf 는 NaN 이다(예전에는 inf 가 나오는지를 확인했다).
+        """
         close = _close_with_edge_cases()
         dates = close.index[[0, 3, 11, 14, 19, 20, 24, 30, 36, 39]]
         vals = forward_returns_at(close, dates, 1).to_numpy()
 
-        assert np.isinf(vals).any()  # ZEROCO 진입가 0
+        assert close.iloc[15, 1] == 0.0 and dates[3] == close.index[14]  # ZEROCO 진입가 0
+        assert np.isnan(vals[3, 1])  # ±inf 가 아니라 NaN
+        assert not np.isinf(vals).any()
         assert np.isnan(vals).any()  # 결측·0/0·폐지·끝 범위
         assert np.isfinite(vals).any()
+
+    @pytest.mark.parametrize("horizon", [1, 3, 5])
+    def test_delisting_tail_matches_definition(self, horizon: int) -> None:
+        """IC-2: 폐지 청산이 실제로 일어나는 날짜에서도 정의와 비트 동일하다."""
+        close = _close_with_edge_cases()
+        dates = close.index[20:26]  # DELIST 의 마지막 관측(24) 직전·직후
+        new = forward_returns_at(close, dates, horizon)
+        old = forward_returns(close, horizon).reindex(dates)
+
+        pd.testing.assert_frame_equal(new, old, check_exact=True)
+        # 신호 22 → 진입 23, 청산 23+h ≥ 24. h > 1 이면 폐지 꼬리라 마지막 관측가(24)로 청산
+        # (예전 정의는 NaN — 폐지 종목이 IC 에서 빠졌다)
+        expected = close.iloc[24, 2] / close.iloc[23, 2] - 1.0
+        assert new.loc[close.index[22], "DELIST"] == expected
 
     def test_whole_calendar(self) -> None:
         close = _close_with_edge_cases()
