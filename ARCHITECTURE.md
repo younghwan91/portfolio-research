@@ -28,7 +28,10 @@ allocator kept for reference.
 
 **Isolation rule** (`CLAUDE.md`): new factor code goes only under `factor/`; the VAA
 modules are preserved as they are. The modules meant to be shared are
-`analysis/metrics.py`, `analysis/risk.py` and `utils/visualization.py`. TAA is the one
+`analysis/metrics.py`, `analysis/risk.py` and `utils/visualization.py`, plus two
+stdlib-only modules any subsystem may import: `constants.py` (market conventions such as
+`TRADING_DAYS_PER_YEAR`, `BPS_PER_UNIT`, `RISK_FREE_RATE`) and `settings.py`
+(environment variables and API keys, see §4.4). TAA is the one
 exception: `taa/` may import `factor.research.overfitting` (DSR, PBO). No other
 cross-subsystem import is allowed, in any direction. Section 3 lists the imports that
 actually cross subsystem lines.
@@ -182,20 +185,23 @@ Internal imports, collected from the `from`/`import` lines under `src/opt_portfo
 ```text
 opt_portfolio/__init__.py → analysis.backtest, analysis.risk, core.cache, core.portfolio,
                             strategies.momentum, strategies.vaa
-config.py                 → (none)
+constants.py, settings.py → (none)                            ← shared, stdlib only
+config.py                 → constants (re-exports RISK_FREE_RATE)
 utils/                    → (none internal)
 core/                     → config
 strategies/               → config, core.cache                (momentum, vaa, ou_process)
 analysis/                 → config, core.cache, strategies.momentum, strategies.ou_process
-                            (metrics, risk → config only)
+                            (metrics → constants; risk → config only)
 ui/cli.py                 → analysis.backtest, config, core.cache, core.portfolio,
                             strategies.momentum, strategies.vaa
 taa/evaluate.py           → factor.research.overfitting         ← the allowed exception
 taa/ (rest)               → taa only  (backtest → signals, strategy; registry → strategy)
-factor/                   → config (RISK_FREE_RATE)              ← see note 1
+                            plus constants (backtest: BPS_PER_UNIT)
+factor/                   → constants, settings                  ← see note 1
+  data/limits.py          → (none)
   data/provider.py        → data.schema
-  data/sharadar.py        → data.provider, data.schema
-  data/fmp.py             → (none)
+  data/sharadar.py        → data.limits, data.provider, data.schema, settings
+  data/fmp.py             → data.limits, settings
   data/store.py           → data.schema, dsl.context
   dsl/context.py          → data.schema, dsl.expr
   dsl/expr.py             → dsl.context (TYPE_CHECKING only)
@@ -205,32 +211,35 @@ factor/                   → config (RISK_FREE_RATE)              ← see note 
   universe/filters.py     → dsl.context, dsl.expr, library._composites, universe.sectors
   portfolio/score.py      → dsl.registry
   portfolio/weights.py    → portfolio.covariance
-  backtest/engine.py      → config, backtest.costs, portfolio.weights
-  optimize/walkforward.py → config, optimize.search, research.overfitting
+  backtest/engine.py      → constants, backtest.costs, portfolio.weights
+  optimize/walkforward.py → constants, optimize.search, research.overfitting
   research/quantiles.py   → research.ic;  regime.py → research.ic (lazy)
   research/selection.py   → research.ic, portfolio.score (lazy)
   pipeline.py             → backtest.engine, backtest.timing, dsl.context, dsl.registry,
                             optimize.search, optimize.walkforward, portfolio.score,
                             universe.filters; research.ic/regime/selection (lazy)
-  holdings.py             → backtest.engine (MIN_COV_OBS, _select), portfolio.weights
+  holdings.py             → backtest.engine (MIN_COV_OBS, _select), io_schema,
+                            portfolio.weights
+  io_schema.py            → (none internal)
+  config_schema.py        → pipeline (StrategyConfig, _BT_KEYS), optimize.search
   report.py               → backtest.engine, optimize.walkforward
-  cli.py                  → backtest.costs, backtest.engine, data.store, dsl.registry,
-                            pipeline, universe.filters; lazy: library, data.sharadar,
-                            research.ic/quantiles/overfitting, report, holdings, optimize.*
+  cli.py                  → config_schema, data.store, dsl.registry, io_schema, pipeline;
+                            lazy: library, data.sharadar, research.ic/quantiles/overfitting,
+                            report, holdings, optimize.*
   tui.py                  → cli (cmd_holdings, cmd_backtest, _open_existing; lazy)
 scripts/run_taa.py        → taa.data, taa.evaluate, taa.registry, factor.research.overfitting
-scripts/strategy_search_cost.py → factor.research.overfitting
-scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures}.py → factor.*
+scripts/strategy_search_cost.py → constants, factor.io_schema, factor.research.overfitting
+scripts/make_readme_charts.py   → factor.io_schema
+scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures}.py
+                                → constants / settings, factor.*
 ```
 
 **Imports that cross the isolation boundary**
 
-1. `factor/backtest/engine.py:26` and `factor/optimize/walkforward.py:32` import
-   `RISK_FREE_RATE` from `opt_portfolio.config`, the VAA configuration module. The
-   shared list does not include `config.py`. This keeps the factor engine's Sharpe
-   convention the same as `analysis/metrics.py` (which imports the same constant), but
-   it is an undocumented shared dependency. Either add `config.RISK_FREE_RATE` to the
-   shared list or move the constant.
+1. `RISK_FREE_RATE` now lives in the shared `constants.py`. `factor/backtest/engine.py`,
+   `factor/optimize/walkforward.py` and `analysis/metrics.py` import it from there, and
+   `config.RISK_FREE_RATE` re-exports the same value for the VAA modules and old
+   callers. The factor engine no longer imports `opt_portfolio.config`.
 2. Load-time coupling: `opt_portfolio/__init__.py` eagerly imports the VAA stack
    (`analysis.backtest`, `core.cache` → `yfinance`, `duckdb`). Every
    `import opt_portfolio.factor…` or `opt_portfolio.taa…` runs that first. No factor
@@ -247,9 +256,9 @@ scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures
 
 | Source | Module | Base URL | Auth | Pagination / limits | Timeout / retry |
 |---|---|---|---|---|---|
-| Sharadar direct (default) | `factor/data/sharadar.py` | `https://api.sharadar.com/v1.0/data/{slug}` (slugs in `_DIRECT_TABLES`: `fundamentals`, `sep`, `daily`, `sf2`, `sf3a`, `tickers`, `actions`, `sp500`) | `api_key` query param | No cursor. Requests are always split into ticker chunks (`_DIRECT_CHUNK`: SEP/DAILY 5, others 30, hard cap `MAX_TICKERS_PER_REQUEST = 30`). Pages go oldest to newest with `sort=date.asc`, `limit=page_size` (10,000) and `from=<last date>`. Raises `TruncatedDataError` on 500 pages, on a single day that overflows a page, or on a full page for date-less TICKERS. `actions`/`sp500` are unfiltered but always send `from` (default `1990-01-01`). | `requests.get(timeout=60)`; tenacity retries `TransientAPIError` (HTTP 429/5xx) up to 5 attempts, `wait_exponential(multiplier=2, max=60)` |
+| Sharadar direct (default) | `factor/data/sharadar.py` | `https://api.sharadar.com/v1.0/data/{slug}` (slugs in `_DIRECT_TABLES`: `fundamentals`, `sep`, `daily`, `sf2`, `sf3a`, `tickers`, `actions`, `sp500`) | `api_key` query param | No cursor. Requests are always split into ticker chunks (`_DIRECT_CHUNK`: SEP/DAILY 5, others 30, hard cap `MAX_TICKERS_PER_REQUEST = 30`). Pages go oldest to newest with `sort=date.asc`, `limit=page_size` (`SHARADAR_PAGE_LIMIT` = 10,000) and `from=<last date>`. Raises `TruncatedDataError` on `MAX_PAGES_PER_QUERY` (500) pages, on a single day that overflows a page, or on a full page for date-less TICKERS. `actions`/`sp500` are unfiltered but always send `from` (default `1990-01-01`). | `requests.get(timeout=HTTP_TIMEOUT_S)` = (10, 60) s connect/read; tenacity retries `TransientAPIError` (HTTP 429/5xx) up to `RETRY_MAX_ATTEMPTS` = 5 attempts, `wait_exponential(multiplier=2, max=60)`. All of these live in `factor/data/limits.py` |
 | Nasdaq Data Link (fallback, `--api ndl`) | same | `https://data.nasdaq.com/api/v3/datatables/SHARADAR/{table}.json` | `api_key` query param | Cursor: `qopts.per_page` = page_size, `qopts.cursor_id` ← `meta.next_cursor_id` | same `_fetch` retry |
-| FMP (auxiliary) | `factor/data/fmp.py` (`FMPProvider`) | `https://financialmodelingprep.com` — `/api/v4/short-interest`, `/api/v3/analyst-estimates/{ticker}` | `apikey` query param | One request per ticker, no paging. Estimates get `datekey` = snapshot date (no backfill). **No CLI path calls it**, so the `estimates` table stays empty. | `timeout=60`; same 5-attempt retry |
+| FMP (auxiliary) | `factor/data/fmp.py` (`FMPProvider`) | `https://financialmodelingprep.com` — `/api/v4/short-interest`, `/api/v3/analyst-estimates/{ticker}` | `apikey` query param | One request per ticker, no paging. Estimates get `datekey` = snapshot date (no backfill). **No CLI path calls it**, so the `estimates` table stays empty. | same `limits.py` timeout and 5-attempt retry |
 | yfinance (VAA only) | `core/cache.py`, `strategies/momentum.py`, `core/portfolio.py` | via `yfinance` library | none | Incremental: only missing date ranges (`DataCache.get_incremental_data`) | `_download_with_retry`: 3 attempts, `wait_exponential(multiplier=2, min=2, max=30)` |
 
 Bulk files (no network): Sharadar bulk CSV zips, loaded with
@@ -258,7 +267,8 @@ The funds (SFP) zip is read by `taa/data.py` and `scripts/ensure_benchmark.py`.
 
 ### 4.2 Database: `PITStore` (DuckDB, e.g. `us.duckdb`)
 
-Schema DDL in `PITStore._init_schema`. Field columns come from `schema.FIELDS`. All are
+Schema DDL in `PITStore._init_schema`. Field columns come from `schema.FIELDS`; the upsert
+keys below are `store.TABLE_KEYS` (the DDL has no PRIMARY KEY). Field columns are all
 `DOUBLE`, except `tickers` meta, which is `VARCHAR`.
 
 | Table | Key | Key / PIT columns | Filled by |
@@ -300,8 +310,9 @@ The VAA cache (`core/cache.py`) is a separate DuckDB file with tables `price_dat
 | `--store <file>.duckdb` | in/out | `PITStore`. Gitignored (`*.duckdb`) |
 | Sharadar bulk `*.csv.zip` (SF1, SEP, DAILY, TICKERS, ACTIONS, SP500, SFP funds) | in | `SharadarProvider.load_csv`, `taa/data.py` (`DEFAULT_ZIP`, a fixed path under the home directory; override with `zip_path`), `scripts/ensure_benchmark.py --funds-zip`. Gitignored and not redistributable |
 | `--tickers-file` (`results/universes/universe_*.txt` or a TICKERS CSV) | in | `cli._read_ticker_file`, which narrows the candidate universe and so the memory the panels need |
-| `--current <csv>` (`ticker,weight`) | in | `opt-factor holdings` |
-| `results/oos/oos_*.json` | out | `opt-factor optimize --out`: OOS daily returns as `{unix seconds: return}`. Read by `scripts/strategy_search_cost.py`, `make_readme_charts.py` |
+| `--current <csv>` (`ticker,weight`) | in | `opt-factor holdings` via `io_schema.read_current_weights` (sum > 1.5 is read as percent) |
+| `results/oos/oos_*.json` | out | `opt-factor optimize --out`: OOS daily returns as `{unix seconds: return}`, written by `io_schema.write_oos_returns` and read by `io_schema.read_oos_returns` (`scripts/strategy_search_cost.py`, `make_readme_charts.py`, `update_readme_performance.py`) |
+| `results/analysis/holdings_*.csv`, `holdings --out` | out | `io_schema.write_holdings_csv`: header `io_schema.HOLDINGS_CSV_HEADER` = `ticker,weight,score,price,name,sector` |
 | `results/analysis/*.csv` | out | IC, correlation, decile and regime tables (`validate --out`, `factor_lab.py`, `regime_ic.py`) |
 | `reports/*.html`, `--out tearsheet.html` | out | `render_tearsheet` (`opt-factor report`) |
 | `docs/images/*-{light,dark}.png` | out | `scripts/make_readme_charts.py` |
@@ -310,13 +321,19 @@ The VAA cache (`core/cache.py`) is a separate DuckDB file with tables `price_dat
 
 ### 4.4 Environment variables
 
-These are the only environment variables read anywhere in `src/`, `scripts/` or `run.py`.
+These are the only environment variables read anywhere in `src/`, `scripts/` or `run.py`,
+and only one function reads them: `settings.Settings.from_env()`. It returns the keys
+wrapped in `settings.Secret`, whose `repr`/`str`/f-string show `**********` instead of the
+value, so a `Settings` object or a key can end up in a log or an exception message
+without leaking. `settings.redact(text, secret)` scrubs a key out of foreign strings
+(used by `scripts/record_sharadar_fixtures.py` before printing request errors). An
+explicit `api_key=` argument to a provider still wins over the environment.
 
-| Variable | Read by | Required? |
+| Variable | Read through `Settings.from_env()` by | Required? |
 |---|---|---|
-| `SHARADAR_API_KEY` | `factor/data/sharadar.py` (`SharadarProvider.__init__`), `scripts/record_sharadar_fixtures.py` | Needed for `opt-factor ingest --provider sharadar` (unless the next one is set). Not needed for `--provider csv` or any read command |
-| `NASDAQ_DATA_LINK_API_KEY` | same two places, as a fallback when `SHARADAR_API_KEY` is unset | Optional. It is meant for `--api ndl`, but the key is picked independently of `--api` |
-| `FMP_API_KEY` | `factor/data/fmp.py` (`FMPProvider.__init__`) | Optional. No CLI command uses FMP |
+| `SHARADAR_API_KEY` | `SharadarProvider.__init__` (`factor/data/sharadar.py`), `scripts/record_sharadar_fixtures.py` | Needed for `opt-factor ingest --provider sharadar` (unless the next one is set). Not needed for `--provider csv` or any read command |
+| `NASDAQ_DATA_LINK_API_KEY` | same two places, as a fallback when `SHARADAR_API_KEY` is unset or empty (`SHARADAR_KEY_ORDER`) | Optional. It is meant for `--api ndl`, but the key is picked independently of `--api` |
+| `FMP_API_KEY` | `FMPProvider.__init__` (`factor/data/fmp.py`) | Optional. No CLI command uses FMP |
 
 ## 5. Entry points
 
@@ -345,9 +362,25 @@ These are the only environment variables read anywhere in `src/`, `scripts/` or 
 
 ## 6. Strategy and search-space config
 
-`load_strategy` (`factor/cli.py`) builds nested frozen dataclasses with
-`_build_dataclass`. **Unknown keys abort** (`SystemExit`), and JSON lists become
-tuples. Defaults below are the dataclass defaults; a shipped JSON overrides them.
+The schema is the dataclasses themselves. `factor/config_schema.py` reads their field
+names and type hints (`build_dataclass`, recursing into nested dataclasses) and checks
+the JSON against them; `factor/cli.py: load_strategy` / `load_space` call
+`load_strategy_file` / `load_space_file` and turn the `ConfigError` into `SystemExit`.
+
+- **Unknown keys abort**, at any depth. The message names the file and the key path
+  (`backtest.cost.slipage_bps`).
+- **Wrong types abort**, with the same file and key path: a string where a bool goes,
+  a float where an int goes, a non-string inside `factors`, `null` for a non-optional
+  field. An integer in a float field (`"min_adv_usd": 1000000`) is accepted and kept as is.
+- **JSON lists become tuples** for `tuple[...]` fields. `__post_init__` errors (an
+  inverted market-cap band, `hold_multiple < 1`) are re-raised with the file name.
+- **Keys that start with `_` are comments** and are skipped at any depth. This is where
+  a config records why it turns a guard off (`CLAUDE.md` §1-b), e.g.
+  `"_note": "slippage 0 reproduces §5.5"`.
+
+Every file in `configs/` loads to exactly the object the previous loader built
+(`tests/factor/test_config_schema.py` keeps a copy of the old loader and compares
+`repr`). Defaults below are the dataclass defaults; a shipped JSON overrides them.
 
 **`StrategyConfig`** (`factor/pipeline.py`)
 
@@ -405,5 +438,8 @@ The current operating candidate, `configs/strategy_lean_timed.json`, uses 5 / 15
 (`configs/space.json`): `n_stocks` int 15–50, `rebalance` cat ME/QE, `weighting` cat
 equal/inverse_vol, `max_weight` float 0.04–0.15. The evaluator accepts only the
 `_BT_KEYS` (`n_stocks`, `rebalance`, `weighting`, `max_weight`, `cov_window`,
-`ir_scale`, `view_confidence`) plus `w_<factor>` weight overrides. Anything else raises
-`KeyError`, so `hold_multiple` and `max_sector_weight` cannot be searched.
+`ir_scale`, `view_confidence`) plus `w_<factor>` weight overrides, so `hold_multiple` and
+`max_sector_weight` cannot be searched. `config_schema.parse_space` now rejects any other
+key when the file is loaded (before, the evaluator raised `KeyError` deep inside the
+walk-forward), and checks each axis: `int` bounds are integers, `float` bounds are
+numbers, `lo <= hi`, `cat` has a non-empty list. `_`-prefixed keys are comments.

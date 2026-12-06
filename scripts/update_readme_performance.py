@@ -29,12 +29,15 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
+from opt_portfolio.factor.io_schema import read_oos_returns
+
 REPO = Path(__file__).resolve().parents[1]
 START = "<!-- PERFORMANCE:START -->"
 END = "<!-- PERFORMANCE:END -->"
 
 
-def metrics(returns: pd.Series, ann: int = 252) -> dict[str, float]:
+def metrics(returns: pd.Series, ann: int = TRADING_DAYS_PER_YEAR) -> dict[str, float]:
     """수익률 시계열의 표 지표를 계산한다. 결측 수익률은 0 으로 본다.
 
     Args:
@@ -172,12 +175,13 @@ def build_block(
     fmts = [".2%", ".1%", ".1%", ".3f", ".2f"]
     rows += [row(n, k, f) for n, k, f in zip(s["rows"], keys, fmts)]
     if trials:
-        from opt_portfolio.config import RISK_FREE_RATE
         from opt_portfolio.factor.research.overfitting import deflated_sharpe_ratio
 
         # oos 는 일별 walk-forward 수익률(metrics 가 ann=252 로 연율화한다) — DSR 도
         # 표의 Sharpe 와 같은 초과수익 기준으로 잰다.
-        dsr = deflated_sharpe_ratio(oos, trials, risk_free_rate_per_period=RISK_FREE_RATE / 252)
+        dsr = deflated_sharpe_ratio(
+            oos, trials, risk_free_rate_per_period=RISK_FREE_RATE / TRADING_DAYS_PER_YEAR
+        )
         cell = f"**{dsr:.3f}**" + (" ✓" if dsr >= 0.95 else "")
         name = s["dsr"].format(trials=trials)
         rows.append(f"| {name} | {cell} |" + (" — |" if bench is not None else ""))
@@ -254,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    oos = pd.read_json(args.oos, typ="series").sort_index()
+    oos = read_oos_returns(args.oos)
     bench = (
         benchmark_returns(args.benchmark_store, oos.index, args.benchmark)
         if args.benchmark_store

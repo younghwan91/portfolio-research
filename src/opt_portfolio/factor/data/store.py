@@ -61,6 +61,19 @@ PRICE_FIELDS = sorted(
 )
 META_FIELDS = sorted(s.name for s in schema.FIELDS.values() if s.kind == "meta") + ["name"]
 
+#: 테이블별 업서트 키 — 같은 키의 행은 한 번만 남는다 (`_upsert` 는 최초 공시 우선,
+#: 이벤트 테이블은 덮어쓰기). DDL 에는 PRIMARY KEY 가 없으므로 이 표가 키의 유일한 정의다.
+TABLE_KEYS: dict[str, tuple[str, ...]] = {
+    "fundamentals": ("ticker", "calendardate", "dimension"),
+    "institutions": ("ticker", "calendardate"),
+    "insiders": ("ticker", "calendardate"),
+    "estimates": ("ticker", "calendardate"),
+    "prices": ("ticker", "date"),
+    "tickers": ("ticker",),
+    "actions": ("ticker", "date", "action"),
+    "sp500": ("date", "action", "ticker"),
+}
+
 
 class PITStore:
     """벤더 중립 point-in-time 저장소.
@@ -251,7 +264,7 @@ class PITStore:
         return self._upsert(
             "fundamentals",
             df,
-            keys=("ticker", "calendardate", "dimension"),
+            keys=TABLE_KEYS["fundamentals"],
             fields=FUND_FIELDS,
             defaults={"dimension": schema.DEFAULT_DIMENSION},
         )
@@ -266,7 +279,7 @@ class PITStore:
             새로 삽입한 행 수 (같은 키의 기존 행은 유지).
         """
         return self._upsert(
-            "institutions", df, keys=("ticker", "calendardate"), fields=INSTITUTION_FIELDS
+            "institutions", df, keys=TABLE_KEYS["institutions"], fields=INSTITUTION_FIELDS
         )
 
     def upsert_insiders(self, df: pd.DataFrame) -> int:
@@ -278,7 +291,7 @@ class PITStore:
         Returns:
             새로 삽입한 행 수 (같은 키의 기존 행은 유지).
         """
-        return self._upsert("insiders", df, keys=("ticker", "calendardate"), fields=INSIDER_FIELDS)
+        return self._upsert("insiders", df, keys=TABLE_KEYS["insiders"], fields=INSIDER_FIELDS)
 
     def upsert_estimates(self, df: pd.DataFrame) -> int:
         """애널리스트 추정치를 업서트. 필수 컬럼: ticker/calendardate/datekey.
@@ -289,9 +302,7 @@ class PITStore:
         Returns:
             새로 삽입한 행 수 (같은 키의 기존 행은 유지).
         """
-        return self._upsert(
-            "estimates", df, keys=("ticker", "calendardate"), fields=ESTIMATE_FIELDS
-        )
+        return self._upsert("estimates", df, keys=TABLE_KEYS["estimates"], fields=ESTIMATE_FIELDS)
 
     def upsert_prices(self, df: pd.DataFrame) -> int:
         """일별 가격·시총을 업서트. 키는 (ticker, date), datekey 는 없다.
@@ -307,7 +318,7 @@ class PITStore:
         return self._upsert(
             "prices",
             df,
-            keys=("ticker", "date"),
+            keys=TABLE_KEYS["prices"],
             fields=PRICE_FIELDS,
             has_datekey=False,
             merge_fields=True,  # SEP(가격)와 DAILY(시총)가 같은 행의 다른 컬럼을 채운다
@@ -361,7 +372,7 @@ class PITStore:
         Returns:
             넣은 행 수.
         """
-        return self._upsert_events("actions", df, keys=("ticker", "date", "action"))
+        return self._upsert_events("actions", df, keys=TABLE_KEYS["actions"])
 
     def upsert_sp500(self, df: pd.DataFrame) -> int:
         """S&P500 구성종목 이력 — current/historical/added/removed.
@@ -372,7 +383,7 @@ class PITStore:
         Returns:
             넣은 행 수.
         """
-        return self._upsert_events("sp500", df, keys=("date", "action", "ticker"))
+        return self._upsert_events("sp500", df, keys=TABLE_KEYS["sp500"])
 
     # -------------------------------------------------- 수정주가 소급 재조정
     def detect_adjustment_factors(
@@ -472,7 +483,7 @@ class PITStore:
         return self._upsert(
             "tickers",
             df,
-            keys=("ticker",),
+            keys=TABLE_KEYS["tickers"],
             fields=META_FIELDS,
             has_datekey=False,
             string_fields=True,

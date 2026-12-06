@@ -29,22 +29,27 @@ space.json 예시 (walk-forward PO 탐색 공간):
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import re
 import sys
-from dataclasses import fields as dc_fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from opt_portfolio.factor.backtest.costs import CostModel
-from opt_portfolio.factor.backtest.engine import BacktestConfig
+from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
+from opt_portfolio.factor.config_schema import ConfigError, load_space_file, load_strategy_file
 from opt_portfolio.factor.data.store import PITStore
 from opt_portfolio.factor.dsl.registry import REGISTRY
+from opt_portfolio.factor.io_schema import (
+    COL_DIFF,
+    COL_WEIGHT,
+    HOLDINGS_META_COLUMNS,
+    read_current_weights,
+    write_holdings_csv,
+    write_oos_returns,
+)
 from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
-from opt_portfolio.factor.universe.filters import UniverseConfig
 
 if TYPE_CHECKING:
     from opt_portfolio.factor.optimize.search import ParamSpace
@@ -55,51 +60,26 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------ 설정 로딩
 
 
-def _build_dataclass(cls: type, payload: dict[str, object]) -> object:
-    """dict → dataclass. 모르는 키는 에러 (조용한 오타 무시 방지).
-
-    JSON 배열(list)로 온 값은 tuple 로 바꿔 넘긴다.
-
-    Args:
-        cls: 만들 dataclass 타입.
-        payload: 필드 이름 → 값. JSON 에서 읽은 설정 조각.
-
-    Returns:
-        `cls(**payload)` 로 만든 인스턴스.
-
-    Raises:
-        SystemExit: `payload` 에 `cls` 의 필드가 아닌 키가 있을 때.
-    """
-    names = {f.name for f in dc_fields(cls)}
-    unknown = set(payload) - names
-    if unknown:
-        raise SystemExit(f"{cls.__name__} 에 없는 설정 키: {sorted(unknown)}")
-    coerced = {k: tuple(v) if isinstance(v, list) else v for k, v in payload.items()}
-    return cls(**coerced)
-
-
 def load_strategy(path: str | Path) -> StrategyConfig:
     """strategy.json 을 읽어 `StrategyConfig` 를 만든다.
 
-    `universe` → `UniverseConfig`, `backtest` → `BacktestConfig`, `backtest.cost`
-    → `CostModel` 로 각각 조립한다. `factors` 가 없으면 빈 목록으로 둔다.
-    모르는 키는 어느 단계에서든 `_build_dataclass` 가 막는다.
+    검사는 `config_schema.load_strategy_file` 이 한다 — 모르는 키·틀린 타입·
+    `__post_init__` 검증 실패를 파일 경로와 키 경로를 담은 메시지로 알린다.
+    CLI 경계라서 그 오류를 `SystemExit` 로 바꿔 트레이스백 없이 끝낸다.
 
     Args:
         path: strategy.json 경로 (형식은 모듈 docstring 의 예시).
 
     Returns:
         조립된 전략 설정.
+
+    Raises:
+        SystemExit: 설정이 스키마에 맞지 않을 때.
     """
-    raw = json.loads(Path(path).read_text())
-    universe = _build_dataclass(UniverseConfig, raw.pop("universe", {}))
-    bt_raw = raw.pop("backtest", {})
-    cost = _build_dataclass(CostModel, bt_raw.pop("cost", {}))
-    backtest = _build_dataclass(BacktestConfig, {**bt_raw, "cost": cost})
-    raw.setdefault("factors", [])
-    return _build_dataclass(  # type: ignore[return-value]
-        StrategyConfig, {**raw, "universe": universe, "backtest": backtest}
-    )
+    try:
+        return load_strategy_file(path)
+    except ConfigError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def load_space(path: str | Path) -> ParamSpace:
@@ -111,9 +91,14 @@ def load_space(path: str | Path) -> ParamSpace:
     Returns:
         파라미터 이름 → 축 정의. JSON 배열은 tuple 로 바꾼다
         (예: `("int", 10, 50)`).
+
+    Raises:
+        SystemExit: 탐색 공간이 스키마에 맞지 않을 때 (`config_schema.parse_space`).
     """
-    raw = json.loads(Path(path).read_text())
-    return {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
+    try:
+        return load_space_file(path)
+    except ConfigError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 # ------------------------------------------------------------------ 서브커맨드
@@ -456,7 +441,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     pipeline, config = _pipeline(args)
     dates = pipeline.signal_dates(config.signal_freq)
-    fwd = forward_returns(pipeline.close, horizon=21).reindex(dates)
+    fwd = forward_returns(pipeline.close, horizon=TRADING_DAYS_PER_MONTH).reindex(dates)
 
     rows = []
     for spec in config.resolved_factors():
@@ -518,7 +503,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     result = pipeline.run(config, start=args.start, end=args.end)
 
     dates = pipeline.signal_dates(config.signal_freq)
-    fwd = forward_returns(pipeline.close, horizon=21).reindex(dates)
+    fwd = forward_returns(pipeline.close, horizon=TRADING_DAYS_PER_MONTH).reindex(dates)
     ic_rows = []
     for spec in config.resolved_factors():
         ic = summarize_ic(rank_ic(pipeline.factor_panel(spec, dates), fwd), horizon=1)
@@ -597,7 +582,7 @@ def cmd_holdings(args: argparse.Namespace) -> int:
         raise SystemExit("선정된 종목이 없습니다 — 유니버스 필터가 너무 좁거나 데이터가 없습니다.")
 
     meta = pipeline.ctx.meta
-    for col in ("name", "sector"):
+    for col in HOLDINGS_META_COLUMNS:
         series = meta.get(col) if hasattr(meta, "get") else None
         if series is not None and hasattr(series, "reindex"):
             held[col] = series.reindex(held.index)
@@ -609,24 +594,22 @@ def cmd_holdings(args: argparse.Namespace) -> int:
         print(f"마켓타이밍({config.timing_ma_days}일): 익스포저 {level:.0%} → {state}\n")
 
     shown = held.copy()
-    shown["weight"] = (shown["weight"] * 100).round(2)
+    shown[COL_WEIGHT] = (shown[COL_WEIGHT] * 100).round(2)
     print(shown.to_string())
-    print(f"\n총 {len(held)}종목 · 비중 합 {held['weight'].sum():.4f}")
+    print(f"\n총 {len(held)}종목 · 비중 합 {held[COL_WEIGHT].sum():.4f}")
 
     if args.current:
-        current = pd.read_csv(args.current)
-        if not {"ticker", "weight"} <= set(current.columns):
-            raise SystemExit(f"{args.current} 에 ticker,weight 컬럼이 필요합니다")
-        cur = current.set_index("ticker")["weight"].astype(float)
-        if cur.sum() > 1.5:  # 퍼센트로 준 경우
-            cur = cur / 100.0
-        plan = rebalance_plan(held["weight"], cur)
+        try:
+            cur = read_current_weights(args.current)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        plan = rebalance_plan(held[COL_WEIGHT], cur)
         print("\n=== 리밸런싱 계획 ===")
-        print(plan[plan["diff"].abs() > 1e-6].to_string())
-        print(f"\n편도 회전율: {plan['diff'].abs().sum() / 2:.1%}")
+        print(plan[plan[COL_DIFF].abs() > 1e-6].to_string())
+        print(f"\n편도 회전율: {plan[COL_DIFF].abs().sum() / 2:.1%}")
 
     if args.out:
-        held.to_csv(args.out)
+        write_holdings_csv(held, args.out)
         print(f"\n저장: {args.out}")
     return 0
 
@@ -709,7 +692,7 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     print("\n폴드별 선택 파라미터:")
     print(result.param_stability().to_string())
     if args.out:
-        result.oos_returns.to_json(args.out)
+        write_oos_returns(result.oos_returns, args.out)
         print(f"\nOOS 수익률 저장: {args.out}")
     return 0
 
@@ -838,7 +821,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", default="bayesian", choices=["bayesian", "random", "grid"])
     p.add_argument("--trials", type=int, default=24)
     p.add_argument("--min-train-years", type=float, default=5.0)
-    p.add_argument("--embargo", type=int, default=21)
+    p.add_argument("--embargo", type=int, default=TRADING_DAYS_PER_MONTH)
     p.add_argument(
         "--train-window",
         type=float,

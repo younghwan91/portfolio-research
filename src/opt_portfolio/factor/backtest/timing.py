@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
+
 
 def momentum_exposure(
     benchmark_close: pd.Series,
@@ -113,7 +115,7 @@ def volatility_target_exposure(
     window: int = 63,
     max_exposure: float = 1.0,
     min_exposure: float = 0.0,
-    ann: int = 252,
+    ann: int = TRADING_DAYS_PER_YEAR,
 ) -> pd.Series:
     """변동성 타게팅 익스포저 — 이진 타이밍의 연속판.
 

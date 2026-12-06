@@ -25,6 +25,7 @@ import pandas as pd
 warnings.filterwarnings("ignore")
 
 import opt_portfolio.factor.library  # noqa: F401,E402  (레지스트리 등록)
+from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402
 from opt_portfolio.factor.data.store import PITStore  # noqa: E402
 from opt_portfolio.factor.dsl.context import PanelContext  # noqa: E402
 from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec  # noqa: E402
@@ -62,7 +63,7 @@ def evaluate(
         ``mono``·``turnover``·``coverage``(0~1)와 승격 기준을 모두 넘으면 ``"✓"`` 인 ``pass``.
     """
     panel = spec.score_panel(ctx, dates)
-    ic = summarize_ic(rank_ic(panel, fwd), horizon=21)
+    ic = summarize_ic(rank_ic(panel, fwd), horizon=TRADING_DAYS_PER_MONTH)
     q = analyze_quantiles(panel, fwd, n_quantiles=n_quantiles)
     turnover = float(panel.rank(axis=1, pct=True).diff().abs().mean().mean())
     passed = (
@@ -100,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tickers-file", default=None)
     ap.add_argument("--factors", default=None, help="쉼표 구분. 미지정 시 계산 가능한 전체")
     ap.add_argument("--quantiles", type=int, default=10)
-    ap.add_argument("--horizon", type=int, default=21)
+    ap.add_argument("--horizon", type=int, default=TRADING_DAYS_PER_MONTH)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
 

@@ -8,6 +8,7 @@ import pandas as pd
 warnings.filterwarnings("ignore")
 
 import opt_portfolio.factor.library  # noqa: F401,E402
+from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402
 from opt_portfolio.factor.data.store import PITStore  # noqa: E402
 from opt_portfolio.factor.dsl.registry import REGISTRY  # noqa: E402
 from opt_portfolio.factor.research.ic import forward_returns  # noqa: E402
@@ -37,7 +38,7 @@ ctx = store.build_context()
 close = ctx.daily["close"]
 grid = pd.Series(close.index, index=close.index).resample("ME").last().dropna()
 dates = pd.DatetimeIndex(grid.to_numpy())
-fwd = forward_returns(close, horizon=21).reindex(dates)
+fwd = forward_returns(close, horizon=TRADING_DAYS_PER_MONTH).reindex(dates)
 
 spy = close["SPY"].dropna()
 regimes = classify(spy)

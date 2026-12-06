@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from opt_portfolio.config import RISK_FREE_RATE
+from opt_portfolio.constants import RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
 from opt_portfolio.factor.backtest.costs import CostModel
 from opt_portfolio.factor.portfolio.weights import cap_sector_weights, compute_weights
 
@@ -52,7 +52,7 @@ class BacktestConfig:
     rebalance: str = "ME"  # 'ME' 월말 | 'QE' 분기말 | 'W-FRI' 주간
     weighting: str = "equal"
     max_weight: float = 0.10
-    cov_window: int = 252
+    cov_window: int = TRADING_DAYS_PER_YEAR
     cost: CostModel = field(default_factory=CostModel)
     ir_scale: float = 0.03  # MVO/BL 전용
     view_confidence: float = 0.5  # BL 전용
@@ -96,12 +96,14 @@ class BacktestResult:
     exposure: pd.Series  # 적용된 타이밍 익스포저
 
     def stats(
-        self, periods_per_year: int = 252, risk_free_rate: float = RISK_FREE_RATE
+        self,
+        periods_per_year: int = TRADING_DAYS_PER_YEAR,
+        risk_free_rate: float = RISK_FREE_RATE,
     ) -> dict[str, float]:
         """성과 요약.
 
         Sharpe·Sortino 는 `walkforward.annualized_sharpe` 와 같은
-        초과수익 규약(`config.RISK_FREE_RATE` 차감)을 따른다 — 규약이 갈리면
+        초과수익 규약(`constants.RISK_FREE_RATE` 차감)을 따른다 — 규약이 갈리면
         `backtest` 와 `optimize` 의 숫자를 나란히 놓을 수 없다.
 
         Args:

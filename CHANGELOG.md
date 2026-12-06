@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — 설정·상수·입출력 스키마 중앙화 (2026-12-07)
+
+- API 키는 `Settings.from_env()`(`opt_portfolio/settings.py`) 한 곳에서만 읽고, `repr`·`str` 에서 가린다.
+- 뜻 있는 숫자(252·21·12·bp·무위험이자율)는 `opt_portfolio/constants.py`, 벤더 한도·타임아웃·재시도는
+  `factor/data/limits.py` 에 이름을 붙여 한 번만 정의한다. 기존 import 경로(`config.RISK_FREE_RATE`,
+  `sharadar.MAX_TICKERS_PER_REQUEST`)는 그대로 된다.
+- 전략·탐색공간 JSON 을 적재 시점에 타입 힌트로 검사한다(`factor/config_schema.py`). 모르는 키·틀린 타입은
+  파일명과 키 경로를 담은 오류로 멈춘다 — 예전엔 탐색공간 오타가 walk-forward 안에서 `KeyError` 로 났다.
+  `_` 로 시작하는 키는 주석으로 건너뛰므로 방어 장치를 끈 이유(CLAUDE.md §1-b)를 설정 파일에 적을 수 있다.
+- 보유목록 CSV·리밸런싱 계획·OOS JSON 의 컬럼·키를 생산자와 소비자가 같은 정의로 쓴다
+  (`factor/io_schema.py`). 디스크 형식은 바뀌지 않는다. 설계 노트: `docs/design/typed-config.md`.
+
 ### Fixed — 리뷰 High (2026-12-07)
 
 두 수정 모두 E안(`configs/strategy_lean_timed.json`)의 점수와 유니버스를 바꾼다. 게시 수치(README·

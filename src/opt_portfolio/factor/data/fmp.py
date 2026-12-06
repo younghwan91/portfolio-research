@@ -5,13 +5,12 @@ FMP 어댑터 — 보조 데이터 전용 (공매도 잔고, 애널리스트 추
 - 공매도 잔고 (SHORT_INT_CHG 팩터) — FINRA 격주 데이터
 - 선행 EPS 성장률 (PEG_FWD 팩터) — 애널리스트 컨센서스
 
-환경변수: FMP_API_KEY
+환경변수: FMP_API_KEY (`settings.Settings.from_env()` 가 읽는다).
 """
 
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable, Iterator
 
 import pandas as pd
@@ -21,6 +20,14 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
+
+from opt_portfolio.factor.data.limits import (
+    HTTP_TIMEOUT_S,
+    RETRY_BACKOFF_MAX_S,
+    RETRY_BACKOFF_MULTIPLIER,
+    RETRY_MAX_ATTEMPTS,
+)
+from opt_portfolio.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +67,7 @@ class FMPProvider:
             get_json: HTTP GET 주입 지점 — 테스트에서 가짜 응답으로 대체.
                 None 이면 `_default_get_json`.
         """
-        self.api_key = api_key or os.environ.get("FMP_API_KEY", "")
+        self.api_key = api_key or Settings.from_env().fmp_api_key.reveal()
         self._get_json = get_json or _default_get_json
 
     def short_interest(self, tickers: list[str]) -> Iterator[pd.DataFrame]:
@@ -137,8 +144,8 @@ class FMPProvider:
 
     @retry(
         retry=retry_if_exception_type(TransientAPIError),
-        wait=wait_exponential(multiplier=2, max=60),
-        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=RETRY_BACKOFF_MULTIPLIER, max=RETRY_BACKOFF_MAX_S),
+        stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
         reraise=True,
     )
     def _fetch(self, url: str, params: dict[str, str]) -> list | dict:
@@ -176,7 +183,7 @@ def _default_get_json(url: str, params: dict[str, str]) -> list | dict:
     import requests
 
     try:
-        resp = requests.get(url, params=params, timeout=(10, 60))
+        resp = requests.get(url, params=params, timeout=HTTP_TIMEOUT_S)
     except requests.RequestException as exc:
         raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
     if resp.status_code == 429 or resp.status_code >= 500:

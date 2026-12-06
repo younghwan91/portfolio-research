@@ -14,6 +14,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
+
 
 def ledoit_wolf_cc(returns: pd.DataFrame) -> tuple[pd.DataFrame, float]:
     """상수상관 타깃 Ledoit-Wolf 수축 공분산.
@@ -70,7 +72,7 @@ def ledoit_wolf_cc(returns: pd.DataFrame) -> tuple[pd.DataFrame, float]:
     return cov, delta
 
 
-def annualize(cov_daily: pd.DataFrame, periods: int = 252) -> pd.DataFrame:
+def annualize(cov_daily: pd.DataFrame, periods: int = TRADING_DAYS_PER_YEAR) -> pd.DataFrame:
     """일별 공분산을 연율화한다.
 
     Args:

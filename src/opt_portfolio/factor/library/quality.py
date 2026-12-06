@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
 from opt_portfolio.factor.dsl.expr import F
 from opt_portfolio.factor.dsl.registry import factor
 from opt_portfolio.factor.library._quarterly_ops import avg_balance
@@ -204,7 +205,7 @@ _DAILY_RET = F.close.pct_change(1)
 
 VOL_52W = factor(
     "VOL_52W",
-    _DAILY_RET.rolling_std(252) * (252**0.5),
+    _DAILY_RET.rolling_std(252) * (TRADING_DAYS_PER_YEAR**0.5),
     category="quality",
     label="변동성 (52주)",
     direction=-1,
@@ -213,7 +214,7 @@ VOL_52W = factor(
 )
 VOL_60D = factor(
     "VOL_60D",
-    _DAILY_RET.rolling_std(60) * (252**0.5),
+    _DAILY_RET.rolling_std(60) * (TRADING_DAYS_PER_YEAR**0.5),
     category="quality",
     label="변동성 (60일)",
     direction=-1,

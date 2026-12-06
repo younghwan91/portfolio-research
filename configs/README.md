@@ -20,6 +20,22 @@ opt-factor optimize --store us.duckdb \
   --space configs/space_small.json --objective calmar
 ```
 
+## 스키마와 주석
+
+로더(`src/opt_portfolio/factor/config_schema.py`)는 엄격하다. 모르는 키나 틀린 타입이
+있으면 파일 경로와 키 경로(`backtest.cost.slipage_bps`)를 담은 오류로 멈춘다.
+필드 목록과 기본값은 `ARCHITECTURE.md` §6 에 있다.
+
+`_` 로 시작하는 키는 주석이라 어느 깊이에서든 건너뛴다. 방어 장치(슬리피지·최소 주가·
+최소 거래대금)를 0 으로 끄는 설정은 그 이유를 여기에 적는다 (`CLAUDE.md` §1-b).
+
+```json
+{
+  "universe": {"_why": "§5.5 초소형 밴드 재현 — 방어를 끈 값", "min_price_usd": 0.0},
+  "backtest": {"cost": {"_why": "슬리피지 0 은 실현되지 않는다", "slippage_bps": 0.0}}
+}
+```
+
 ## 왜 감추지 않는가
 
 2026-08-15 에는 감췄다. 초소형주 전략은 **용량이 극도로 작아서** 같은 종목을 사는

@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 from scipy import optimize as sp_opt
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
 from opt_portfolio.factor.portfolio.covariance import ledoit_wolf_cc, nearest_psd
 
 #: z-score 1 단위당 연간 기대 초과수익 — MVO/BL 의 μ 변환 계수.
@@ -280,7 +281,7 @@ def mvo(
         자산 컬럼 인덱스의 합계 1 비중.
     """
     mu = _scores_to_mu(scores, returns.columns, ir_scale)
-    cov = _prep_cov(returns).to_numpy() * 252.0
+    cov = _prep_cov(returns).to_numpy() * TRADING_DAYS_PER_YEAR
     return _solve_mvo(mu, cov, returns.columns, max_weight, risk_aversion)
 
 
@@ -320,7 +321,7 @@ def black_litterman(
         자산 컬럼 인덱스의 합계 1 비중.
     """
     names = returns.columns
-    cov = _prep_cov(returns).to_numpy() * 252.0
+    cov = _prep_cov(returns).to_numpy() * TRADING_DAYS_PER_YEAR
 
     if market_caps is not None:
         w_mkt = market_caps.reindex(names).fillna(0.0)

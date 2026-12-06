@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -70,11 +69,13 @@ def record(limit: int, verbose: bool) -> int:
         _DIRECT_URL,
         _default_get_json,
     )
+    from opt_portfolio.settings import SHARADAR_KEY_ORDER, Settings, redact
 
-    api_key = os.environ.get("SHARADAR_API_KEY") or os.environ.get("NASDAQ_DATA_LINK_API_KEY")
-    if not api_key:
-        print("SHARADAR_API_KEY 가 설정되지 않았습니다.", file=sys.stderr)
+    secret = Settings.from_env().sharadar_api_key
+    if not secret:
+        print(f"{' / '.join(SHARADAR_KEY_ORDER)} 가 설정되지 않았습니다.", file=sys.stderr)
         return 1
+    api_key = secret.reveal()
 
     FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
     failures = 0
@@ -92,7 +93,9 @@ def record(limit: int, verbose: bool) -> int:
         try:
             payload = _default_get_json(url, params)
         except Exception as exc:  # 녹화 실패는 개별로 보고하고 계속한다
-            print(f"  ✗ {table}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            # 남이 만든 예외 문자열은 키가 든 URL 을 실을 수 있다 — 출력 전에 가린다
+            message = redact(str(exc), secret)
+            print(f"  ✗ {table}: {type(exc).__name__}: {message}", file=sys.stderr)
             failures += 1
             continue
 

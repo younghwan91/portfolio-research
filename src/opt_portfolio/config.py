@@ -13,6 +13,8 @@ and strategy constants used throughout the application.
 from dataclasses import dataclass, field
 from enum import Enum
 
+from . import constants as _constants
+
 
 class AllocationMode(Enum):
     """Portfolio allocation mode based on market conditions.
@@ -222,8 +224,8 @@ class MomentumConfig:
     """
 
     # Period definitions (in trading days)
-    TRADING_DAYS_PER_MONTH: int = 21
-    TRADING_DAYS_PER_YEAR: int = 252
+    TRADING_DAYS_PER_MONTH: int = _constants.TRADING_DAYS_PER_MONTH
+    TRADING_DAYS_PER_YEAR: int = _constants.TRADING_DAYS_PER_YEAR
 
     PERIOD_1M_DAYS: int = 21
     PERIOD_3M_DAYS: int = 63
@@ -333,8 +335,9 @@ BACKTEST = BacktestConfig()
 
 
 # Risk-Free Rate (for Sharpe Ratio calculations)
-# 퀀트 조언: 현재 미국 3개월 T-Bill 금리 기준, 정기적 업데이트 필요
-RISK_FREE_RATE = 0.05  # 5% (2025년 기준)
+# 퀀트 조언: 현재 미국 3개월 T-Bill 금리 기준, 정기적 업데이트 필요.
+# 값의 정의는 `constants.RISK_FREE_RATE` 하나다 — 여기는 기존 import 경로를 위한 재공개.
+RISK_FREE_RATE = _constants.RISK_FREE_RATE  # 5% (2025년 기준)
 
 
 def get_all_tickers() -> list[str]:
