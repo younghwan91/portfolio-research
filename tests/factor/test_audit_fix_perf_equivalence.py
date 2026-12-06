@@ -20,6 +20,7 @@ import pandas as pd
 import pytest
 
 import opt_portfolio.factor.library  # noqa: F401
+from opt_portfolio.factor.data.store import PITStore
 from opt_portfolio.factor.dsl import expr as expr_mod
 from opt_portfolio.factor.dsl.context import PanelContext
 from opt_portfolio.factor.dsl.expr import F
@@ -338,7 +339,8 @@ class TestScoreCache:
         panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
         old_fwd = forward_returns(pipe.close, horizon=21).reindex(dates)
         names = SELECTORS[cfg.select_method](panels, old_fwd, end=train_end, k=cfg.select_top_k)
-        assert pipe._selection_cache[(cfg.factors, 2, cfg.select_method, train_end)] == names
+        # 캐시 키는 (해석된 팩터, freq, horizon, k, 기준, train_end) 다 (리뷰 PL-17)
+        assert list(pipe._selection_cache.values()) == [names]
 
         chosen = {n: p for n, p in panels.items() if n in names}
         pd.testing.assert_frame_equal(first, composite_score(chosen, None), check_exact=True)
@@ -365,14 +367,18 @@ class TestClearPromoteCache:
 
         assert len(synth_ctx._promote_cache) == 0
 
-    def test_evaluator_prewarms_panels_and_clears(self, synth_ctx: PanelContext) -> None:
+    def test_evaluator_prewarms_panels_and_clears(
+        self, synth_store: PITStore, synth_ctx: PanelContext
+    ) -> None:
         cfg = StrategyConfig(
             factors=("PGPR", "GP_A", "MOM_12_1"), universe=_UNIVERSE, benchmark=BENCH
         )
-        warmed = FactorPipeline(synth_ctx)
+        # evaluator 는 ctx.daily 의 closeunadj·volume 을 놓는다(B-8) — 모듈 공용 ctx 대신 새 ctx
+        own_ctx = synth_store.build_context(benchmark=BENCH)
+        warmed = FactorPipeline(own_ctx)
         warmed.evaluator(cfg)
 
-        assert len(synth_ctx._promote_cache) == 0
+        assert len(own_ctx._promote_cache) == 0
         assert len(warmed._panel_cache) == len(cfg.factors)
 
         # 미리 계산하고 캐시를 비운 패널이 지연 계산한 패널과 같다

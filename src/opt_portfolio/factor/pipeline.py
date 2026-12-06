@@ -12,38 +12,60 @@
 - 합성 스코어는 신호일(월말) 그리드로 샘플링한다 — 일별 전체 횡단면
   랭킹은 6,000종목 기준 수십 GB 연산인데, 엔진은 리밸런싱일 신호만 쓴다.
 - evaluator 가 받는 파라미터 이름이 곧 PO 공간의 키다:
-  n_stocks / rebalance / weighting / max_weight / cov_window /
-  ir_scale / view_confidence / w_<카테고리> (카테고리 가중치)
+  `BACKTEST_PARAM_KEYS`(n_stocks / rebalance / weighting / max_weight /
+  cov_window / ir_scale / view_confidence) 와 w_<팩터명> (팩터 가중치)
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
 from opt_portfolio.factor.backtest.engine import (
     BacktestConfig,
     BacktestResult,
+    close_to_close_returns,
     run_backtest,
 )
 from opt_portfolio.factor.backtest.timing import (
+    combine_exposures,
     momentum_exposure,
     volatility_target_exposure,
 )
-from opt_portfolio.factor.dsl.context import PanelContext
+from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
 from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec
 from opt_portfolio.factor.optimize.search import Params
 from opt_portfolio.factor.optimize.walkforward import Evaluator
-from opt_portfolio.factor.portfolio.score import composite_score, rank_normalize
-from opt_portfolio.factor.universe.filters import UniverseConfig, build_universe
+from opt_portfolio.factor.portfolio.score import (
+    DEFAULT_MIN_COVERAGE,
+    composite_score,
+    time_varying_composite,
+)
+from opt_portfolio.factor.research.ic import forward_returns_at, rank_ic
+from opt_portfolio.factor.research.regime import (
+    MIN_REGIME_IC_OBS,
+    classify,
+    ic_proportional_weights,
+)
+from opt_portfolio.factor.research.selection import SELECTORS, validate_select_method
+from opt_portfolio.factor.universe.filters import (
+    ADV_MIN_PERIODS,
+    ADV_WINDOW_DAYS,
+    UniverseConfig,
+    build_universe,
+)
 
 logger = logging.getLogger(__name__)
 
-#: BacktestConfig 로 그대로 전달되는 PO 파라미터 키
-_BT_KEYS = frozenset(
+#: BacktestConfig 로 그대로 전달되는 PO 파라미터 키 (space.json 검사도 이 집합을 쓴다)
+BACKTEST_PARAM_KEYS = frozenset(
     {
         "n_stocks",
         "rebalance",
@@ -55,38 +77,130 @@ _BT_KEYS = frozenset(
     }
 )
 
+#: 팩터 가중치 PO 파라미터의 접두 — "w_<팩터명>"
+_WEIGHT_PREFIX = "w_"
+
+#: evaluator 가 유니버스·ADV·팩터 패널을 다 만든 뒤 ctx.daily 에서 놓는 일별 필드(감사 B-8).
+#: 탐색 루프의 엔진은 close·mcap·수익률만 읽는다. 풀 폭에서 둘이 ≈2.5GB 다.
+RELEASED_DAILY_FIELDS = ("closeunadj", "volume")
+
 #: 합성 스코어 LRU 크기. 프레임 하나가 신호일 × 종목(풀 폭 ≈60MB)이다.
 _SCORE_CACHE_SIZE = 4
 
-#: 캐시 키 — (팩터명, 신호일 수, 첫 신호일, 끝 신호일)
-_PanelKey = tuple[str, int, pd.Timestamp, pd.Timestamp]
+#: 캐시 키 — (팩터명, 신호일 전체의 datetime64[ns] 바이트)
+_PanelKey = tuple[str, bytes]
 #: 캐시 키 — (팩터명들, signal_freq, (팩터명, 가중치) 쌍들 또는 None=균등)
 _ScoreKey = tuple[tuple[str, ...], str, tuple[tuple[str, float], ...] | None]
-#: 캐시 키 — (팩터명들, 벤치마크, signal_freq, min_months, horizon)
+#: 캐시 키 — (해석된 팩터명들, 벤치마크, signal_freq, min_months, horizon)
 _RegimeKey = tuple[tuple[str, ...], str, str, int, int]
-#: 캐시 키 — (팩터명들, select_top_k, select_method, train_end)
-_SelectionKey = tuple[tuple[str, ...], int, str, pd.Timestamp]
+#: 캐시 키 — (해석된 팩터명들, signal_freq, horizon, select_top_k, select_method, train_end)
+_SelectionKey = tuple[tuple[str, ...], str, int, int, str, pd.Timestamp]
+
+#: resolved_factors 가 이미 경고한 (팩터 목록, 구독) — 탐색 시도마다 같은 경고를 찍지 않는다.
+_WARNED_UNSUBSCRIBED: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+
+
+def _ic_lag_rows(horizon: int) -> int:
+    """IC 확정 지연을 월간 이상 그리드의 행 수로 — 순방향 수익 개월 수(올림) + 여유 1행.
+
+    horizon 이 한 달(21거래일)이면 2 — `selection.DEFAULT_LAG` 와 같다.
+
+    Args:
+        horizon: 순방향 수익 보유기간(거래일). 1 이상.
+
+    Returns:
+        IC 를 쓰기 전에 잘라낼 그리드 행 수.
+
+    Raises:
+        ValueError: horizon 이 1 미만일 때.
+    """
+    if horizon < 1:
+        raise ValueError(f"horizon 은 1 이상이어야 합니다 (받은 값 {horizon})")
+    return -(-horizon // TRADING_DAYS_PER_MONTH) + 1
+
+
+def _is_sub_monthly(freq: str) -> bool:
+    """`freq` 그리드가 한 달에 날짜를 둘 이상 내는지 (주간·일별 등).
+
+    Args:
+        freq: pandas offset 문자열 (예: "ME", "W-FRI").
+
+    Returns:
+        월간보다 촘촘하면 True.
+
+    Raises:
+        ValueError: pandas 가 모르는 주기일 때.
+    """
+    probe = pd.date_range("2000-01-01", "2001-12-31", freq=freq)
+    return bool(probe.to_period("M").has_duplicates)
+
+
+def _check_factor_weights(factors: tuple[str, ...], weights: Mapping[str, float]) -> None:
+    """설정의 factor_weights 가 factors 를 정확히 덮는지 확인한다(감사 A 1-9).
+
+    Args:
+        factors: 설정의 팩터 이름들.
+        weights: {팩터명: 가중치}.
+
+    Raises:
+        ValueError: factors 에 없는 키(오타), 가중치가 빠진 팩터, 유한하지 않은 값,
+            |합| 0 일 때. 옛 구현은 빠진 팩터를 조용히 가중 0 으로 돌렸다.
+    """
+    unknown = sorted(set(weights) - set(factors))
+    missing = [n for n in factors if n not in weights]
+    if unknown or missing:
+        raise ValueError(
+            f"factor_weights 키가 factors 와 다릅니다 — 모르는 키 {unknown}, "
+            f"가중치가 빠진 팩터 {missing}"
+        )
+    bad = sorted(k for k, v in weights.items() if not math.isfinite(v))
+    if bad:
+        raise ValueError(f"factor_weights 값이 유한하지 않습니다: {bad}")
+    if not any(v != 0 for v in weights.values()):
+        raise ValueError("factor_weights 의 |합| 이 0 입니다")
+
+
+def _read_only(frame: pd.DataFrame) -> pd.DataFrame:
+    """캐시해 여러 호출자에게 돌려줄 프레임을 쓰기 금지 배열 위에 만든다(리뷰 PL-19).
+
+    소비자 하나의 제자리 변경이 이후 모든 시도를 오염시키지 못하게 한다 — 쓰려고 하면
+    numpy 가 "read-only" 오류를 낸다. 값·인덱스·열은 그대로다.
+
+    Args:
+        frame: float 프레임.
+
+    Returns:
+        같은 값의 쓰기 금지 프레임.
+    """
+    values = frame.to_numpy(dtype=float, copy=True)
+    values.flags.writeable = False
+    return pd.DataFrame(values, index=frame.index, columns=frame.columns, copy=False)
 
 
 @dataclass(frozen=True)
 class StrategyConfig:
     """전략 한 개의 완전한 선언 — JSON 직렬화 가능.
 
+    생성할 때(설정 로드 포함) 조합을 검사한다 — 탐색이 몇 시간 돈 뒤에야 드러나는
+    설정 오류를 시작 전에 막는다.
+
     Attributes:
         factors: 사용할 팩터 이름.
-        factor_weights: {팩터명: 가중치}. None 이면 균등.
+        factor_weights: {팩터명: 가중치}. None(또는 빈 dict)이면 균등. 주면 factors 를
+            빠짐없이 덮어야 한다.
         universe: 유니버스 필터 설정.
         backtest: 백테스트 엔진 설정.
         timing_ma_days: 벤치마크 이평 타이밍 기간(거래일). None 이면 마켓타이밍 없음.
         timing_reentry_days: 이평 타이밍의 재진입 확인 일수.
         target_vol: 변동성 타게팅 목표 (연율). None 이면 미사용.
-            이평 타이밍과 함께 켜면 두 익스포저를 곱한다.
+            이평 타이밍과 함께 켜면 두 익스포저를 곱한다(`combine_exposures`).
         vol_window: 변동성 타게팅의 실현변동성 윈도(거래일).
         vol_min_exposure: 변동성 타게팅 익스포저 하한.
         vol_max_exposure: 변동성 타게팅 익스포저 상한.
         benchmark: 벤치마크 티커 (타이밍·레짐 판정용).
         signal_freq: 스코어 샘플링 그리드 (pandas offset, 기본 "ME" 월말).
         regime_conditional: True 면 레짐별 팩터 가중 (research/regime.py).
+            select_top_k 와 함께 켤 수 없다.
         select_top_k: >0 이면 학습 구간 안에서 팩터 풀 중 상위 k개를 고른다.
         select_method: 선별 기준 — "ic" 또는 "residual" (`research.selection.SELECTORS`).
         subscribed: 구독 중인 데이터셋.
@@ -118,8 +232,43 @@ class StrategyConfig:
     select_method: str = "ic"
     subscribed: tuple[str, ...] = ("SF1", "SEP")  # 구독 중인 데이터셋
 
+    def __post_init__(self) -> None:
+        """설정 조합을 검사한다.
+
+        Raises:
+            ValueError: select_method 오타(SEL-3), select_top_k 음수,
+                select_top_k 와 regime_conditional 을 함께 켬(PL-15 — `run` 과 `evaluator`
+                가 서로 다른 쪽을 골랐다), pandas 가 모르는 signal_freq, 월간보다 촘촘한
+                signal_freq 에서 선택·레짐 사용(PL-10 — IC 지연이 행 수라 미래 수익이
+                섞인다), factor_weights 오타·부분 지정(A 1-9).
+        """
+        validate_select_method(self.select_method)
+        if self.select_top_k < 0:
+            raise ValueError(f"select_top_k 는 0 이상이어야 합니다 ({self.select_top_k})")
+        if self.select_top_k > 0 and self.regime_conditional:
+            raise ValueError(
+                "select_top_k 와 regime_conditional 은 함께 켤 수 없습니다 — "
+                "단일 백테스트와 walk-forward 가 서로 다른 스코어로 돕니다"
+            )
+        try:
+            sub_monthly = _is_sub_monthly(self.signal_freq)
+        except ValueError as exc:
+            raise ValueError(
+                f"signal_freq {self.signal_freq!r} 를 해석할 수 없습니다: {exc}"
+            ) from exc
+        if sub_monthly and (self.select_top_k > 0 or self.regime_conditional):
+            raise ValueError(
+                f"signal_freq {self.signal_freq!r} 는 월간보다 촘촘합니다 — 팩터 선택·레짐 "
+                "가중의 IC 지연은 그리드 행 수라 미래 수익이 섞입니다. 'ME' 이상을 쓰세요"
+            )
+        if self.factor_weights:
+            _check_factor_weights(tuple(self.factors), self.factor_weights)
+
     def resolved_factors(self) -> list[FactorSpec]:
         """구독 데이터셋으로 계산 가능한 팩터만 — 나머지는 경고 후 제외.
+
+        제외 경고는 같은 (팩터 목록, 구독) 조합에 프로세스당 한 번 남긴다(리뷰 PL-8,
+        CLAUDE.md §1 — 설정보다 적은 팩터로 도는 사실이 기록에 남아야 한다).
 
         Returns:
             `factors` 순서대로, `requires` 가 `subscribed` 안에 드는 FactorSpec 리스트.
@@ -129,14 +278,24 @@ class StrategyConfig:
         """
         have = frozenset(self.subscribed)
         specs: list[FactorSpec] = []
+        dropped: list[FactorSpec] = []
         for name in self.factors:
             spec = REGISTRY.get(name)
-            if spec.requires <= have:
-                specs.append(spec)
+            (specs if spec.requires <= have else dropped).append(spec)
         if not specs:
             raise ValueError(
                 f"구독 데이터셋 {sorted(have)} 으로 계산 가능한 팩터가 없습니다: "
                 f"{list(self.factors)}"
+            )
+        warn_key = (tuple(self.factors), tuple(self.subscribed))
+        if dropped and warn_key not in _WARNED_UNSUBSCRIBED:
+            _WARNED_UNSUBSCRIBED.add(warn_key)
+            logger.warning(
+                "구독 %s 밖 데이터셋이 필요한 팩터 %d/%d개를 제외합니다: %s",
+                sorted(have),
+                len(dropped),
+                len(self.factors),
+                ", ".join(f"{s.name}({'+'.join(sorted(s.requires - have))})" for s in dropped),
             )
         return specs
 
@@ -163,11 +322,13 @@ class FactorPipeline:
         self._selection_cache: dict[_SelectionKey, list[str]] = {}
         #: 합성 스코어 — 탐색 공간에 w_ 키가 없으면 모든 시도가 같은 프레임을 쓴다.
         #: w_ 연속 파라미터면 시도마다 키가 달라지므로 작은 LRU 로 묶는다.
-        #: 돌려준 프레임을 호출자끼리 공유한다 — 소비자(run_backtest·holdings)는 읽기만 한다.
+        #: 돌려준 프레임은 쓰기 금지 배열이라 호출자끼리 안전하게 공유한다(PL-19).
         self._score_cache: OrderedDict[_ScoreKey, pd.DataFrame] = OrderedDict()
         #: 신호일 그리드의 순방향 수익 — (signal_freq, horizon) 키. 폴드마다 다시 만들면
         #: D×N 프레임 세 장을 할당했다가 신호일 행만 남긴다.
         self._fwd_cache: dict[tuple[str, int], pd.DataFrame] = {}
+        #: √충격 비용용 트레일링 거래대금 (date × ticker). 처음 필요할 때 한 번 만든다.
+        self._adv: pd.DataFrame | None = None
 
     # ------------------------------------------------------------ 팩터 패널
     def factor_panel(self, spec: FactorSpec, signal_dates: pd.DatetimeIndex) -> pd.DataFrame:
@@ -192,13 +353,20 @@ class FactorPipeline:
 
         Args:
             spec: 평가할 팩터 정의.
-            signal_dates: 신호일 그리드 (비어 있으면 안 된다 — 첫·끝 날짜를 키에 쓴다).
+            signal_dates: 신호일 그리드. 비어 있으면 안 된다.
 
         Returns:
-            (신호일 × ticker) 스코어 패널. (팩터명, 신호일 수, 첫·끝 신호일) 로 캐시되며
-            호출자끼리 같은 프레임을 공유한다.
+            (신호일 × ticker) 스코어 패널. (팩터명, 신호일 전체) 로 캐시되며 호출자끼리
+            같은 프레임을 공유한다. 옛 키 (개수, 첫·끝 날짜) 는 다른 그리드끼리 겹칠 수
+            있었다(리뷰 PL-18).
+
+        Raises:
+            ValueError: signal_dates 가 비었을 때.
         """
-        key = (spec.name, len(signal_dates), signal_dates[0], signal_dates[-1])
+        if len(signal_dates) == 0:
+            raise ValueError(f"{spec.name}: 신호일이 비어 있습니다 — close 에 거래일이 없다")
+        stamps = pd.DatetimeIndex(signal_dates).to_numpy(dtype="datetime64[ns]")
+        key: _PanelKey = (spec.name, stamps.tobytes())
         if key not in self._panel_cache:
             self._panel_cache[key] = spec.score_panel(self.ctx, signal_dates)
         return self._panel_cache[key]
@@ -219,25 +387,31 @@ class FactorPipeline:
     def scores(
         self,
         config: StrategyConfig,
-        factor_weights: dict[str, float] | None = None,
+        factor_weights: Mapping[str, float] | None = None,
     ) -> pd.DataFrame:
         """전략의 팩터들을 합성한 신호일 스코어.
 
         Args:
             config: 전략 설정. 팩터 목록과 signal_freq 를 쓴다.
             factor_weights: {팩터명: 가중치}. 비었거나 None 이면 config.factor_weights.
+                구독 밖이라 제외된 팩터의 키는 버린다(제외 경고는 resolved_factors 몫).
+                나머지 키는 해석된 팩터와 정확히 같아야 한다(`composite_score`).
 
         Returns:
-            (신호일 × ticker) 합성 스코어 (LRU 캐시 공유 프레임).
+            (신호일 × ticker) 합성 스코어 (LRU 캐시 공유 프레임, 쓰기 금지).
         """
-        weights = factor_weights or config.factor_weights
-        return self._composite(config.resolved_factors(), config.signal_freq, weights)
+        specs = config.resolved_factors()
+        weights = factor_weights or config.factor_weights or None
+        if weights is not None:
+            dropped = set(config.factors) - {s.name for s in specs}
+            weights = {k: v for k, v in weights.items() if k not in dropped}
+        return self._composite(specs, config.signal_freq, weights)
 
     def _composite(
         self,
         specs: list[FactorSpec],
         freq: str,
-        weights: dict[str, float] | None,
+        weights: Mapping[str, float] | None,
     ) -> pd.DataFrame:
         """`composite_score(신호일 패널들, weights)` 를 LRU 로 캐시한다.
 
@@ -252,7 +426,7 @@ class FactorPipeline:
             weights: {팩터명: 가중치}. None 이면 균등.
 
         Returns:
-            (신호일 × ticker) 합성 스코어. 캐시에서 나온 프레임은 호출자끼리 공유한다.
+            (신호일 × ticker) 합성 스코어. 쓰기 금지 프레임을 호출자끼리 공유한다.
         """
         key: _ScoreKey = (
             tuple(s.name for s in specs),
@@ -265,7 +439,7 @@ class FactorPipeline:
             return cached
         dates = self.signal_dates(freq)
         panels = {s.name: self.factor_panel(s, dates) for s in specs}
-        out = composite_score(panels, weights)
+        out = _read_only(composite_score(panels, weights))
         self._score_cache[key] = out
         while len(self._score_cache) > _SCORE_CACHE_SIZE:
             self._score_cache.popitem(last=False)
@@ -283,8 +457,6 @@ class FactorPipeline:
         Returns:
             (신호일 × ticker) 순방향 수익률 (t+1 진입 → t+1+horizon 청산).
         """
-        from opt_portfolio.factor.research.ic import forward_returns_at
-
         key = (freq, horizon)
         if key not in self._fwd_cache:
             dates = self.signal_dates(freq)
@@ -296,18 +468,24 @@ class FactorPipeline:
         config: StrategyConfig,
         *,
         min_months: int = 60,
-        horizon: int = 21,
+        horizon: int = TRADING_DAYS_PER_MONTH,
     ) -> pd.DataFrame:
         """레짐 조건부 합성 스코어 — "지금과 비슷했던 때 통한 팩터"에 가중한다.
 
         각 신호일 t 의 가중치는 **t 시점까지 관측 가능한 IC** 로만 정한다.
         IC 는 순방향 수익을 쓰므로 t 에서 계산된 IC 는 t+horizon 이 지나야
-        알 수 있다 — 그래서 한 달치를 더 잘라낸다. 이 두 겹의 지연이 없으면
-        레짐 조건부 백테스트는 조용히 미래를 본다.
+        알 수 있다 — 그래서 한 달치를 더 잘라낸다(`_ic_lag_rows`). 이 두 겹의 지연이
+        없으면 레짐 조건부 백테스트는 조용히 미래를 본다. 지연이 그리드 행 수이므로
+        월간보다 촘촘한 signal_freq 는 `StrategyConfig` 가 거부한다(PL-10).
 
-        관측이 `min_months` 에 못 미치거나 현재 레짐의 표본이 부족하면
-        **균등 가중으로 후퇴한다.** 조건부 판단이 근거를 잃었을 때 돌아갈
-        곳은 1/N 이다 (DeMiguel et al. 2009).
+        가중치 규칙은 `research.regime.ic_proportional_weights` 하나다(D-3) — 같은 레짐의
+        평균 IC 가 양수인 팩터에 IC 비례, 없으면 1/N. 관측이 `min_months` 에 못 미치거나
+        현재 레짐의 표본이 `MIN_REGIME_IC_OBS` 보다 적어도 **균등 가중으로 후퇴한다.**
+        조건부 판단이 근거를 잃었을 때 돌아갈 곳은 1/N 이다 (DeMiguel et al. 2009).
+
+        합성은 `composite_score` 와 같은 커버리지 규칙(관측 가중 평균, |가중치| 합의
+        `DEFAULT_MIN_COVERAGE` 이상)을 쓴다 — 가중 팩터 하나만 NaN 이어도 종목을 버리던
+        옛 합(PL-9)과 다르다.
 
         Args:
             config: 전략 설정. 팩터 목록·벤치마크·signal_freq 를 쓴다.
@@ -315,67 +493,73 @@ class FactorPipeline:
             horizon: 순방향 수익 보유기간(거래일).
 
         Returns:
-            (신호일 × ticker) 스코어 — 랭크 정규화 패널의 가중합.
-            (팩터들, 벤치마크, freq, min_months, horizon) 으로 캐시한다.
+            (신호일 × ticker) 스코어 (쓰기 금지). (해석된 팩터들, 벤치마크, freq,
+            min_months, horizon) 으로 캐시한다 — 해석된 팩터가 구독 차이를 담는다(PL-17).
 
         Raises:
             ValueError: close 에 벤치마크 가격이 없을 때.
         """
-        from opt_portfolio.factor.research.ic import rank_ic
-        from opt_portfolio.factor.research.regime import classify
-
         # 레짐 가중은 탐색 파라미터(n_stocks 등)와 무관하다. 캐시하지 않으면
         # 폴드×시도마다 전 구간을 다시 계산해 walk-forward 가 사실상 멈춘다.
-        key = (config.factors, config.benchmark, config.signal_freq, min_months, horizon)
-        if key in self._regime_cache:
-            return self._regime_cache[key]
+        specs = config.resolved_factors()
+        names = tuple(s.name for s in specs)
+        key: _RegimeKey = (names, config.benchmark, config.signal_freq, min_months, horizon)
+        cached = self._regime_cache.get(key)
+        if cached is not None:
+            return cached
 
         dates = self.signal_dates(config.signal_freq)
-        specs = config.resolved_factors()
         panels = {s.name: self.factor_panel(s, dates) for s in specs}
 
         benchmark = self.close.get(config.benchmark)
         if benchmark is None:
             raise ValueError(f"레짐 판정에 벤치마크 '{config.benchmark}' 가격이 필요합니다")
-        regimes = classify(benchmark).reindex(dates, method="ffill")
+        regimes = classify(benchmark).reindex(dates, method="ffill").to_numpy()
 
         fwd = self._forward_returns(config.signal_freq, horizon)
         ic = pd.DataFrame({name: rank_ic(panel, fwd) for name, panel in panels.items()})
+        lag = _ic_lag_rows(horizon)
 
-        normalized = {name: rank_normalize(panel) for name, panel in panels.items()}
-        lag = max(1, horizon // 21) + 1  # 순방향 수익 확정 지연 + 여유 1개월
-        out = pd.DataFrame(0.0, index=dates, columns=self.close.columns)
-
-        for i, date in enumerate(dates):
+        weights = np.full((len(dates), len(names)), 1.0 / len(names))
+        n_conditional = 0
+        for i in range(len(dates)):
             usable = ic.iloc[: max(0, i - lag)]
-            regime_now = regimes.iloc[i] if i < len(regimes) else None
-            weights: dict[str, float] = {}
-            if len(usable) >= min_months and regime_now:
-                same = usable[regimes.iloc[: len(usable)].to_numpy() == regime_now]
-                if len(same) >= 12:
-                    mean_ic = same.mean()
-                    positive = mean_ic[mean_ic > 0]
-                    if not positive.empty:
-                        weights = (positive / positive.sum()).to_dict()
-            if not weights:  # 근거 부족 → 1/N
-                weights = dict.fromkeys(panels, 1.0 / len(panels))
-            row = sum(normalized[n].loc[date] * w for n, w in weights.items())
-            out.loc[date] = row
+            regime_now = regimes[i]
+            if len(usable) < min_months or not regime_now:
+                continue
+            same = usable[regimes[: len(usable)] == regime_now]
+            if len(same) < MIN_REGIME_IC_OBS:
+                continue
+            row = ic_proportional_weights(same.mean())
+            weights[i] = [row.get(n, 0.0) for n in names]
+            n_conditional += 1
+        logger.info(
+            "레짐 가중: 신호일 %d개 중 %d개가 조건부, 나머지는 1/N",
+            len(dates),
+            n_conditional,
+        )
 
-        self._regime_cache[key] = out
-        return out
+        out = time_varying_composite(
+            panels,
+            pd.DataFrame(weights, index=dates, columns=list(names)),
+            min_coverage=DEFAULT_MIN_COVERAGE,
+        ).reindex(columns=self.close.columns)
+        frozen = _read_only(out)
+        self._regime_cache[key] = frozen
+        return frozen
 
     def selected_scores(
         self,
         config: StrategyConfig,
         train_end: pd.Timestamp,
         *,
-        horizon: int = 21,
+        horizon: int = TRADING_DAYS_PER_MONTH,
     ) -> pd.DataFrame:
         """`train_end` 까지의 정보로만 팩터를 고른 뒤 합성한 스코어.
 
-        선택 결과는 (팩터 조합, train_end) 로 캐시한다 — 같은 폴드의 여러
-        시도가 같은 선택을 공유하므로 재계산할 이유가 없다.
+        선택 결과는 (해석된 팩터들, freq, horizon, k, 기준, train_end) 로 캐시한다 —
+        같은 폴드의 여러 시도가 같은 선택을 공유하므로 재계산할 이유가 없다. IC 확정
+        지연은 horizon 에서 정한다(`_ic_lag_rows` — 21거래일이면 선택기 기본값 2).
 
         Args:
             config: 전략 설정. select_top_k·select_method 로 선별한다.
@@ -383,29 +567,37 @@ class FactorPipeline:
             horizon: 순방향 수익 보유기간(거래일).
 
         Returns:
-            고른 팩터들의 균등 가중 합성 스코어 (신호일 × ticker).
+            고른 팩터들의 균등 가중 합성 스코어 (신호일 × ticker, 쓰기 금지).
         """
-        from opt_portfolio.factor.research.selection import SELECTORS
-
-        key = (config.factors, config.select_top_k, config.select_method, pd.Timestamp(train_end))
+        specs = config.resolved_factors()
+        end = pd.Timestamp(train_end)
+        key: _SelectionKey = (
+            tuple(s.name for s in specs),
+            config.signal_freq,
+            horizon,
+            config.select_top_k,
+            config.select_method,
+            end,
+        )
         if key in self._selection_cache:
             names = self._selection_cache[key]
         else:
             select = SELECTORS[config.select_method]
             dates = self.signal_dates(config.signal_freq)
-            panels = {s.name: self.factor_panel(s, dates) for s in config.resolved_factors()}
+            panels = {s.name: self.factor_panel(s, dates) for s in specs}
             fwd = self._forward_returns(config.signal_freq, horizon)
-            names = select(panels, fwd, end=pd.Timestamp(train_end), k=config.select_top_k)
+            lag = _ic_lag_rows(horizon)
+            names = select(panels, fwd, end=end, k=config.select_top_k, lag=lag)
             self._selection_cache[key] = names
             logger.info(
                 "폴드 팩터 선택 (%s, ≤%s): %s",
                 config.select_method,
-                pd.Timestamp(train_end).date(),
+                end.date(),
                 names,
             )
 
         # 같은 폴드의 시도들은 같은 선택을 쓴다 — 합성도 (고른 팩터 순서, freq) 로 캐시한다.
-        chosen = [s for s in config.resolved_factors() if s.name in names]
+        chosen = [s for s in specs if s.name in names]
         return self._composite(chosen, config.signal_freq, None)
 
     def universe(self, config: UniverseConfig) -> pd.DataFrame:
@@ -425,53 +617,100 @@ class FactorPipeline:
             self.ctx.clear_promote_cache()
         return self._universe_cache[config]
 
+    def _benchmark_close(self, benchmark: str) -> pd.Series:
+        """타이밍·변동성 타게팅에 쓸 벤치마크 가격 시계열.
+
+        close 의 벤치마크 열을 그대로 쓴다 — 가격 공백은 NaN 으로 남아 `momentum_exposure`
+        가 직전 판정을 잇고, 수익률은 `close_to_close_returns` 가 재개일에 공백 전체를 잰다.
+        옛 구현은 meta 의 수익률로 `(1 + r.fillna(0)).cumprod()` 지수를 다시 만들어 공백 다음
+        날의 수익을 버렸다(리뷰 PL-16, 감사 A 1-13 계열). close 에 열이 없을 때만 meta 의
+        "benchmark_return" 으로 지수를 만든다 — 그 경로는 공백 다음 날 수익을 잃는다.
+
+        Args:
+            benchmark: 벤치마크 티커.
+
+        Returns:
+            일별 벤치마크 가격(또는 지수).
+
+        Raises:
+            ValueError: 벤치마크 가격도 수익률도 없을 때.
+        """
+        close_b = self.close.get(benchmark)
+        if close_b is not None:
+            return close_b
+        bench = self.ctx.meta.get("benchmark_return")
+        if bench is None:
+            raise ValueError(f"벤치마크 '{benchmark}' 가격이 없어 타이밍을 계산할 수 없습니다")
+        logger.warning(
+            "벤치마크 '%s' 가 close 에 없어 meta 수익률로 지수를 만든다 — 가격 공백 다음 날 "
+            "수익은 0 으로 사라진다",
+            benchmark,
+        )
+        return (1.0 + bench.fillna(0.0)).cumprod()
+
     def exposure(self, config: StrategyConfig) -> pd.Series | None:
         """마켓타이밍·변동성 타게팅 익스포저 시계열.
 
-        벤치마크 가격은 meta 의 "benchmark_return" 이 있으면 그 누적곱으로, 없으면
-        close 의 벤치마크 열로 만든다. 둘 다 켜면 두 익스포저를 곱한다 (변동성 쪽
-        결측은 1.0).
+        둘 다 켜면 `backtest.timing.combine_exposures` 로 곱한다(D-3 — 결합 규칙은 그
+        함수 하나다. 한쪽에 없는 날·NaN 은 1.0, 클립 없음).
 
         Args:
             config: 전략 설정.
 
         Returns:
-            일자별 익스포저(0..1 범위의 비중 배수). 타이밍·타게팅 모두 꺼져 있으면 None.
+            일자별 익스포저(비중 배수, 판정일 기준). 타이밍·타게팅 모두 꺼져 있으면 None.
 
         Raises:
-            ValueError: 벤치마크 수익률도 가격도 없을 때.
+            ValueError: 벤치마크 가격도 수익률도 없을 때.
         """
         if config.timing_ma_days is None and config.target_vol is None:
             return None
-        bench = self.ctx.meta.get("benchmark_return")
-        if bench is None:
-            close_b = self.close.get(config.benchmark)
-            if close_b is None:
-                raise ValueError(
-                    f"벤치마크 '{config.benchmark}' 가격이 없어 타이밍을 계산할 수 없습니다"
-                )
-            bench_close = close_b
-        else:
-            bench_close = (1.0 + bench.fillna(0.0)).cumprod()
+        bench_close = self._benchmark_close(config.benchmark)
         parts: list[pd.Series] = []
         if config.timing_ma_days is not None:
             parts.append(
                 momentum_exposure(bench_close, config.timing_ma_days, config.timing_reentry_days)
             )
         if config.target_vol is not None:
+            bench_returns = close_to_close_returns(bench_close.to_frame()).iloc[:, 0]
             parts.append(
                 volatility_target_exposure(
-                    bench_close.pct_change(),
+                    bench_returns,
                     target_vol=config.target_vol,
                     window=config.vol_window,
                     min_exposure=config.vol_min_exposure,
                     max_exposure=config.vol_max_exposure,
                 )
             )
-        combined = parts[0]
-        for extra in parts[1:]:
-            combined = combined * extra.reindex(combined.index).fillna(1.0)
-        return combined
+        return combine_exposures(*parts)
+
+    def _adv_dollars(self, backtest: BacktestConfig) -> pd.DataFrame | None:
+        """√충격 비용이 켜져 있으면 엔진에 넘길 트레일링 평균 거래대금.
+
+        유니버스 ADV 필터와 같은 정의다 — `(volume × close)` 의 `ADV_WINDOW_DAYS` 거래일
+        평균(최소 `ADV_MIN_PERIODS` 일). 한 번 만들어 캐시한다.
+
+        Args:
+            backtest: 백테스트 설정. `cost.impact_enabled` 를 본다.
+
+        Returns:
+            (date × ticker) 평균 거래대금(USD). √충격 비용이 꺼져 있으면 None.
+
+        Raises:
+            MissingDataError: √충격 비용이 켜져 있는데 ctx.daily 에 volume 이 없을 때.
+        """
+        if not backtest.cost.impact_enabled:
+            return None
+        if self._adv is None:
+            volume = self.ctx.daily.get("volume")
+            if volume is None:
+                raise MissingDataError(
+                    "√충격 비용(impact_coeff·portfolio_value > 0)에 일별 'volume' 패널이 "
+                    f"필요합니다 (보유: {sorted(self.ctx.daily)}) — 비용을 조용히 끄지 않습니다"
+                )
+            dollar_volume = volume * self.close
+            self._adv = dollar_volume.rolling(ADV_WINDOW_DAYS, min_periods=ADV_MIN_PERIODS).mean()
+        return self._adv
 
     # ------------------------------------------------------------ 실행
     def run(
@@ -482,7 +721,9 @@ class FactorPipeline:
     ) -> BacktestResult:
         """단일 백테스트. PO 가 아니라 확정 전략의 성과 확인용.
 
-        스코어를 만든 뒤 승격 캐시를 비운다.
+        스코어를 만든 뒤 승격 캐시를 비운다. `select_top_k` 는 폴드별 학습 끝이 있어야
+        하는 walk-forward 전용이라 여기서는 쓰지 않는다 — 켜져 있으면 경고하고 전체 팩터
+        합성으로 돈다.
 
         Args:
             config: 전략 설정. regime_conditional 이면 레짐 조건부 스코어를 쓴다.
@@ -492,6 +733,13 @@ class FactorPipeline:
         Returns:
             `run_backtest` 의 결과.
         """
+        if config.select_top_k > 0:
+            logger.warning(
+                "run: select_top_k=%d 는 walk-forward(evaluator) 전용이다 — 단일 백테스트는 "
+                "팩터 선택 없이 전체 %d개 합성으로 돈다",
+                config.select_top_k,
+                len(config.factors),
+            )
         scores = self.regime_scores(config) if config.regime_conditional else self.scores(config)
         self.ctx.clear_promote_cache()  # 패널을 다 만들었다 — 승격 프레임은 더 안 읽는다
         return run_backtest(
@@ -504,18 +752,33 @@ class FactorPipeline:
             sectors=self.ctx.meta.get("sector"),
             start=pd.Timestamp(start) if start else None,
             end=pd.Timestamp(end) if end else None,
+            adv_dollars=self._adv_dollars(config.backtest),
         )
+
+    def _release_unused_daily(self) -> None:
+        """탐색 루프가 읽지 않는 일별 필드(`RELEASED_DAILY_FIELDS`)를 ctx 에서 놓는다(B-8)."""
+        released = [f for f in RELEASED_DAILY_FIELDS if self.ctx.daily.pop(f, None) is not None]
+        if released:
+            logger.info(
+                "evaluator: 유니버스·ADV·팩터 패널을 다 만들었다 — 일별 %s 패널을 놓는다",
+                released,
+            )
 
     def evaluator(self, base: StrategyConfig) -> Evaluator:
         """run_walk_forward 용 클로저.
 
         파라미터 해석:
-        - _BT_KEYS 에 있는 키 → BacktestConfig 필드 교체
-        - "w_<팩터명>" → 팩터 가중치 교체 (스코어 재합성 — 캐시된 패널 재사용)
-        나머지 키는 에러 — 조용한 오타 무시는 PO 를 무의미하게 만든다.
+        - `BACKTEST_PARAM_KEYS` 에 있는 키 → BacktestConfig 필드 교체
+        - "w_<팩터명>" → 그 팩터의 가중치 교체 (스코어 재합성 — 캐시된 패널 재사용).
+          지정하지 않은 팩터는 기준 가중치(설정값, 없으면 균등 1.0)를 유지한다.
+        나머지 키, 해석된 팩터에 없는 "w_" 키, 선택·레짐 전략의 "w_" 키는 에러 —
+        조용한 오타 무시는 PO 를 무의미하게 만든다(감사 A 1-9).
 
-        만들 때 팩터 패널을 전부 미리 계산하고 승격 캐시를 비운다(`ctx` 상태를 바꾼다).
-        첫 evaluate 에서 하던 계산을 앞당길 뿐 같은 신호일·같은 키라 값은 같다.
+        만들 때 유니버스·익스포저·ADV·팩터 패널을 전부 미리 계산하고 승격 캐시를 비운
+        뒤, **`ctx.daily` 에서 `RELEASED_DAILY_FIELDS`(closeunadj·volume)를 지운다**
+        (감사 B-8). `ctx` 상태를 바꾸는 부작용이다 — 이 파이프라인(또는 같은 ctx)에서
+        다른 유니버스 설정이나 그 필드가 필요한 새 팩터를 계산하면 `MissingDataError` 가
+        난다. 첫 evaluate 에서 하던 계산을 앞당길 뿐 같은 신호일·같은 키라 값은 같다.
 
         Args:
             base: 기준 전략 설정. 파라미터가 이 위에 덮어쓰인다.
@@ -526,18 +789,28 @@ class FactorPipeline:
         universe_mask = self.universe(base.universe)
         exposure = self.exposure(base)
         mcap = self.ctx.daily.get("mcap")
+        # √충격 비용은 cost 가 탐색 키가 아니므로 기준 설정에서 한 번 정해진다
+        adv = self._adv_dollars(base.backtest)
         # 수익률은 파라미터와 무관하다. 폴드 19개 × 시도 3개 = 백 번 넘게
         # 호출되는데 그때마다 다시 만들면 500MB 짜리 프레임을 백 번 할당하고
         # 버린다 — 해제된 아레나가 OS 로 돌아가지 않아 RSS 가 계단식으로 올랐다.
-        daily_returns = self.close.pct_change(fill_method=None)
+        # 엔진 기본 경로와 같은 함수라 재개일 갭 수익을 버리지 않는다(감사 A 1-13).
+        daily_returns = close_to_close_returns(self.close)
         # 승격 캐시는 패널을 **다 만든 뒤** 한 번 비운다. 패널마다 비우면 필드 리프
         # (F.fcf 등)의 승격을 팩터끼리 나눠 쓰지 못한다. 비우지 않으면 일별 프레임 최대
         # 4장(풀 폭 ≈5GB)이 폴드 루프 내내 남는다. select_top_k·regime 경로도
         # resolved_factors() 전체 패널을 같은 신호일로 쓰므로 대상이 같다.
         dates = self.signal_dates(base.signal_freq)
-        for spec in base.resolved_factors():
+        specs = base.resolved_factors()
+        for spec in specs:
             self.factor_panel(spec, dates)
         self.ctx.clear_promote_cache()
+        self._release_unused_daily()
+
+        factor_names = [s.name for s in specs]
+        configured = base.factor_weights or dict.fromkeys(factor_names, 1.0)
+        base_weights = {n: float(configured[n]) for n in factor_names}
+        warned_train_end = False
 
         def evaluate(
             params: Params,
@@ -548,38 +821,60 @@ class FactorPipeline:
             """파라미터 한 조합으로 [start, end] 구간을 백테스트한다.
 
             Args:
-                params: PO 파라미터. _BT_KEYS 키와 "w_<팩터명>" 키만 허용한다.
+                params: PO 파라미터. `BACKTEST_PARAM_KEYS` 키와 "w_<팩터명>" 키만 허용한다.
                 start: 평가 구간 시작일.
                 end: 평가 구간 종료일.
-                train_end: 그 폴드의 학습 끝. select_top_k > 0 일 때 팩터 선택 기준일이며,
-                    None 이면 start 를 쓴다.
+                train_end: 그 폴드의 학습 끝. select_top_k > 0 일 때 팩터 선택 기준일이다.
+                    None 이면 start 를 쓰고 한 번 경고한다 — 관측이 모자라 선택기가
+                    전체 팩터(1/N)로 후퇴하므로 선택 전략이 아니라 균등 합성을 잰다(PL-11).
 
             Returns:
                 `run_backtest` 의 일별 수익률 시계열.
 
             Raises:
-                KeyError: 알 수 없는 파라미터 키가 있을 때.
+                KeyError: 알 수 없는 파라미터 키나 해석된 팩터에 없는 "w_" 키가 있을 때.
+                ValueError: 선택·레짐 전략에 "w_" 키를 줄 때 — 그 경로는 가중치를 쓰지 않는다.
             """
-            bt_kwargs = {k: v for k, v in params.items() if k in _BT_KEYS}
-            weight_overrides = {k[2:]: float(v) for k, v in params.items() if k.startswith("w_")}
-            unknown = set(params) - _BT_KEYS - {f"w_{n}" for n in weight_overrides}
+            nonlocal warned_train_end
+            bt_kwargs = {k: v for k, v in params.items() if k in BACKTEST_PARAM_KEYS}
+            weight_keys = [k for k in params if k.startswith(_WEIGHT_PREFIX)]
+            unknown = set(params) - BACKTEST_PARAM_KEYS - set(weight_keys)
+            unknown |= {k for k in weight_keys if k[len(_WEIGHT_PREFIX) :] not in base_weights}
             if unknown:
-                raise KeyError(f"알 수 없는 PO 파라미터: {sorted(unknown)}")
+                raise KeyError(
+                    f"알 수 없는 PO 파라미터: {sorted(unknown)} "
+                    f"(가중치 키는 {_WEIGHT_PREFIX}<{'|'.join(factor_names)}>)"
+                )
+            if weight_keys and (base.select_top_k > 0 or base.regime_conditional):
+                raise ValueError(
+                    f"{sorted(weight_keys)}: select_top_k·regime_conditional 전략은 팩터 "
+                    "가중치를 쓰지 않습니다 — 효과 없는 탐색 축이 시도 수만 늘립니다"
+                )
 
             bt_config = replace(base.backtest, **bt_kwargs)
-            weights = (
-                {**(base.factor_weights or {}), **weight_overrides}
-                if weight_overrides
-                else base.factor_weights
-            )
             if base.select_top_k > 0:
                 # 학습 구간 끝 기준으로 고른다. search() 는 train 구간으로,
                 # 최종 평가는 test 구간으로 호출되므로 두 경우 모두
-                # **그 폴드의 학습 끝**을 넘겨야 한다 (아래 evaluator 참조).
-                scores = self.selected_scores(base, train_end=train_end or start)
+                # **그 폴드의 학습 끝**을 넘겨야 한다 (walkforward 의 train_end).
+                if train_end is None:
+                    if not warned_train_end:
+                        warned_train_end = True
+                        logger.warning(
+                            "evaluate: select_top_k=%d 인데 train_end 가 없어 start(%s)로 "
+                            "고른다 — 관측 부족이면 전체 팩터(1/N) 합성을 잰다",
+                            base.select_top_k,
+                            pd.Timestamp(start).date(),
+                        )
+                    train_end = start
+                scores = self.selected_scores(base, train_end=train_end)
             elif base.regime_conditional:
                 scores = self.regime_scores(base)
             else:
+                weights: dict[str, float] | None = None
+                if weight_keys:
+                    weights = dict(base_weights)
+                    for k in weight_keys:
+                        weights[k[len(_WEIGHT_PREFIX) :]] = float(params[k])
                 scores = self.scores(base, factor_weights=weights)
             result = run_backtest(
                 self.close,
@@ -592,6 +887,7 @@ class FactorPipeline:
                 start=start,
                 end=end,
                 returns=daily_returns,
+                adv_dollars=adv,
             )
             return result.returns
 

@@ -241,10 +241,12 @@ class TestPipelineE2E:
     # 인스턴스가 생기므로 self 에 쓴 속성은 테스트에 보이지 않는다.
     @pytest.fixture(scope="class")
     @classmethod
-    def pipeline(cls, synth_ctx) -> FactorPipeline:
+    def pipeline(cls, synth_store) -> FactorPipeline:
         import opt_portfolio.factor.library  # noqa: F401
 
-        return FactorPipeline(synth_ctx)
+        # evaluator 는 ctx.daily 의 closeunadj·volume 을 놓는다(감사 B-8) — 모듈 공용
+        # synth_ctx 를 쓰면 뒤 테스트(TestReport)의 유니버스 필터가 그 필드를 잃는다.
+        return FactorPipeline(synth_store.build_context(benchmark=BENCH))
 
     @pytest.fixture(scope="class")
     @classmethod
