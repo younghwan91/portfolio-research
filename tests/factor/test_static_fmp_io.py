@@ -169,12 +169,14 @@ class TestRetryAndConstruction:
             list(provider.short_interest(["A"]))
         assert len(calls) == 5
 
-    def test_sharadar_transient_class_is_not_retried(self, no_backoff: None) -> None:
-        # 두 어댑터의 TransientAPIError 는 서로 다른 클래스다 — FMP 는 자기 것만 재시도한다
+    def test_sharadar_transient_class_is_retried_too(self, no_backoff: None) -> None:
+        # SH-20·FMP-9: 예전에는 두 어댑터가 같은 이름의 다른 클래스를 따로 정의해 FMP 가
+        # Sharadar 의 일시 오류를 재시도하지 않았다. 이제 provider.py 의 한 클래스다.
+        assert sharadar.TransientAPIError is fmp.TransientAPIError
         provider, calls = _provider({"A": sharadar.TransientAPIError("HTTP 503")})
         with pytest.raises(sharadar.TransientAPIError):
             list(provider.short_interest(["A"]))
-        assert len(calls) == 1
+        assert len(calls) == 5
 
     def test_api_key_from_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("FMP_API_KEY", raising=False)
