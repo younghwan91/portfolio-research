@@ -166,7 +166,8 @@ class TestRegistry:
         qoq = {n[: -len("_QOQ")] for n in names if n.endswith("_QOQ")}
         yoy = {n[: -len("_YOY")] for n in names if n.endswith("_YOY")}
         assert qoq == yoy, f"짝이 없는 성장 팩터: {qoq ^ yoy}"
-        assert len(qoq) >= 13, f"성장 기반 항목이 {len(qoq)}개뿐"
+        # DIVYIELD 기반은 일별 그리드라 평가할 수 없어 등록에서 뺐다(리뷰 GR-1) → 12개.
+        assert len(qoq) >= 12, f"성장 기반 항목이 {len(qoq)}개뿐"
 
         accel = {s.name for s in REGISTRY.by_category("acceleration")}
         a_qoq = {n[: -len("_QOQ")] for n in accel if n.endswith("_QOQ")}
