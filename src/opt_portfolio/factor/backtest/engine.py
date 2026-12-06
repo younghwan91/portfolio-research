@@ -33,7 +33,20 @@ MIN_COV_OBS = 60
 
 @dataclass(frozen=True)
 class BacktestConfig:
-    """전략 정의 — 이 객체의 필드들이 곧 PO 의 탐색 공간이다."""
+    """전략 정의 — 이 객체의 필드들이 곧 PO 의 탐색 공간이다.
+
+    Attributes:
+        n_stocks: 리밸런싱마다 담을 종목 수 (상위 N).
+        rebalance: pandas resample 주기 — 'ME' 월말 | 'QE' 분기말 | 'W-FRI' 주간.
+        weighting: 비중 스킴 이름 (`portfolio.weights.SCHEMES` 중 하나).
+        max_weight: 종목당 비중 상한.
+        cov_window: 공분산 추정에 쓰는 트레일링 관측 일수.
+        cost: 거래비용 모델.
+        ir_scale: z-score 1 단위당 연간 기대 초과수익 (MVO/BL 전용).
+        view_confidence: 팩터 view 신뢰도 (BL 전용).
+        max_sector_weight: 섹터 비중 상한. 1.0 이면 제약 없음.
+        hold_multiple: 매매 유예구간 배수. 1.0 이면 밴드 없음.
+    """
 
     n_stocks: int = 20
     rebalance: str = "ME"  # 'ME' 월말 | 'QE' 분기말 | 'W-FRI' 주간
@@ -52,6 +65,11 @@ class BacktestConfig:
     hold_multiple: float = 1.0
 
     def __post_init__(self) -> None:
+        """필드 값을 검증한다.
+
+        Raises:
+            ValueError: hold_multiple 이 1.0 미만일 때 (청산 문턱이 진입보다 좁다).
+        """
         if self.hold_multiple < 1.0:
             raise ValueError(
                 f"hold_multiple 은 1.0 이상이어야 합니다 (받은 값 {self.hold_multiple}). "
@@ -61,6 +79,16 @@ class BacktestConfig:
 
 @dataclass
 class BacktestResult:
+    """백테스트 한 번의 산출물.
+
+    Attributes:
+        returns: 일별 순수익률 (비용 차감 후, 타이밍 익스포저 적용 후). 평가 구간 인덱스.
+        equity: 누적 자산 (1.0 시작).
+        holdings: 리밸런싱(신호)일 × 종목 목표비중. 미보유는 0.
+        turnover: 리밸런싱(신호)일별 편도 회전율.
+        exposure: 적용된 타이밍 익스포저 (1일 시프트 후). 평가 구간 인덱스.
+    """
+
     returns: pd.Series  # 일별 순수익률 (비용 차감 후)
     equity: pd.Series  # 누적 자산 (1.0 시작)
     holdings: pd.DataFrame  # 리밸런싱일 × 종목 목표비중
@@ -70,10 +98,20 @@ class BacktestResult:
     def stats(
         self, periods_per_year: int = 252, risk_free_rate: float = RISK_FREE_RATE
     ) -> dict[str, float]:
-        """
-        성과 요약. Sharpe·Sortino 는 `walkforward.annualized_sharpe` 와 같은
+        """성과 요약.
+
+        Sharpe·Sortino 는 `walkforward.annualized_sharpe` 와 같은
         초과수익 규약(`config.RISK_FREE_RATE` 차감)을 따른다 — 규약이 갈리면
         `backtest` 와 `optimize` 의 숫자를 나란히 놓을 수 없다.
+
+        Args:
+            periods_per_year: 연율화 계수 (연간 관측 수).
+            risk_free_rate: 연 무위험 이자율 (소수). 기간당 rf/periods_per_year 를 뺀다.
+
+        Returns:
+            {지표명: 값} — total_return, cagr, ann_vol, sharpe, sortino,
+            max_drawdown, calmar, avg_turnover, n_rebalances. 정의되지 않는 지표는 NaN.
+            유효 수익률 관측이 2개 미만이면 빈 dict.
         """
         r = self.returns.dropna()
         if len(r) < 2:
@@ -102,7 +140,15 @@ class BacktestResult:
 
 
 def rebalance_dates(calendar: pd.DatetimeIndex, freq: str) -> pd.DatetimeIndex:
-    """캘린더에서 주기별 마지막 거래일을 뽑는다."""
+    """캘린더에서 주기별 마지막 거래일을 뽑는다.
+
+    Args:
+        calendar: 거래일 인덱스.
+        freq: pandas resample 주기 문자열 ('ME', 'QE', 'W-FRI' 등).
+
+    Returns:
+        주기마다 calendar 안의 마지막 거래일. 거래일이 없는 주기는 빠진다.
+    """
     s = pd.Series(calendar, index=calendar)
     return pd.DatetimeIndex(s.resample(freq).last().dropna().to_numpy())
 
@@ -120,19 +166,34 @@ def run_backtest(
     end: pd.Timestamp | None = None,
     returns: pd.DataFrame | None = None,
 ) -> BacktestResult:
-    """
+    """횡단면 팩터 전략을 백테스트한다.
+
+    리밸런싱 신호일마다 상위 종목을 고르고(유예구간 적용) 비중을 정해 다음 거래일
+    종가에 체결한 뒤, 다음 체결일까지 비중 드리프트를 반영해 수익을 귀속한다.
+    리밸런싱 비용은 체결일에, 노출 전환 비용은 적용일에 차감한다.
+
     Args:
         close: 일별 수정 종가 (date × ticker). 상장폐지 종목은 폐지 이후 NaN.
         scores: 합성 스코어 패널 — composite_score() 결과. 클수록 좋음.
+        config: 전략 정의 (종목 수·주기·비중 스킴·비용 등).
         universe: 불리언 마스크 (date × ticker). 없으면 스코어 관측 = 편입 가능.
+        market_caps: 시총 패널 (date × ticker). 'value'·BL 스킴이 신호일 행을 쓴다.
         exposure: 타이밍 익스포저 (판정일 기준). 내부에서 1일 시프트해 적용.
             첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 적용일에 문다.
-        start/end: 평가 구간. 신호·공분산은 구간 밖 과거를 쓸 수 있다.
+        sectors: (ticker → 섹터) 시리즈. config.max_sector_weight < 1 일 때 섹터 상한에 쓴다.
+        start: 평가 구간 시작. 신호·공분산은 구간 밖 과거를 쓸 수 있다.
             start 가 신호일이 아니면 구간 첫날을 신호일로 넣어 첫날부터 편입한다.
+        end: 평가 구간 끝 (포함).
         returns: `close.pct_change()` 를 미리 계산해 둔 것. 파라미터와 무관하니
             walk-forward 처럼 같은 close 로 수백 번 부르는 쪽에서 넘기면 된다
             (풀 히스토리에서 이 프레임 하나가 500MB 다 — 호출마다 새로 만들면
             그만큼을 매번 할당하고 버린다).
+
+    Returns:
+        평가 구간의 BacktestResult.
+
+    Raises:
+        ValueError: 평가 구간의 거래일이 3일 미만일 때.
     """
     calendar = close.index
     # fill_method=None: 상장폐지 후 NaN 이 pad 로 되살아나는 것을 막는다
@@ -245,11 +306,19 @@ def select_with_band(
     n: int,
     hold_multiple: float = 1.0,
 ) -> pd.Series:
-    """
-    매매 유예구간을 적용한 상위 n 선정.
+    """매매 유예구간을 적용한 상위 n 선정.
 
     보유 종목은 n×hold_multiple 위 안에 있으면 유지하고, 남는 자리를
     상위 신규 종목으로 채운다. `hold_multiple=1.0` 이면 단순 상위 n 이다.
+
+    Args:
+        row: (ticker → 스코어) 후보 시리즈. 클수록 좋음.
+        held: 직전 리밸런싱에서 보유한 티커.
+        n: 담을 종목 수.
+        hold_multiple: 보유 유지 순위 배수 (≥ 1).
+
+    Returns:
+        선정된 종목의 (ticker → 스코어) 시리즈, 최대 n 개.
     """
     if hold_multiple <= 1.0 or len(held) == 0:
         return row.nlargest(n)
@@ -272,7 +341,20 @@ def _select(
     date: pd.Timestamp,
     n: int,
 ) -> pd.Series:
-    """신호일 기준 상위 n 종목의 스코어. 거래 가능(가격 존재) 종목만."""
+    """신호일 기준 상위 n 종목의 스코어. 거래 가능(가격 존재) 종목만.
+
+    신호일에 스코어 행이 없으면 그 이전의 가장 최근 스코어 행을 쓴다.
+
+    Args:
+        scores: (date × ticker) 합성 스코어 패널.
+        close: (date × ticker) 종가. 신호일에 가격이 있는 종목만 남긴다.
+        universe: (date × ticker) 불리언 편입 마스크. 신호일 행이 없으면 적용하지 않는다.
+        date: 신호일.
+        n: 뽑을 종목 수.
+
+    Returns:
+        (ticker → 스코어) 상위 n 시리즈. 쓸 수 있는 스코어가 없으면 빈 시리즈.
+    """
     if date not in scores.index:
         loc = scores.index.searchsorted(date, side="right") - 1
         if loc < 0:
@@ -300,6 +382,22 @@ def _weights_for(
     config: BacktestConfig,
     sectors: pd.Series | None = None,
 ) -> pd.Series:
+    """선정 종목의 목표 비중을 정한다.
+
+    신호일까지의 트레일링 수익률로 비중 스킴을 돌리고, 공분산 스킴에 공통 관측이
+    MIN_COV_OBS 미만이면 동일가중으로 폴백한다. 섹터 상한은 마지막에 적용한다.
+
+    Args:
+        selected: (ticker → 스코어) 선정 종목.
+        rets: (date × ticker) 일별 수익률.
+        market_caps: (date × ticker) 시총 패널. 신호일 행이 있으면 쓴다.
+        date: 신호일.
+        config: 전략 정의 (스킴·상한·창 길이 등).
+        sectors: (ticker → 섹터) 시리즈. 섹터 상한에 쓴다.
+
+    Returns:
+        selected 인덱스의 (ticker → 비중) 시리즈.
+    """
     names = selected.index
     window = rets.loc[:date, names].tail(config.cov_window)
 
@@ -342,10 +440,16 @@ def _drift_segment(
     w0: pd.Series,
     seg_rets: pd.DataFrame,
 ) -> tuple[pd.Series, pd.Series]:
-    """
-    세그먼트 내 일별 포트폴리오 수익률과 종료 시점 드리프트 비중.
+    """세그먼트 내 일별 포트폴리오 수익률과 종료 시점 드리프트 비중.
 
     상장폐지(NaN 수익률) 종목은 그 시점부터 수익률 0 (현금 청산 가정).
+
+    Args:
+        w0: 세그먼트 시작 비중 (ticker → 비중).
+        seg_rets: 세그먼트 기간 (date × ticker) 일별 수익률.
+
+    Returns:
+        (일별 포트폴리오 수익률 시리즈, 세그먼트 종료 시점 드리프트 비중).
     """
     r = seg_rets[w0.index].fillna(0.0)
     growth = (1.0 + r).cumprod()

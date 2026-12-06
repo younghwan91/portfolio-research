@@ -38,10 +38,11 @@ PROMOTE_CACHE_SIZE = 4
 
 @dataclass
 class PanelContext:
-    """
-    팩터 평가에 필요한 모든 데이터를 담는 컨테이너.
+    """팩터 평가에 필요한 모든 데이터를 담는 컨테이너.
 
-    Args:
+    분기→일별 승격 결과는 크기 `PROMOTE_CACHE_SIZE` 의 LRU(`_promote_cache`)에 둔다.
+
+    Attributes:
         quarterly: {필드명: (calendardate × ticker) 프레임}
         availability: (calendardate × ticker) 프레임. 각 셀의 공시일(datekey).
             분기 데이터를 일별로 승격할 때의 기본 기준.
@@ -69,6 +70,20 @@ class PanelContext:
 
     # ------------------------------------------------------------------ 필드 접근
     def field(self, name: str) -> Panel:
+        """필드명을 Panel 로 꺼낸다.
+
+        스키마상 분기 필드는 `quarterly` 에서 찾아 소스별 공시일을 붙이고, 일별 필드는
+        `daily` 를, 그 다음 `meta` 를 찾아 meta 값은 거래일 캘린더로 펼친다.
+
+        Args:
+            name: 스키마에 등록된 필드명.
+
+        Returns:
+            분기 필드면 avail 이 붙은 분기 그리드 Panel, 아니면 일별 그리드 Panel.
+
+        Raises:
+            MissingDataError: 필드가 컨텍스트에 없을 때.
+        """
         spec = get_field(name)
 
         if spec.grid == "quarterly":
@@ -91,24 +106,46 @@ class PanelContext:
         )
 
     def field_kind(self, name: str) -> FieldKind:
+        """스키마에 적힌 필드 종류 (stock/flow/price/ratio/meta).
+
+        Args:
+            name: 스키마에 등록된 필드명.
+
+        Returns:
+            필드의 `FieldKind`.
+        """
         return get_field(name).kind
 
     def _avail_for(self, source: str) -> pd.DataFrame | None:
-        """소스별 공시일 프레임 — 오버라이드 없으면 기본값."""
+        """소스별 공시일 프레임 — 오버라이드 없으면 기본값.
+
+        Args:
+            source: 필드의 데이터 소스명 ("SF1"/"SF3"/…).
+
+        Returns:
+            `availability_by_source[source]`, 없으면 `availability`(None 일 수 있음).
+        """
         return self.availability_by_source.get(source, self.availability)
 
     # -------------------------------------------------------------- PIT 승격
     def to_daily(self, quarterly: pd.DataFrame, avail: pd.DataFrame | None = None) -> pd.DataFrame:
-        """
-        분기 프레임을 일별 캘린더로 승격한다.
+        """분기 프레임을 일별 캘린더로 승격한다.
 
         각 (일자 d, 종목 t) 에는 `공시일 <= d` 를 만족하는 가장 최근 분기값이
         들어간다. 공시 전 분기 데이터는 절대 노출되지 않는다.
 
         Args:
+            quarterly: (calendardate × ticker) 분기 값 프레임.
             avail: 이 프레임에 적용할 셀별 공시일. 표현식 평가 경로에서는
                 Panel.avail (소스별 공시일이 BinOp 를 거치며 max 합성된 것)
                 이 넘어온다. None 이면 컨텍스트 기본값.
+
+        Returns:
+            (거래일 × ticker) float64 프레임. 첫 공시 전 날짜는 NaN.
+            결과는 승격 LRU 에 남고, 같은 (프레임, 공시일) 객체로 다시 부르면 재사용된다.
+
+        Raises:
+            MissingDataError: 넘긴 avail 도 컨텍스트 기본 공시일도 없을 때.
         """
         avail_frame = avail if avail is not None else self.availability
         if avail_frame is None:
@@ -151,11 +188,16 @@ class PanelContext:
         return out
 
     def eval_daily(self, expr: object) -> pd.DataFrame:
-        """
-        표현식을 평가해 일별 그리드 프레임으로 돌려준다.
+        """표현식을 평가해 일별 그리드 프레임으로 돌려준다.
 
         분기 그리드 결과는 자신의 공시일(avail)로 승격된다 — 파이프라인과
         유니버스 필터가 쓰는 표준 진입점.
+
+        Args:
+            expr: `eval(ctx)` 로 Panel 을 돌려주는 표현식 (보통 `Expr`).
+
+        Returns:
+            (거래일 × ticker) 프레임.
         """
         panel = expr.eval(self)  # type: ignore[attr-defined]
         if panel.grid == "daily":
@@ -163,8 +205,7 @@ class PanelContext:
         return self.to_daily(panel.data, panel.avail)
 
     def clear_promote_cache(self) -> None:
-        """
-        승격 LRU 를 비운다.
+        """승격 LRU 를 비운다.
 
         파이프라인이 승격 결과를 신호일 그리드로 줄인 뒤(유니버스 마스크 완성 후, 팩터
         패널을 전부 만든 뒤) 부른다. 그 뒤로는 캐시를 다시 읽을 일이 없는데 일별 프레임
@@ -175,6 +216,14 @@ class PanelContext:
 
     @property
     def trading_calendar(self) -> pd.DatetimeIndex:
+        """일별 평가 캘린더.
+
+        Returns:
+            `calendar` 가 있으면 그것, 없으면 첫 daily 프레임의 인덱스.
+
+        Raises:
+            MissingDataError: calendar 도 daily 데이터도 없을 때.
+        """
         if self.calendar is not None:
             return self.calendar
         for frame in self.daily.values():
@@ -183,7 +232,18 @@ class PanelContext:
 
     # ------------------------------------------------------- 그룹 / 중립화 지원
     def groups(self, key: str, panel: Panel) -> pd.DataFrame:
-        """그룹 라벨을 팩터 패널과 같은 모양으로 펼친다."""
+        """그룹 라벨을 팩터 패널과 같은 모양으로 펼친다.
+
+        Args:
+            key: meta 의 그룹 필드명 (예: "sector").
+            panel: 모양(인덱스·열)을 빌려올 팩터 패널.
+
+        Returns:
+            panel.data 와 같은 모양의 라벨 프레임. 라벨이 없는 종목은 NaN.
+
+        Raises:
+            MissingDataError: key 가 meta 에 없을 때.
+        """
         if key not in self.meta:
             raise MissingDataError(f"그룹 키 '{key}' 이(가) meta 에 없습니다.")
         labels = self.meta[key].reindex(panel.data.columns)
@@ -194,11 +254,21 @@ class PanelContext:
         )
 
     def design_matrix(self, keys: tuple[str, ...], panel: Panel) -> dict[str, pd.DataFrame]:
-        """
-        중립화용 설계행렬을 만든다.
+        """중립화용 설계행렬을 만든다.
 
         - "sector"/"industry" 등 범주형 → 원-핫 더미 (기준 카테고리 1개 제외)
         - "size" → 로그 시가총액 (연속 통제변수)
+        - "beta" → daily 의 beta (연속 통제변수)
+
+        Args:
+            keys: 통제 키들.
+            panel: 모양(인덱스·열)을 빌려올 팩터 패널.
+
+        Returns:
+            {통제변수명: panel.data 와 같은 모양의 프레임}. 더미 열 이름은 "key=카테고리".
+
+        Raises:
+            MissingDataError: 범주형 키가 meta 에 없을 때.
         """
         design: dict[str, pd.DataFrame] = {}
         index, columns = panel.data.index, panel.data.columns
@@ -228,11 +298,32 @@ class PanelContext:
 
     # ------------------------------------------------------------------ 내부
     def _aligned_daily(self, name: str, index: pd.Index, columns: pd.Index) -> pd.DataFrame:
+        """daily 필드를 주어진 인덱스·열에 맞춘다.
+
+        Args:
+            name: daily 필드명.
+            index: 맞출 날짜 인덱스.
+            columns: 맞출 종목 열.
+
+        Returns:
+            reindex 된 프레임. 없는 칸은 NaN.
+
+        Raises:
+            MissingDataError: name 이 daily 에 없을 때.
+        """
         if name not in self.daily:
             raise MissingDataError(f"통제변수 '{name}' 이(가) daily 에 없습니다.")
         return self.daily[name].reindex(index=index, columns=columns)
 
     def _broadcast_meta(self, series: pd.Series) -> pd.DataFrame:
+        """종목별 meta 값을 거래일마다 반복해 일별 프레임으로 펼친다.
+
+        Args:
+            series: (ticker → 값) 시리즈.
+
+        Returns:
+            (거래일 × ticker) 프레임. 모든 행이 같은 값이다.
+        """
         cal = self.trading_calendar
         return pd.DataFrame(
             np.tile(series.to_numpy(), (len(cal), 1)), index=cal, columns=series.index

@@ -21,7 +21,15 @@ _SEP = ("SF1", "SEP")
 
 
 def _delta(expr: Expr, periods: int = 4) -> Expr:
-    """전년동기 대비 차분 — 계절성을 피하려 4분기 전과 비교한다."""
+    """전년동기 대비 차분 — 계절성을 피하려 4분기 전과 비교한다.
+
+    Args:
+        expr: 분기 그리드 표현식.
+        periods: 비교할 과거 시점 (분기 수). 기본 4 = 전년동기.
+
+    Returns:
+        `expr - expr.lag(periods)` 표현식.
+    """
     return expr - expr.lag(periods)
 
 

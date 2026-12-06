@@ -27,11 +27,26 @@ def current_holdings(
     cov_window: int = 252,
     as_of: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """
-    가장 최근(또는 지정) 신호일 기준 보유목록.
+    """가장 최근(또는 지정) 신호일 기준 보유목록.
+
+    신호일 이전의 가장 최근 스코어·유니버스 행을 거래일 라벨로 고정한 뒤
+    백테스트 엔진의 `_select` 로 고르고 `compute_weights` 로 비중을 정한다.
+    equal·value 가 아닌 스킴인데 수익률 관측이 MIN_COV_OBS 미만이면 동일가중으로 바꾼다.
+
+    Args:
+        scores: (date × ticker) 합성 스코어 패널. 클수록 좋음.
+        close: (date × ticker) 일별 종가.
+        n_stocks: 담을 종목 수.
+        weighting: 비중 스킴 이름 (`portfolio.weights.SCHEMES`).
+        max_weight: 종목당 비중 상한.
+        universe: (date × ticker) 불리언 편입 마스크. None 이면 필터 없음.
+        market_caps: (ticker → 시총). value·black_litterman 스킴용.
+        cov_window: 공분산 추정에 쓰는 트레일링 거래일 수.
+        as_of: 신호일. None 이면 scores 의 마지막 날.
 
     Returns:
         ticker 인덱스, 컬럼 = weight / score / price. 비중 내림차순.
+        고를 종목이 없으면 빈 DataFrame.
     """
     signal_date = pd.Timestamp(as_of) if as_of is not None else scores.index[-1]
     trade_date = close.index[close.index.searchsorted(signal_date, side="right") - 1]
@@ -78,11 +93,18 @@ def current_holdings(
 
 
 def rebalance_plan(target: pd.Series, current: pd.Series) -> pd.DataFrame:
-    """
-    목표 비중 대 현재 비중 → 매매 계획.
+    """목표 비중 대 현재 비중 → 매매 계획.
 
     `diff` 는 목표−현재이며, 편도 회전율은 `diff.abs().sum()/2` 다
     (비용 모델의 회전율 규약과 같다).
+
+    Args:
+        target: (ticker → 목표 비중).
+        current: (ticker → 현재 비중). 한쪽에만 있는 종목은 다른 쪽을 0 으로 본다.
+
+    Returns:
+        ticker 인덱스, 컬럼 = target / current / diff / action. action 은 목표가 0 이하면
+        '매도', 그렇지 않고 현재가 0 이하면 '매수', 나머지는 '유지'. diff 내림차순.
     """
     names = target.index.union(current.index)
     tgt = target.reindex(names).fillna(0.0)

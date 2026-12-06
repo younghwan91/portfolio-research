@@ -18,8 +18,11 @@ from opt_portfolio.config import RISK_FREE_RATE
 
 
 def calculate_cagr(initial_value: float, final_value: float, years: float) -> float:
-    """
-    Calculate Compound Annual Growth Rate.
+    """Calculate Compound Annual Growth Rate.
+
+    `years` 나 `initial_value` 가 0 이하이면 0.0 을 돌려준다. 알려진 한계:
+    `final_value` 가 음수면 거듭제곱이 복소수가 되어 `float()` 가 불분명한
+    TypeError 를 낸다 (`tests/test_static_metrics_risk.py` 의 xfail 이 고정).
 
     Args:
         initial_value: Starting portfolio value
@@ -39,11 +42,12 @@ def calculate_sharpe_ratio(
     risk_free_rate: float = RISK_FREE_RATE,
     periods_per_year: int = 12,
 ) -> float:
-    """
-    Calculate annualised Sharpe Ratio.
+    """Calculate annualised Sharpe Ratio.
 
     무위험이자율 기본값은 프로젝트 단일 상수(`config.RISK_FREE_RATE`)를 따른다.
     risk.py·optimizer.py 와 같은 상수를 봐야 세 모듈의 Sharpe 가 비교 가능하다.
+    연 무위험이자율을 기간 단위로 나눠 초과수익을 만들고 `√periods_per_year` 로
+    연율화한다. 빈 시리즈·상수 시리즈·표준편차 0 이면 0.0 을 돌려준다.
 
     Args:
         returns: Periodic return series (e.g. monthly)
@@ -67,8 +71,10 @@ def calculate_sharpe_ratio(
 
 
 def calculate_max_drawdown(equity_curve: pd.Series) -> float:
-    """
-    Calculate Maximum Drawdown from an equity curve.
+    """Calculate Maximum Drawdown from an equity curve.
+
+    빈 곡선이면 0.0 을 돌려준다. 첫 원소를 기준점으로 삼으므로, 진입 원금이
+    맨 앞에 없으면 첫 기간의 손실은 잡히지 않는다.
 
     Args:
         equity_curve: Portfolio value over time

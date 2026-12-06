@@ -27,8 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 class DataCache:
-    """
-    DuckDB-based cache manager for historical market data.
+    """DuckDB-based cache manager for historical market data.
 
     Features:
     - Fast columnar storage optimized for time series data
@@ -36,14 +35,19 @@ class DataCache:
     - Metadata tracking for cache freshness
     - Built-in cache management utilities
     - Data validation and integrity checks
+
+    Attributes:
+        db_path: DuckDB 파일 경로.
+        conn: 열린 DuckDB 연결. 모든 메서드가 이 연결 하나를 쓴다.
     """
 
-    def __init__(self, db_path: str = CACHE.DB_PATH):
-        """
-        Initialize cache with DuckDB database.
+    def __init__(self, db_path: str = CACHE.DB_PATH) -> None:
+        """Initialize cache with DuckDB database.
+
+        상위 디렉터리를 (없으면) 만들고, 연결을 연 뒤 테이블·인덱스를 준비한다.
 
         Args:
-            db_path: Path to the DuckDB database file
+            db_path: Path to the DuckDB database file. 기본값은 `CACHE.DB_PATH`.
         """
         cache_dir = Path(db_path).parent
         cache_dir.mkdir(exist_ok=True)
@@ -54,7 +58,11 @@ class DataCache:
         self._init_database()
 
     def _init_database(self) -> None:
-        """Create database schema for price data and metadata."""
+        """Create database schema for price data and metadata.
+
+        `price_data`·`cache_metadata`·`momentum_cache` 테이블과 `idx_price_date` 인덱스를
+        `IF NOT EXISTS` 로 만든다 — 이미 있으면 그대로 둔다.
+        """
         # Table for historical price data
         self.conn.execute("""
             CREATE TABLE IF NOT EXISTS price_data (
@@ -108,16 +116,18 @@ class DataCache:
         start_date: str | datetime,
         end_date: str | datetime,
     ) -> pd.DataFrame:
-        """
-        Retrieve cached price data for given tickers and date range.
+        """Retrieve cached price data for given tickers and date range.
+
+        캐시에 있는 종가만 읽는다 — 빠진 구간을 내려받지는 않는다(`get_incremental_data` 가 한다).
 
         Args:
             tickers: List of ticker symbols or single ticker
-            start_date: Start date (string or datetime)
-            end_date: End date (string or datetime)
+            start_date: Start date (string or datetime), 양끝 포함.
+            end_date: End date (string or datetime), 양끝 포함.
 
         Returns:
-            DataFrame with dates as index and tickers as columns
+            DataFrame with dates as index and tickers as columns (종가, date × ticker).
+            캐시에 없거나 읽기 오류가 나면 빈 DataFrame(오류는 로그로 남긴다).
         """
         if isinstance(tickers, str):
             tickers = [tickers]
@@ -150,16 +160,16 @@ class DataCache:
     def get_ohlcv(
         self, ticker: str, start_date: str | datetime, end_date: str | datetime
     ) -> pd.DataFrame:
-        """
-        Retrieve full OHLCV data for a single ticker.
+        """Retrieve full OHLCV data for a single ticker.
 
         Args:
             ticker: Ticker symbol
-            start_date: Start date
-            end_date: End date
+            start_date: Start date, 양끝 포함.
+            end_date: End date, 양끝 포함.
 
         Returns:
-            DataFrame with OHLCV columns
+            DataFrame with OHLCV columns (`Open`·`High`·`Low`·`Close`·`Volume`, 날짜 인덱스).
+            데이터가 없거나 읽기 오류가 나면 빈 DataFrame.
         """
         query = """
             SELECT date, open, high, low, close, volume
@@ -185,12 +195,14 @@ class DataCache:
             return pd.DataFrame()
 
     def save_data(self, df: pd.DataFrame, tickers: list[str]) -> None:
-        """
-        Save price data to cache.
+        """Save price data to cache.
+
+        넓은 표를 (date, ticker, close) 긴 형식으로 바꿔 NaN 을 버리고 `INSERT OR REPLACE` 한 뒤
+        티커별 메타데이터(최초·최종일, 행 수)를 갱신한다. 오류는 로그만 남기고 삼킨다.
 
         Args:
             df: DataFrame with dates as index and tickers as columns
-            tickers: List of ticker symbols (used for validation)
+            tickers: List of ticker symbols (used for validation). 현재 본문에서는 쓰지 않는다.
         """
         if df.empty:
             return
@@ -241,8 +253,10 @@ class DataCache:
     def get_missing_date_ranges(
         self, ticker: str, start_date: str | datetime, end_date: str | datetime
     ) -> list[tuple[datetime, datetime]]:
-        """
-        Determine what date ranges are missing from cache for a ticker.
+        """Determine what date ranges are missing from cache for a ticker.
+
+        메타데이터의 최초·최종일만 보고 앞·뒤 구간을 판정한다 — 캐시 범위 안쪽의 빈 날짜는 보지
+        않는다.
 
         Args:
             ticker: Ticker symbol
@@ -250,7 +264,8 @@ class DataCache:
             end_date: Desired end date
 
         Returns:
-            List of (start, end) tuples for missing ranges
+            List of (start, end) tuples for missing ranges. 메타데이터가 없으면 요청 구간 전체
+            하나, 다 있으면 빈 리스트.
         """
         start = pd.to_datetime(start_date)
         end = pd.to_datetime(end_date)
@@ -289,21 +304,24 @@ class DataCache:
         start_date: str | datetime,
         end_date: str | datetime,
     ) -> pd.DataFrame:
-        """
-        Smart data fetching with incremental updates.
+        """Smart data fetching with incremental updates.
+
         Only downloads data that's not already cached.
 
         퀀트 조언:
         - 이 메서드가 yfinance API 호출을 최소화하는 핵심
         - rate limit 문제 방지 및 응답 속도 개선
 
+        빠진 구간이 있는 티커는 요청 구간 전체를 다시 내려받는다(빠진 구간만이 아니다).
+
         Args:
-            tickers: List of ticker symbols
+            tickers: List of ticker symbols (단일 티커 문자열도 받는다).
             start_date: Desired start date
             end_date: Desired end date
 
         Returns:
-            Complete DataFrame with all requested data
+            Complete DataFrame with all requested data (종가, date × ticker). 다운로드가 실패하면
+            이미 캐시에 있던 데이터(없으면 빈 DataFrame).
         """
         if isinstance(tickers, str):
             tickers = [tickers]
@@ -351,11 +369,11 @@ class DataCache:
             return cached_data if not cached_data.empty else pd.DataFrame()
 
     def get_cache_stats(self) -> pd.DataFrame:
-        """
-        Get statistics about cached data.
+        """Get statistics about cached data.
 
         Returns:
-            DataFrame with cache statistics per ticker
+            DataFrame with cache statistics per ticker (`ticker`·`earliest_date`·`latest_date`·
+            `record_count`·`last_updated`). 오류가 나면 빈 DataFrame.
         """
         try:
             return self.conn.execute("""
@@ -376,12 +394,14 @@ class DataCache:
     def clear_cache(
         self, older_than_days: int | None = None, tickers: list[str] | None = None
     ) -> None:
-        """
-        Clear cached data.
+        """Clear cached data.
+
+        `tickers` 가 있으면 그 티커만, 아니면 `older_than_days` 가 있으면 그보다 오래 갱신되지
+        않은 행만, 둘 다 없으면 세 테이블 전부를 지운다. 오류는 로그만 남긴다.
 
         Args:
-            older_than_days: Only clear data older than this (optional)
-            tickers: Only clear specific tickers (optional)
+            older_than_days: Only clear data older than this (optional). `last_updated` 기준.
+            tickers: Only clear specific tickers (optional). `older_than_days` 보다 우선한다.
         """
         try:
             if tickers:
@@ -409,15 +429,17 @@ class DataCache:
         except Exception as e:
             logger.error("Error clearing cache: %s", e)
 
-    def validate_data(self, ticker: str) -> dict:
-        """
-        Validate cached data for a ticker.
+    def validate_data(self, ticker: str) -> dict[str, Any]:
+        """Validate cached data for a ticker.
+
+        4일을 넘는 날짜 간격은 경고(issues 에만 기록), 데이터 없음·중복 날짜·조회 오류는
+        `valid=False` 로 판정한다.
 
         Args:
             ticker: Ticker symbol to validate
 
         Returns:
-            Dictionary with validation results
+            Dictionary with validation results: `ticker`(str)·`valid`(bool)·`issues`(list[str]).
         """
         result: dict[str, Any] = {"ticker": ticker, "valid": True, "issues": []}
 
@@ -459,7 +481,10 @@ class DataCache:
         return result
 
     def optimize(self) -> None:
-        """Optimize database for better performance."""
+        """Optimize database for better performance.
+
+        `VACUUM` 과 `ANALYZE` 를 실행한다. 오류는 로그만 남긴다.
+        """
         try:
             self.conn.execute("VACUUM")
             self.conn.execute("ANALYZE")
@@ -482,7 +507,19 @@ class DataCache:
         start: datetime,
         end: datetime,
     ) -> pd.DataFrame:
-        """Download data from yfinance with exponential backoff retry."""
+        """Download data from yfinance with exponential backoff retry.
+
+        최대 3회 시도하고(대기 2~30초 지수 증가), 마지막 실패의 예외를 그대로 다시 던진다
+        (`reraise=True`).
+
+        Args:
+            tickers: 내려받을 티커 목록.
+            start: 시작일(포함).
+            end: 종료일(yfinance 규약상 제외).
+
+        Returns:
+            수정 종가(`auto_adjust=True`) 표, date × ticker. 티커가 하나면 그 이름의 단일 열.
+        """
         data = yf.download(
             tickers,
             start=start,
@@ -503,7 +540,13 @@ _cache_lock = threading.Lock()
 
 
 def get_cache() -> DataCache:
-    """Get or create the global cache instance (thread-safe)."""
+    """Get or create the global cache instance (thread-safe).
+
+    이중 확인 잠금으로 처음 호출 때 한 번만 `DataCache()` 를 만든다.
+
+    Returns:
+        프로세스 전역에서 공유하는 `DataCache`.
+    """
     global _cache
     if _cache is None:
         with _cache_lock:
@@ -513,7 +556,10 @@ def get_cache() -> DataCache:
 
 
 def clear_global_cache() -> None:
-    """Clear and reset the global cache instance."""
+    """Clear and reset the global cache instance.
+
+    전역 인스턴스가 있으면 연결을 닫고 `None` 으로 되돌린다. 캐시 데이터 자체는 지우지 않는다.
+    """
     global _cache
     with _cache_lock:
         if _cache is not None:

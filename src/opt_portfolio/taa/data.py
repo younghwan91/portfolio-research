@@ -35,8 +35,10 @@ def load_prices(tickers: list[str], zip_path: Path | None = None) -> pd.DataFram
         인덱스 = 거래일(오름차순), 컬럼 = 티커, 값 = `closeadj`
 
     Raises:
-        ValueError: 요청한 티커 중 하나라도 벌크에 없으면. 조용히 빈 컬럼을
-            만들면 이후 모든 계산이 NaN 으로 흘러가 결과가 "성공" 으로 보인다.
+        FileNotFoundError: 벌크 zip 이 없으면.
+        ValueError: zip 안의 csv 가 정확히 하나가 아니거나, 요청한 티커의 행을
+            하나도 못 찾았거나, 요청한 티커 중 하나라도 벌크에 없으면. 조용히 빈
+            컬럼을 만들면 이후 모든 계산이 NaN 으로 흘러가 결과가 "성공" 으로 보인다.
     """
     path = zip_path or DEFAULT_ZIP
     if not path.exists():

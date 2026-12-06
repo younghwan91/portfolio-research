@@ -10,6 +10,7 @@ with enhancements including OU-process forecasting for improved selection.
 - 백테스트상 연 15%+ 수익률, MDD 15% 이하 기대
 """
 
+import logging
 from datetime import date
 from typing import Any
 
@@ -19,9 +20,14 @@ from ..config import ASSETS, AllocationMode, StrategyType
 from .momentum import MomentumAnalyzer
 from .ou_process import OUForecaster
 
+logger = logging.getLogger(__name__)
+
 
 class SelectionResult:
-    """Result of VAA selection process."""
+    """Result of VAA selection process.
+
+    VAA 선택 한 번의 결과(선택 ETF·모드·두 자산군 순위·전략별 추천)를 담는다.
+    """
 
     def __init__(
         self,
@@ -29,8 +35,18 @@ class SelectionResult:
         mode: AllocationMode,
         aggressive_ranking: pd.DataFrame,
         protective_ranking: pd.DataFrame,
-        strategy_recommendations: dict | None = None,
-    ):
+        strategy_recommendations: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        """선택 결과를 그대로 보관한다.
+
+        Args:
+            selected_etf: 선택된 ETF 티커.
+            mode: 배분 모드(공격 또는 방어).
+            aggressive_ranking: 공격 자산군 모멘텀 순위표(티커 × 기간별 수익률·Momentum Score).
+            protective_ranking: 방어 자산군 모멘텀 순위표(같은 모양).
+            strategy_recommendations: 전략 이름 → {"asset", "score", "scores"} 추천.
+                예측을 끈 경우 None.
+        """
         self.selected_etf = selected_etf
         self.mode = mode
         self.aggressive_ranking = aggressive_ranking
@@ -39,11 +55,19 @@ class SelectionResult:
 
     @property
     def is_defensive(self) -> bool:
-        """Check if in defensive mode."""
+        """Check if in defensive mode.
+
+        Returns:
+            모드가 ``AllocationMode.DEFENSIVE`` 이면 True.
+        """
         return self.mode == AllocationMode.DEFENSIVE
 
     def get_summary(self) -> str:
-        """Get text summary of selection."""
+        """Get text summary of selection.
+
+        Returns:
+            모드와 선택 ETF 를 담은 한 줄 문자열(예: ``"📈 GROWTH Mode | Selected: SPY"``).
+        """
         mode_str = "🛡️ DEFENSIVE" if self.is_defensive else "📈 GROWTH"
         return f"{mode_str} Mode | Selected: {self.selected_etf}"
 
@@ -70,7 +94,7 @@ class VAAStrategy:
         protective_tickers: list[str] | None = None,
         use_cache: bool = True,
         use_forecasting: bool = True,
-    ):
+    ) -> None:
         """
         Initialize VAA strategy.
 
@@ -98,18 +122,23 @@ class VAAStrategy:
         - FORECAST_1M/3M/6M: OU 예측값으로 선택
         - DELTA: 모멘텀 변화율 (상승 추세인 자산 선호)
 
+        분석 결과(순위표·모드·선택 ETF·추천)는 INFO 로그로 남긴다.
+
         Args:
             calculation_date: Reference date (default: today)
             strategy: Selection strategy to use
 
         Returns:
             SelectionResult with all analysis data
+
+        Raises:
+            ValueError: 공격 자산군 모멘텀을 하나도 계산하지 못했을 때.
         """
         if calculation_date is None:
             calculation_date = date.today()
 
-        print(f"\n📊 VAA Analysis as of {calculation_date}")
-        print("=" * 50)
+        logger.info("\n📊 VAA Analysis as of %s", calculation_date)
+        logger.info("%s", "=" * 50)
 
         # Analyze aggressive assets
         agg_ranked, _ = self.momentum_analyzer.calculate_and_rank(
@@ -149,8 +178,24 @@ class VAAStrategy:
             strategy_recommendations=strategy_recs,
         )
 
-    def _get_strategy_recommendations(self, calculation_date: date, is_defensive: bool) -> dict:
-        """Get recommendations from multiple strategies."""
+    def _get_strategy_recommendations(
+        self, calculation_date: date, is_defensive: bool
+    ) -> dict[str, dict[str, Any]]:
+        """Get recommendations from multiple strategies.
+
+        최근 2년 일별 모멘텀 이력으로 현재 점수 1위("Current")와, 티커마다 최근 60개
+        관측(30개 미만이면 건너뜀)에 OU 예측(1·3·6개월)과 1개월 델타를 계산해 전략별
+        최고 점수 자산을 고른다.
+
+        Args:
+            calculation_date: 기준일. 이력 구간의 끝.
+            is_defensive: True 면 방어 자산군, False 면 공격 자산군을 본다.
+
+        Returns:
+            전략 이름("Current"·"Forecast_1M"·"Forecast_3M"·"Forecast_6M"·"Delta") →
+            {"asset": 티커, "score": 점수, 예측 전략은 "scores": 티커 → 점수}.
+            이력이 비었거나 예측기가 없으면 빈 dict.
+        """
         from datetime import timedelta
 
         # Get historical momentum for forecasting
@@ -212,10 +257,23 @@ class VAAStrategy:
         self,
         strategy: StrategyType,
         ranked_df: pd.DataFrame,
-        strategy_recs: dict | None,
+        strategy_recs: dict[str, dict[str, Any]] | None,
         is_defensive: bool,
     ) -> str:
-        """Select ETF based on specified strategy."""
+        """Select ETF based on specified strategy.
+
+        CURRENT 이거나 추천이 없으면 순위표 1위를 고른다. 예측 전략의 추천이 있으면
+        그 자산을, 없으면 순위표 1위로 되돌아간다.
+
+        Args:
+            strategy: 선택 전략.
+            ranked_df: 현재 모드의 자산군 순위표(Momentum Score 내림차순, 티커 index).
+            strategy_recs: ``_get_strategy_recommendations`` 의 결과. 없으면 None.
+            is_defensive: 방어 모드 여부(현재 선택 로직에는 쓰이지 않는다).
+
+        Returns:
+            선택된 ETF 티커.
+        """
 
         if strategy == StrategyType.CURRENT or not strategy_recs:
             return str(ranked_df.index[0])
@@ -239,33 +297,43 @@ class VAAStrategy:
         prot_ranked: pd.DataFrame,
         mode: AllocationMode,
         selected_etf: str,
-        strategy_recs: dict | None,
+        strategy_recs: dict[str, dict[str, Any]] | None,
     ) -> None:
-        """Print analysis results."""
+        """Print analysis results.
 
-        print("\n📈 Aggressive Assets:")
-        print("-" * 40)
+        출력은 INFO 로그로 나간다(진입점이 ``logging.basicConfig`` 로 화면에 보인다).
+
+        Args:
+            agg_ranked: 공격 자산군 순위표.
+            prot_ranked: 방어 자산군 순위표.
+            mode: 배분 모드.
+            selected_etf: 선택된 ETF 티커.
+            strategy_recs: 전략별 추천. "asset" 이 있는 항목만 출력한다. 없으면 None.
+        """
+
+        logger.info("\n📈 Aggressive Assets:")
+        logger.info("%s", "-" * 40)
         if not agg_ranked.empty:
-            print(agg_ranked.to_string(float_format="{:.2f}".format))
+            logger.info("%s", agg_ranked.to_string(float_format="{:.2f}".format))
 
-        print("\n🛡️ Protective Assets:")
-        print("-" * 40)
+        logger.info("\n🛡️ Protective Assets:")
+        logger.info("%s", "-" * 40)
         if not prot_ranked.empty:
-            print(prot_ranked.to_string(float_format="{:.2f}".format))
+            logger.info("%s", prot_ranked.to_string(float_format="{:.2f}".format))
 
-        print("\n" + "=" * 50)
+        logger.info("\n%s", "=" * 50)
         if mode == AllocationMode.DEFENSIVE:
-            print("🛡️ DEFENSIVE MODE: Negative momentum detected")
+            logger.info("🛡️ DEFENSIVE MODE: Negative momentum detected")
         else:
-            print("📈 GROWTH MODE: All aggressive assets positive")
+            logger.info("📈 GROWTH MODE: All aggressive assets positive")
 
-        print(f"\n🎯 Selected ETF: {selected_etf}")
+        logger.info("\n🎯 Selected ETF: %s", selected_etf)
 
         if strategy_recs:
-            print("\n📊 Strategy Recommendations:")
+            logger.info("\n📊 Strategy Recommendations:")
             for strategy, data in strategy_recs.items():
                 if "asset" in data:
-                    print(f"  • {strategy}: {data['asset']} (Score: {data['score']:.2f})")
+                    logger.info("  • %s: %s (Score: %.2f)", strategy, data["asset"], data["score"])
 
     def analyze_all_strategies(
         self, calculation_date: date | None = None
@@ -279,7 +347,7 @@ class VAAStrategy:
         Returns:
             Dictionary of strategy -> result
         """
-        results = {}
+        results: dict[StrategyType, SelectionResult] = {}
 
         for strategy in StrategyType:
             results[strategy] = self.select(calculation_date, strategy)
@@ -297,7 +365,8 @@ class VAAStrategy:
             months: Forecast horizon
 
         Returns:
-            Tuple of (win_probabilities, forecast_paths)
+            Tuple of (win_probabilities, forecast_paths). 예측을 껐거나 이력이 비면
+            빈 Series·빈 DataFrame.
         """
         if not self.use_forecasting or not self.forecaster:
             return pd.Series(), pd.DataFrame()

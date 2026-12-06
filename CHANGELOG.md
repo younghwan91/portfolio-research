@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — 타입 힌트·docstring·로깅 정리 (2026-12-07)
+
+- `src/`·`scripts/`·`run.py` 의 모든 함수·메서드·클래스에 Google 스타일 docstring(Args/Returns/Raises)을
+  달고, 맨 `dict`/`list`/`tuple` 주석을 원소 타입이 드러나는 곳부터 구체화했다. 동작은 바뀌지 않는다.
+- 구 VAA 의 진행 출력(`analysis/backtest.py`·`analysis/optimizer.py`·`strategies/vaa.py`)을 `print` 에서
+  `logging` 으로 옮겼다. `run.py`·`ui/cli.py` 진입점이 `logging.basicConfig(level=INFO)` 를 걸어 화면 출력은
+  그대로다. 라이브러리로 import 하는 쪽은 로거 설정으로 끄고 켤 수 있다. CLI·TUI·리포트·스크립트는 출력
+  자체가 제품이라 `print` 를 유지한다.
+- 호출처가 없는 코드를 지웠다(테스트 포함 전 트리 grep 으로 확인): `schema.fields_by_source`·
+  `FieldSpec.is_flow`·`PIT_DATE_COLUMN`·`PERIOD_DATE_COLUMN`, `score.composite_by_category`·
+  `trailing_ic_weights`, `ic.ic_decay`, `sectors.SECTORS`, `quarterly_rolling_mean`, `ALTMAN_SAFE`,
+  `KRX_PROXY_MAP`. `05-math-spec.md` §3 을 현 구현(1단계 합성)에 맞췄다.
+
 ### Fixed — 정적 감사 Critical·High (`AUDIT_MASTER.md` §5, 2026-12-06)
 
 게시 수치(README·`07-experiment-log` §5.8)는 아래 앞의 세 항목을 고치기 전에 잰 것이다. 재측정 전까지

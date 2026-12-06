@@ -32,7 +32,7 @@ class MomentumAnalyzer:
     - 절대 모멘텀(0 기준)과 상대 모멘텀(자산 간 비교) 모두 사용
     """
 
-    def __init__(self, use_cache: bool = True):
+    def __init__(self, use_cache: bool = True) -> None:
         """
         Initialize momentum analyzer.
 
@@ -53,7 +53,7 @@ class MomentumAnalyzer:
             periods: List of periods in trading days (default: 1m, 3m, 6m, 12m)
 
         Returns:
-            Dictionary of {period_name: returns_dataframe}
+            Dictionary of {period_name: returns_dataframe}. 수익률 단위는 % (date × ticker).
         """
         if periods is None:
             periods = [
@@ -117,7 +117,8 @@ class MomentumAnalyzer:
             end_date: Reference date for calculation
 
         Returns:
-            DataFrame with periodic returns for each ticker
+            DataFrame with periodic returns for each ticker (ticker × "1-Month"…"12-Month",
+            단위 %). 가격을 못 받으면 빈 DataFrame.
         """
         end_dt = pd.to_datetime(end_date)
         start_dt = end_dt - relativedelta(months=13)  # 12 months + buffer
@@ -228,7 +229,8 @@ class MomentumAnalyzer:
             end_date: End of analysis period
 
         Returns:
-            DataFrame with dates as index and momentum scores as columns
+            DataFrame with dates as index and momentum scores as columns. 데이터가 없거나
+            계산 중 예외가 나면(ERROR 로그를 남기고) 빈 DataFrame.
         """
         start_dt = pd.to_datetime(start_date)
         end_dt = pd.to_datetime(end_date)

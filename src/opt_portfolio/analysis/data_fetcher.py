@@ -52,6 +52,9 @@ class DataFetcher:
 
         Returns:
             DataFrame of daily close prices (dates × tickers)
+
+        Raises:
+            ValueError: 요청 구간의 가격 데이터를 하나도 받지 못했을 때.
         """
         agg_tickers = list(ASSETS.AGGRESSIVE_TICKERS)
         prot_tickers = list(ASSETS.PROTECTIVE_TICKERS)
@@ -83,7 +86,8 @@ class DataFetcher:
             years: Lookback period in years
 
         Returns:
-            Tuple of (vaa_returns Series, core_returns DataFrame)
+            Tuple of (vaa_returns Series, core_returns DataFrame). 둘 다 리밸런싱 다음 달 말
+            날짜 index 의 월 수익률(소수). core 열은 SPY·TLT·GLD·BIL 중 가격이 있는 것.
         """
         logger.info("Calculating component returns for %d-year period", years)
 

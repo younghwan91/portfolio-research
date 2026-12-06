@@ -23,7 +23,16 @@ SourceTable = Literal["SF1", "SEP", "SF2", "SF3", "TICKERS", "ACTIONS", "FMP", "
 
 @dataclass(frozen=True)
 class FieldSpec:
-    """표준 필드 하나의 메타데이터."""
+    """표준 필드 하나의 메타데이터.
+
+    Attributes:
+        name: 표준 필드명 (팩터 표현식이 참조하는 이름).
+        kind: 필드 성격. `flow` 는 TTM 에서 4분기 합, `stock` 은 최신값.
+        grid: 평가 그리드 (`quarterly` 또는 `daily`).
+        source: 원천 테이블 (SF1·SEP·TICKERS·FMP 등).
+        vendor: 벤더명 → 벤더 쪽 필드명 매핑 (`{"sharadar": ..., "fmp": ...}`).
+        desc: 사람이 읽는 설명.
+    """
 
     name: str
     kind: FieldKind
@@ -31,10 +40,6 @@ class FieldSpec:
     source: SourceTable
     vendor: dict[str, str]
     desc: str
-
-    @property
-    def is_flow(self) -> bool:
-        return self.kind == "flow"
 
 
 def _f(
@@ -47,6 +52,20 @@ def _f(
     sharadar: str | None = None,
     fmp: str | None = None,
 ) -> FieldSpec:
+    """`FieldSpec` 을 만드는 축약 생성자. 벤더 필드명이 주어진 것만 `vendor` 에 싣는다.
+
+    Args:
+        name: 표준 필드명.
+        kind: 필드 성격 (stock/flow/price/ratio/meta).
+        grid: 평가 그리드 (quarterly/daily).
+        source: 원천 테이블.
+        desc: 사람이 읽는 설명.
+        sharadar: Sharadar 쪽 필드명. None 이면 매핑하지 않는다.
+        fmp: FMP 쪽 필드명. None 이면 매핑하지 않는다.
+
+    Returns:
+        만들어진 `FieldSpec`.
+    """
     vendor: dict[str, str] = {}
     if sharadar:
         vendor["sharadar"] = sharadar
@@ -347,6 +366,17 @@ FIELDS: dict[str, FieldSpec] = {
 
 
 def get_field(name: str) -> FieldSpec:
+    """표준 필드명으로 `FieldSpec` 을 찾는다.
+
+    Args:
+        name: 표준 필드명.
+
+    Returns:
+        해당 필드의 `FieldSpec`.
+
+    Raises:
+        UnknownFieldError: `FIELDS` 에 없는 이름일 때.
+    """
     try:
         return FIELDS[name]
     except KeyError:
@@ -355,22 +385,15 @@ def get_field(name: str) -> FieldSpec:
         ) from None
 
 
-def fields_by_source(source: SourceTable) -> list[FieldSpec]:
-    return [spec for spec in FIELDS.values() if spec.source == source]
-
-
 class UnknownFieldError(KeyError):
     """스키마에 없는 필드를 참조했을 때."""
 
 
 # ------------------------------------------------------ PIT 규약 (모든 어댑터 공통)
 
-#: 재무 데이터 조회 시 반드시 이 컬럼으로 필터링한다. 회계기간말(calendardate)로
-#: 조인하면 결산일과 공시일 사이 최대 90일의 미래 정보가 새어 들어간다.
-PIT_DATE_COLUMN = "datekey"
-
-#: 회계기간말. 정렬·성장률 계산의 순서 기준으로만 쓰고, 가용성 판단에는 쓰지 않는다.
-PERIOD_DATE_COLUMN = "calendardate"
+# 재무 데이터의 가용성은 공시일(`datekey`)로 판단한다. 회계기간말(`calendardate`)로
+# 조인하면 결산일과 공시일 사이 최대 90일의 미래 정보가 새어 들어간다. `calendardate` 는
+# 정렬·성장률 계산의 순서 기준으로만 쓴다.
 
 #: as-reported 분기. 재작성(restated) 값을 쓰면 look-ahead 가 발생한다.
 DEFAULT_DIMENSION = "ARQ"

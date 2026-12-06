@@ -20,26 +20,47 @@ from opt_portfolio.factor.data.schema import FIELDS
 
 @runtime_checkable
 class DataProvider(Protocol):
-    """모든 어댑터가 구현하는 계약."""
+    """모든 어댑터가 구현하는 계약.
+
+    Attributes:
+        name: 벤더 이름. `normalize_columns` 의 `vendor` 키와 같다.
+    """
 
     name: str
 
     def fundamentals(self, since: str | None = None) -> Iterator[pd.DataFrame]:
-        """분기 재무 청크 스트림 (정규화 컬럼 + ticker/calendardate/datekey)."""
+        """분기 재무 청크 스트림 (정규화 컬럼 + ticker/calendardate/datekey).
+
+        Args:
+            since: 이 날짜(YYYY-MM-DD) 이후 갱신분만 받는다. None 이면 전량.
+
+        Yields:
+            정규화된 분기 재무 청크.
+        """
         ...
 
     def prices(self, since: str | None = None) -> Iterator[pd.DataFrame]:
-        """일별 가격 청크 스트림 (정규화 컬럼 + ticker/date)."""
+        """일별 가격 청크 스트림 (정규화 컬럼 + ticker/date).
+
+        Args:
+            since: 이 날짜(YYYY-MM-DD) 이후 갱신분만 받는다. None 이면 전량.
+
+        Yields:
+            정규화된 일별 가격 청크.
+        """
         ...
 
     def tickers(self) -> pd.DataFrame:
-        """티커 메타 (ticker + sector/industry/location/category/name/...)."""
+        """티커 메타 (ticker + sector/industry/location/category/name/...).
+
+        Returns:
+            티커당 한 행인 메타 프레임.
+        """
         ...
 
 
 def normalize_columns(df: pd.DataFrame, vendor: str) -> pd.DataFrame:
-    """
-    벤더 컬럼명 → 표준 필드명.
+    """벤더 컬럼명 → 표준 필드명.
 
     스키마에 매핑이 등록된 컬럼만 이름을 바꾸고, PIT 키 컬럼은 그대로 둔다.
     매핑되지 않은 벤더 컬럼은 보존된다 (스토어가 무시).
@@ -48,6 +69,13 @@ def normalize_columns(df: pd.DataFrame, vendor: str) -> pd.DataFrame:
     cashneq & cashnequsd, close & closeadj) 리네임 타깃과 이름이 겹치는
     원시 컬럼은 먼저 버린다 — 안 버리면 컬럼명이 중복돼 스토어가 깨진다.
     USD 표준화 컬럼이 항상 우선이다. (실데이터 적재에서 발견, 2026-08-05)
+
+    Args:
+        df: 벤더 컬럼명을 가진 원본 프레임.
+        vendor: `FieldSpec.vendor` 의 키 (`"sharadar"`, `"fmp"`).
+
+    Returns:
+        표준 필드명으로 바뀐 새 프레임. 겹치는 원시 컬럼은 빠진다.
     """
     rename = {
         spec.vendor[vendor]: spec.name
@@ -66,8 +94,7 @@ _CALENDAR_SNAP_TOLERANCE = pd.Timedelta(days=92)
 
 
 def validate_pit_frame(df: pd.DataFrame, *, date_col: str = "calendardate") -> None:
-    """
-    어댑터 출력의 PIT 계약 검증 — 스토어 진입 전 마지막 방어선.
+    """어댑터 출력의 PIT 계약 검증 — 스토어 진입 전 마지막 방어선.
 
     회계기간이 끝나기 전에 공시될 수는 없다. 다만 calendardate 는
     '표준화된 달력 분기말'이라 실제 결산일(reportperiod)과 다를 수 있다
@@ -76,6 +103,14 @@ def validate_pit_frame(df: pd.DataFrame, *, date_col: str = "calendardate") -> N
 
     - reportperiod 컬럼이 있으면: datekey >= reportperiod 를 엄격 검증
     - 없으면: calendardate 대비 92일(한 분기)까지의 조기 공시만 허용
+
+    Args:
+        df: 검증할 어댑터 출력. ticker·`date_col`·datekey 컬럼이 있어야 한다.
+        date_col: 기간 기준 컬럼명. 기본 `calendardate`.
+
+    Raises:
+        ValueError: 필수 컬럼이 없거나, 공시일이 결산일(또는 허용 범위)보다 앞선 행이
+            하나라도 있을 때.
     """
     for col in ("ticker", date_col, "datekey"):
         if col not in df.columns:

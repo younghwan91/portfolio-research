@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -23,7 +24,11 @@ if TYPE_CHECKING:
 
 
 def launch_cli() -> None:
-    """Launch the command line interface."""
+    """Launch the command line interface.
+
+    한국어 대화형 메뉴(`src.opt_portfolio.ui.cli.main`)로 넘어간다. 그 메뉴의 종료는
+    `sys.exit(0)` 이라 이 함수로 돌아오지 않는다.
+    """
     print("\n💻 Launching CLI...")
     from src.opt_portfolio.ui.cli import main
 
@@ -31,7 +36,13 @@ def launch_cli() -> None:
 
 
 def run_vaa_analysis() -> str:
-    """Run VAA analysis directly."""
+    """Run VAA analysis directly.
+
+    OU 예측을 켠 `VAAStrategy` 로 오늘 날짜 기준 ETF 를 고르고 결과를 출력한다.
+
+    Returns:
+        선택된 ETF 티커.
+    """
     from datetime import date
 
     from src.opt_portfolio.strategies.vaa import VAAStrategy
@@ -45,7 +56,13 @@ def run_vaa_analysis() -> str:
 
 
 def run_dynamic_backtest() -> BacktestResult:
-    """Run dynamic VAA backtest with default weights."""
+    """Run dynamic VAA backtest with default weights.
+
+    기간(년)을 입력받고(빈 입력·숫자가 아니면 15), 원하면 자산 곡선 그래프를 띄운다.
+
+    Returns:
+        동적 VAA 백테스트 결과.
+    """
     from src.opt_portfolio.analysis.backtest import BacktestEngine
 
     print("\n📈 Running Dynamic VAA Backtest...")
@@ -69,7 +86,14 @@ def run_dynamic_backtest() -> BacktestResult:
 
 
 def run_optimized_backtest() -> tuple[BacktestResult, OptimizationResult]:
-    """Run backtest with Sharpe Ratio optimization."""
+    """Run backtest with Sharpe Ratio optimization.
+
+    기간(년)을 입력받고(빈 입력·숫자가 아니면 15), 최적화 요약을 출력한 뒤 원하면 자산 곡선
+    그래프를 띄운다.
+
+    Returns:
+        (최적 비중으로 돌린 백테스트 결과, Sharpe 최적화 결과).
+    """
     from src.opt_portfolio.analysis.backtest import BacktestEngine
 
     print("\n🔬 Running Optimized Backtest...")
@@ -97,7 +121,13 @@ def run_optimized_backtest() -> tuple[BacktestResult, OptimizationResult]:
 
 
 def run_strategy_comparison() -> dict[str, BacktestResult]:
-    """Run comparison of different VAA strategies."""
+    """Run comparison of different VAA strategies.
+
+    기간(년)을 입력받고(빈 입력·숫자가 아니면 15), 원하면 전략별 비교 그래프를 띄운다.
+
+    Returns:
+        전략 이름 → 백테스트 결과.
+    """
     from src.opt_portfolio.analysis.backtest import BacktestEngine
 
     print("\n📊 Running VAA Strategy Comparison...")
@@ -120,7 +150,11 @@ def run_strategy_comparison() -> dict[str, BacktestResult]:
 
 
 def plot_momentum() -> None:
-    """Plot momentum history."""
+    """Plot momentum history.
+
+    공격(1) 또는 방어(그 외 입력) 자산군과 조회 기간(년, 기본 2)을 입력받아 모멘텀 점수를
+    matplotlib 창에 그린다. 기간 입력이 숫자가 아니면 `int()` 의 `ValueError` 가 그대로 난다.
+    """
     from datetime import date, timedelta
 
     import matplotlib.pyplot as plt
@@ -165,7 +199,10 @@ def plot_momentum() -> None:
 
 
 def cache_management() -> None:
-    """Cache management menu."""
+    """Cache management menu.
+
+    전역 캐시의 통계 보기, 전체 삭제(`yes` 확인), DB 최적화 중 하나를 실행한다.
+    """
     from src.opt_portfolio.core.cache import get_cache
 
     print("\n💾 CACHE MANAGEMENT")
@@ -191,7 +228,16 @@ def cache_management() -> None:
 
 
 def main() -> None:
-    """Main entry point with menu."""
+    """Main entry point with menu.
+
+    로깅이 아직 설정되지 않았으면 INFO 수준·메시지만 출력하도록 설정한다 — 백테스트·VAA 의
+    진행 메시지가 `logger.info` 로 나가므로 이게 없으면 화면에 보이지 않는다. 이미 핸들러가
+    있으면 `basicConfig` 는 아무것도 하지 않는다.
+
+    `--cli`·`--backtest`·`--optimize` 중 하나가 있으면 그 작업만 하고 끝낸다. 플래그가 없으면
+    영문 대화형 메뉴를 종료(8)까지 반복한다.
+    """
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description="Optimal Portfolio Management System")
     parser.add_argument("--cli", action="store_true", help="Launch CLI")
     parser.add_argument("--backtest", action="store_true", help="Run dynamic backtest")

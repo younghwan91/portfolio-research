@@ -4,6 +4,7 @@ Command Line Interface for Portfolio Management
 Provides a professional CLI experience for the portfolio management system.
 """
 
+import logging
 import sys
 from datetime import date
 
@@ -16,7 +17,10 @@ from ..strategies.vaa import VAAStrategy
 
 
 def print_header() -> None:
-    """Print application header."""
+    """Print application header.
+
+    프로그램 이름과 전략 설명을 구분선과 함께 표준 출력에 찍는다.
+    """
     print("\n" + "=" * 60)
     print("🚀 최적 포트폴리오 관리 시스템")
     print("=" * 60)
@@ -24,7 +28,13 @@ def print_header() -> None:
 
 
 def print_menu() -> str:
-    """Print main menu."""
+    """Print main menu.
+
+    메뉴 6개를 출력하고 사용자의 선택을 한 줄 입력받는다.
+
+    Returns:
+        앞뒤 공백을 지운 입력 문자열(검증하지 않는다 — `main()` 이 판정한다).
+    """
     print("\n원하는 메뉴를 선택하세요:")
     print("1. 📊 VAA 분석 실행")
     print("2. 💼 포트폴리오 관리")
@@ -36,7 +46,14 @@ def print_menu() -> str:
 
 
 def run_vaa_analysis() -> str | None:
-    """Run VAA analysis interactively."""
+    """Run VAA analysis interactively.
+
+    전략(현재 모멘텀·OU 1/3/6개월 예측·모멘텀 변화)을 입력받아 오늘 날짜 기준으로 ETF 를
+    고른다. 잘못된 입력은 현재 모멘텀(`StrategyType.CURRENT`)으로 처리한다.
+
+    Returns:
+        선택된 ETF 티커. 분석 중 예외가 나면 오류를 출력하고 None.
+    """
     print("\n📊 VAA ETF 선택 분석")
     print("-" * 40)
 
@@ -76,7 +93,15 @@ def run_vaa_analysis() -> str | None:
 
 
 def run_portfolio_management(selected_etf: str | None = None) -> None:
-    """Run portfolio management interactively."""
+    """Run portfolio management interactively.
+
+    보유 주식 수와 추가 투자금을 입력받아 현재 배분, 리밸런싱 거래, 최종 배분 오차를 출력한다.
+    주문을 실행하지는 않는다.
+
+    Args:
+        selected_etf: 이미 고른 VAA ETF. 없으면 먼저 `run_vaa_analysis()` 를 돌리고, 그래도
+            없으면 아무것도 하지 않고 돌아간다.
+    """
     print("\n💼 포트폴리오 관리")
     print("-" * 40)
 
@@ -180,7 +205,10 @@ def run_portfolio_management(selected_etf: str | None = None) -> None:
 
 
 def run_backtest() -> None:
-    """Run strategy backtest."""
+    """Run strategy backtest.
+
+    기간(1~25년, 기본 15)을 입력받아 VAA 전략별 백테스트를 돌리고 결과가 있으면 그래프를 띄운다.
+    """
     print("\n📈 전략 백테스트")
     print("-" * 40)
 
@@ -203,7 +231,11 @@ def run_backtest() -> None:
 
 
 def plot_momentum_history() -> None:
-    """Plot momentum history."""
+    """Plot momentum history.
+
+    자산군(공격·방어·직접 입력)과 조회 기간(년, 기본 2)을 입력받아 티커별 모멘텀 점수를
+    matplotlib 창에 그린다. 잘못된 선택이나 빈 데이터면 메시지만 출력하고 돌아간다.
+    """
     print("\n📉 모멘텀 히스토리 그래프")
     print("-" * 40)
 
@@ -267,7 +299,11 @@ def plot_momentum_history() -> None:
 
 
 def cache_management() -> None:
-    """Cache management menu."""
+    """Cache management menu.
+
+    전역 캐시의 통계 보기, 전체·30일 초과·특정 티커 삭제, DB 최적화 중 하나를 실행한다.
+    삭제는 `yes` 확인을 받는다(30일 초과 삭제는 확인 없이 실행).
+    """
     print("\n💾 캐시 관리")
     print("-" * 40)
 
@@ -311,7 +347,14 @@ def cache_management() -> None:
 
 
 def main() -> None:
-    """Main CLI entry point."""
+    """Main CLI entry point.
+
+    로깅이 아직 설정되지 않았으면 INFO 수준·메시지만 출력하도록 설정한다 — 백테스트·VAA 의
+    진행 메시지가 `logger.info` 로 나가므로 이게 없으면 화면에 보이지 않는다. 이미 핸들러가
+    있으면(pytest caplog, `run.py`) `basicConfig` 는 아무것도 하지 않는다. 그다음 메뉴 루프를
+    돈다. 종료 메뉴를 고르면 `sys.exit(0)` 으로 프로세스를 끝낸다.
+    """
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     print_header()
 
     selected_etf = None

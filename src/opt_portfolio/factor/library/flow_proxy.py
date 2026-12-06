@@ -84,12 +84,3 @@ INST_SHORT_COMBO = factor(
     requires=("SF3", "FMP", "SF1"),
     notes="기관/외인순매수강도 슬롯의 대체. 두 신호를 z-score 로 표준화 후 결합",
 )
-
-#: 요청 팩터 → 프록시 매핑 (문서화 및 UI 라벨링용)
-KRX_PROXY_MAP = {
-    "개인순매수강도": "INSIDER_NET_BUY",
-    "기관순매수강도": "INST_HOLD_CHG",
-    "외인순매수강도": "SHORT_INT_CHG",
-    "기관/외인순매수강도": "INST_SHORT_COMBO",
-    "거래대금 회전율": "TURNOVER",  # price.py — 미장에서도 그대로 성립
-}

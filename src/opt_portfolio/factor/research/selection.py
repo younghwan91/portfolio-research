@@ -33,8 +33,7 @@ def select_factors(
     min_months: int = 36,
     lag: int = DEFAULT_LAG,
 ) -> list[str]:
-    """
-    `end` 시점까지 관측 가능한 정보만으로 상위 k개 팩터를 고른다.
+    """`end` 시점까지 관측 가능한 정보만으로 상위 k개 팩터를 고른다.
 
     Args:
         panels: {팩터명: (date × ticker) 스코어 패널}
@@ -48,6 +47,7 @@ def select_factors(
 
     Returns:
         팩터명 리스트. 근거가 부족하면 **전체 목록**(= 1/N 후퇴).
+        panels 가 비었으면 빈 리스트.
     """
     from opt_portfolio.factor.research.ic import rank_ic
 
@@ -74,11 +74,18 @@ def select_factors(
 
 
 def _residualize(candidates: pd.DataFrame, selected: pd.DataFrame) -> pd.DataFrame:
-    """
-    같은 날짜의 횡단면에서 `candidates` 를 `selected` 에 회귀하고 잔차를 돌려준다.
+    """같은 날짜의 횡단면에서 `candidates` 를 `selected` 에 회귀하고 잔차를 돌려준다.
 
     두 프레임 모두 (ticker × 팩터) 이며, **양쪽이 함께 관측된 종목**만 쓴다.
     한쪽만 있는 종목을 0 으로 채우면 없는 정보를 만들어내는 것이다.
+
+    Args:
+        candidates: (ticker × 후보 팩터) 한 날짜의 정규화 스코어.
+        selected: (ticker × 이미 고른 팩터) 같은 날짜의 정규화 스코어. 절편과 함께 설명변수.
+
+    Returns:
+        candidates 와 같은 모양의 OLS 잔차. 회귀에 쓸 종목이
+        `MIN_CROSS_SECTION_FOR_REGRESSION` 미만인 열(또는 전체)은 NaN.
     """
     import numpy as np
 
@@ -110,8 +117,7 @@ def select_factors_residual(
     min_months: int = 36,
     lag: int = DEFAULT_LAG,
 ) -> list[str]:
-    """
-    **잔차 기여도**로 고르는 전진 선택 — 중복을 빼고 남는 정보만 센다.
+    """**잔차 기여도**로 고르는 전진 선택 — 중복을 빼고 남는 정보만 센다.
 
     왜 필요한가 (실측): 개별 IC 상위 6개를 고르는 방식(`select_factors`)은
     19개 폴드 전부에서 가치·품질 팩터만 뽑았고, 성장 팩터 4종은 **한 번도**
@@ -124,9 +130,20 @@ def select_factors_residual(
 
     그래서 한 개씩 고르되, 매번 **이미 고른 것들에 회귀하고 남은 잔차**의 IC 로
     다음을 정한다. 첫 팩터는 개별 IC 최대, 그 다음부터는 기여도 최대다.
+    기여도가 NaN 이거나 `min_ic` 이하가 되면 그 자리에서 멈춘다.
+
+    Args:
+        panels: {팩터명: (date × ticker) 스코어 패널}. 날짜별 랭크 정규화 후 회귀한다.
+        forward_returns: 같은 그리드의 순방향 수익.
+        end: 학습 구간의 끝 — 이 이후 데이터는 보지 않는다.
+        k: 고를 팩터 수 상한.
+        min_ic: 기여도(잔차 IC 평균)가 이 값 이하면 선택을 멈춘다.
+        min_months: 이보다 관측이 적으면 선택하지 않고 전체를 쓴다.
+        lag: IC 확정 지연(개월). 최근 lag 개 날짜를 잘라낸다.
 
     Returns:
         팩터명 리스트. 근거가 부족하면 **전체 목록**(= 1/N 후퇴).
+        panels 가 비었으면 빈 리스트.
     """
     from opt_portfolio.factor.portfolio.score import rank_normalize
     from opt_portfolio.factor.research.ic import rank_ic

@@ -30,14 +30,16 @@ _EULER_GAMMA = 0.5772156649015329
 
 
 def expected_max_sharpe(n_trials: int, sr_var: float) -> float:
-    """
-    N 번의 독립 시도에서 노이즈만으로 기대되는 최대 Sharpe (기간 단위).
+    """N 번의 독립 시도에서 노이즈만으로 기대되는 최대 Sharpe (기간 단위).
 
         SR₀ = √V[SR] · [(1−γ)·Φ⁻¹(1−1/N) + γ·Φ⁻¹(1−1/(N·e))]
 
     Args:
         n_trials: 시도 횟수 (탐색한 파라미터 조합 수)
         sr_var: 시도들 간 Sharpe 의 분산 (기간 단위)
+
+    Returns:
+        기대 최대 Sharpe SR₀(기간 단위). 시도가 1회 이하이거나 분산이 0 이하면 0.0.
     """
     if n_trials <= 1 or sr_var <= 0:
         return 0.0
@@ -54,8 +56,7 @@ def deflated_sharpe_ratio(
     *,
     risk_free_rate_per_period: float = 0.0,
 ) -> float:
-    """
-    선택된 전략이 '진짜'일 확률 (0..1).
+    """선택된 전략이 '진짜'일 확률 (0..1).
 
     Args:
         returns: 선택된 전략의 기간 수익률 (일별이면 일별 그대로 — 연율화 금지.
@@ -71,6 +72,7 @@ def deflated_sharpe_ratio(
 
     Returns:
         DSR ∈ [0,1]. 0.95 이상이면 다중검정을 감안해도 유의.
+        관측이 10개 미만이거나 표준편차가 0 이면 NaN.
     """
     r = returns.dropna() - risk_free_rate_per_period
     t_obs = len(r)
@@ -95,6 +97,15 @@ def deflated_sharpe_ratio(
 
 @dataclass(frozen=True)
 class PBOResult:
+    """CSCV 로 추정한 백테스트 과적합 확률(PBO) 결과.
+
+    Attributes:
+        pbo: IS 최적 전략의 OOS 순위가 중앙값 미만인 조합의 비율(0..1).
+        logits: 조합별 λ = ln(ω/(1−ω)). ω 는 OOS 상대순위.
+        n_splits: 평가한 IS/OOS 조합 수.
+        oos_sharpe_of_is_best: 조합별 IS 최적 전략의 OOS Sharpe(기간 단위) 분포.
+    """
+
     pbo: float  # OOS 순위가 중앙값 미만인 빈도
     logits: np.ndarray  # 조합별 λ = ln(ω/(1−ω))
     n_splits: int
@@ -102,6 +113,11 @@ class PBOResult:
 
     @property
     def is_overfit(self) -> bool:
+        """PBO 가 0.5 를 넘는지 — 선택 과정 자체가 노이즈 피팅이라는 판정.
+
+        Returns:
+            pbo > 0.5 이면 True.
+        """
         return self.pbo > 0.5
 
 
@@ -111,18 +127,25 @@ def probability_of_backtest_overfitting(
     max_splits: int = 252,
     seed: int = 0,
 ) -> PBOResult:
-    """
-    CSCV 로 백테스트 과적합 확률을 추정한다.
+    """CSCV 로 백테스트 과적합 확률을 추정한다.
+
+    구현 노트: 각 조합에서 IS Sharpe 최댓값 전략을 뽑고, 그 전략의
+    OOS 상대순위 ω 를 구한다. ω < 0.5 (중앙값 미만) 빈도가 PBO.
 
     Args:
         trial_returns: (기간 × 전략구성) — 탐색한 각 파라미터 조합의
             수익률 시계열. optimize/ 레이어가 자동으로 쌓아준다.
+            전부 NaN 인 행은 버리고 나머지 NaN 은 0 으로 채운다.
         n_blocks: 시계열을 자를 블록 수 (짝수). 블록 단위로 자르는 이유는
             일별 셔플이 자기상관을 파괴해 PBO 를 과소평가하기 때문.
         max_splits: 평가할 IS/OOS 조합 수 상한 (C(10,5)=252 는 전수)
+        seed: 조합 수가 상한을 넘을 때 표본 조합을 고르는 난수 시드.
 
-    구현 노트: 각 조합에서 IS Sharpe 최댓값 전략을 뽑고, 그 전략의
-    OOS 상대순위 ω 를 구한다. ω < 0.5 (중앙값 미만) 빈도가 PBO.
+    Returns:
+        PBO·조합별 logit·조합 수·IS 최적 전략의 OOS Sharpe 분포를 담은 `PBOResult`.
+
+    Raises:
+        ValueError: 전략이 2개 미만이거나 관측치가 n_blocks × 2 개 미만일 때.
     """
     m = trial_returns.dropna(how="all").fillna(0.0).to_numpy()
     t_obs, n_cfg = m.shape
@@ -140,6 +163,14 @@ def probability_of_backtest_overfitting(
         all_combos = [all_combos[i] for i in idx]
 
     def _sharpe(block: np.ndarray) -> np.ndarray:
+        """열(전략)별 기간 Sharpe.
+
+        Args:
+            block: (기간 × 전략) 수익률 배열.
+
+        Returns:
+            전략별 mean / std(ddof=1). 표준편차가 0 인 전략은 0.
+        """
         mu = block.mean(axis=0)
         sd = block.std(axis=0, ddof=1)
         return np.asarray(np.divide(mu, sd, out=np.zeros_like(mu), where=sd > 0))

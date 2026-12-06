@@ -22,7 +22,13 @@ CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
 
 @dataclass(frozen=True)
 class Session:
-    """한 화면 세션이 붙들고 있는 것 — 스토어·전략·유니버스."""
+    """한 화면 세션이 붙들고 있는 것 — 스토어·전략·유니버스.
+
+    Attributes:
+        store: PIT 스토어(DuckDB) 경로.
+        config: 전략 설정 JSON 경로.
+        tickers_file: 유니버스를 제한하는 티커 목록 파일 경로. None 이면 전체 유니버스.
+    """
 
     store: str
     config: str
@@ -30,21 +36,44 @@ class Session:
 
 
 def _rule(char: str = "─", width: int = 72) -> str:
+    """화면 구분선 문자열을 만든다.
+
+    Args:
+        char: 반복할 문자.
+        width: 선 길이 (문자 수).
+
+    Returns:
+        `char` 를 `width` 번 반복한 문자열.
+    """
     return char * width
 
 
 def _header() -> None:
+    """화면 제목 머리글을 출력한다."""
     print(f"\n{_rule('━')}")
     print("  팩터 엔진 — 운용 화면")
     print(_rule("━"))
 
 
 def _list_configs() -> list[Path]:
+    """`configs/` 의 전략 설정 파일 목록을 찾는다.
+
+    Returns:
+        `strategy*.json` 경로를 이름순으로 정렬한 목록. 디렉터리가 없으면 빈 목록.
+    """
     return sorted(CONFIG_DIR.glob("strategy*.json")) if CONFIG_DIR.exists() else []
 
 
 def _describe(path: Path) -> str:
-    """전략 파일 한 줄 요약 — 팩터 수·종목 수·리밸런싱·타이밍."""
+    """전략 파일 한 줄 요약 — 팩터 수·종목 수·리밸런싱·타이밍.
+
+    Args:
+        path: 전략 설정 JSON 경로.
+
+    Returns:
+        "팩터 N개 · M종목 · 리밸런싱 · 가중[ · 타이밍 D일]" 꼴의 요약.
+        파일을 읽거나 파싱할 수 없으면 "(읽을 수 없음)".
+    """
     try:
         raw = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
@@ -60,6 +89,14 @@ def _describe(path: Path) -> str:
 
 
 def choose_strategy(current: str | None) -> str | None:
+    """전략 목록을 보여주고 번호로 하나를 고르게 한다.
+
+    Args:
+        current: 지금 쓰는 전략 설정 경로. 목록에서 → 로 표시한다.
+
+    Returns:
+        고른 전략 설정 경로. 엔터·잘못된 번호·설정 파일 없음이면 `current` 그대로.
+    """
     configs = _list_configs()
     if not configs:
         print(f"\n{CONFIG_DIR} 에 strategy*.json 이 없습니다.")
@@ -79,7 +116,12 @@ def choose_strategy(current: str | None) -> str | None:
 
 
 def show_holdings(session: Session, current_csv: str | None = None) -> None:
-    """오늘 매수 목록 — cmd_holdings 와 같은 경로를 탄다."""
+    """오늘 매수 목록 — cmd_holdings 와 같은 경로를 탄다.
+
+    Args:
+        session: 스토어·전략·유니버스를 담은 세션.
+        current_csv: 현재 보유 CSV(ticker,weight) 경로. 주면 리밸런싱 계획까지 출력한다.
+    """
     import argparse
 
     from opt_portfolio.factor.cli import cmd_holdings
@@ -99,6 +141,11 @@ def show_holdings(session: Session, current_csv: str | None = None) -> None:
 
 
 def show_backtest(session: Session) -> None:
+    """세션의 전략으로 백테스트(참고용)를 돌려 결과를 출력한다 — cmd_backtest 와 같은 경로.
+
+    Args:
+        session: 스토어·전략·유니버스를 담은 세션.
+    """
     import argparse
 
     from opt_portfolio.factor.cli import cmd_backtest
@@ -116,6 +163,11 @@ def show_backtest(session: Session) -> None:
 
 
 def show_store(session: Session) -> None:
+    """스토어의 데이터 적재 현황(coverage) 표를 출력한다.
+
+    Args:
+        session: 스토어 경로를 담은 세션. 스토어가 없으면 `_open_existing` 이 종료를 요청한다.
+    """
     # PITStore 는 없는 경로를 새로 만든다. 빈 스토어를 조용히 만들어
     # "데이터가 없다"를 "데이터가 비었다"로 바꿔 보여주면 안 되므로,
     # CLI 와 같은 가드(_open_existing)를 쓴다.
@@ -137,6 +189,14 @@ MENU = """
 
 
 def run(session: Session) -> int:
+    """메뉴 루프를 돌린다. 한 번의 실패로 화면이 죽지 않도록 예외를 메시지로 바꾼다.
+
+    Args:
+        session: 시작 세션. 메뉴 5 로 전략을 바꾸면 새 세션으로 교체된다.
+
+    Returns:
+        종료 코드 — 메뉴 0/q 로 끝내면 0, Ctrl-C·EOF 로 중단하면 130.
+    """
     _header()
     print(f"  스토어  {session.store}")
     print(f"  전략    {Path(session.config).stem}")
@@ -177,6 +237,17 @@ def run(session: Session) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """`opt-factor-tui` 진입점 — 인자를 파싱하고 운용 화면을 연다.
+
+    Args:
+        argv: 명령행 인자. None 이면 `sys.argv[1:]`.
+
+    Returns:
+        `run()` 의 종료 코드.
+
+    Raises:
+        SystemExit: `--store` 경로가 없을 때.
+    """
     import argparse
 
     parser = argparse.ArgumentParser(prog="opt-factor-tui", description=__doc__)

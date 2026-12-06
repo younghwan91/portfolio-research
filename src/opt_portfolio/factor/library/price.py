@@ -63,26 +63,60 @@ CLOSE_UNADJ = factor(
 
 @dataclass(frozen=True)
 class DownsideStd(Expr):
-    """하방 표준편차 — Sortino 분모. 음수 수익률만으로 계산한다."""
+    """하방 표준편차 — Sortino 분모. 음수 수익률만으로 계산한다.
+
+    Attributes:
+        child: 일별 수익률 표현식.
+        days: 롤링 창 길이 (영업일). 최소 관측 수는 `max(2, days // 4)`.
+    """
 
     child: Expr
     days: int
 
     def eval(self, ctx: PanelContext) -> Panel:
+        """음수 수익률만 남겨 종목별 롤링 표준편차를 계산한다.
+
+        Args:
+            ctx: 필드·메타를 공급하는 평가 컨텍스트.
+
+        Returns:
+            (date × ticker) 하방 표준편차 Panel (일별, 연율화하지 않음).
+        """
         panel = _require_daily(self.child, ctx, "downside_std")
         downside = panel.data.where(panel.data < 0)
         roll = downside.rolling(self.days, min_periods=max(2, self.days // 4))
         return panel.with_data(roll.std())
 
     def describe(self) -> str:
+        """사람이 읽는 표현식 문자열을 만든다.
+
+        Returns:
+            `downside_std<days>(<child>)` 꼴의 문자열.
+        """
         return f"downside_std{self.days}({self.child.describe()})"
 
 
 def sharpe_expr(days: int) -> Expr:
+    """롤링 샤프비율 표현식을 만든다 (무위험수익률 0 가정).
+
+    Args:
+        days: 롤링 창 길이 (영업일).
+
+    Returns:
+        일별 수익률의 롤링 평균 / 롤링 표준편차 × √252 표현식 (연율화).
+    """
     return _RET.ma(days) / _RET.rolling_std(days) * _ANN
 
 
 def sortino_expr(days: int) -> Expr:
+    """롤링 Sortino 비율 표현식을 만든다 (무위험수익률 0 가정).
+
+    Args:
+        days: 롤링 창 길이 (영업일).
+
+    Returns:
+        일별 수익률의 롤링 평균 / 하방 표준편차 × √252 표현식 (연율화).
+    """
     return _RET.ma(days) / DownsideStd(_RET, days) * _ANN
 
 
@@ -121,12 +155,27 @@ SORTINO_MOM_FACTORS = {
 
 @dataclass(frozen=True)
 class RSI(Expr):
-    """Wilder RSI. 지수가중 평활(alpha = 1/period)을 쓴다."""
+    """Wilder RSI. 지수가중 평활(alpha = 1/period)을 쓴다.
+
+    Attributes:
+        child: 일별 가격 표현식 (보통 `F.close`).
+        period: RSI 기간 (영업일). 평활 계수와 최소 관측 수를 함께 정한다.
+    """
 
     child: Expr
     period: int
 
     def eval(self, ctx: PanelContext) -> Panel:
+        """종목별 Wilder RSI 를 계산한다.
+
+        평균 하락폭이 0 이면(상승만 있으면) RSI 를 100 으로 둔다.
+
+        Args:
+            ctx: 필드·메타를 공급하는 평가 컨텍스트.
+
+        Returns:
+            (date × ticker) RSI Panel (0~100).
+        """
         panel = _require_daily(self.child, ctx, "RSI")
         delta = panel.data.diff()
         gain = delta.clip(lower=0)
@@ -139,6 +188,11 @@ class RSI(Expr):
         return panel.with_data(rsi.replace([np.inf, -np.inf], 100.0))
 
     def describe(self) -> str:
+        """사람이 읽는 표현식 문자열을 만든다.
+
+        Returns:
+            `rsi<period>(<child>)` 꼴의 문자열.
+        """
         return f"rsi{self.period}({self.child.describe()})"
 
 
@@ -160,13 +214,29 @@ RSI_FACTORS = {
 
 @dataclass(frozen=True)
 class Beta(Expr):
-    """벤치마크 대비 롤링 베타. 벤치마크 수익률은 컨텍스트가 제공한다."""
+    """벤치마크 대비 롤링 베타. 벤치마크 수익률은 컨텍스트가 제공한다.
+
+    Attributes:
+        child: 일별 종목 수익률 표현식.
+        days: 롤링 창 길이 (영업일). 최소 관측 수는 `max(20, days // 2)`.
+        benchmark: 벤치마크 수익률 시리즈를 찾을 `ctx.meta` 키.
+    """
 
     child: Expr
     days: int
     benchmark: str = "benchmark_return"
 
     def eval(self, ctx: PanelContext) -> Panel:
+        """종목별 롤링 cov(종목, 시장) / var(시장) 를 계산한다.
+
+        시장 분산이 0 이하인 날은 NaN 이 된다.
+
+        Args:
+            ctx: 필드·메타를 공급하는 평가 컨텍스트. `meta[benchmark]` 가 있어야 한다.
+
+        Returns:
+            (date × ticker) 롤링 베타 Panel.
+        """
         panel = _require_daily(self.child, ctx, "beta")
         mkt = _benchmark_series(ctx, self.benchmark, panel.data.index)
         min_p = max(20, self.days // 2)
@@ -175,10 +245,28 @@ class Beta(Expr):
         return panel.with_data(cov.div(var.where(var > 0), axis=0))
 
     def describe(self) -> str:
+        """사람이 읽는 표현식 문자열을 만든다.
+
+        Returns:
+            `beta<days>(<child>)` 꼴의 문자열.
+        """
         return f"beta{self.days}({self.child.describe()})"
 
 
 def _benchmark_series(ctx: PanelContext, name: str, index: pd.Index) -> pd.Series:
+    """컨텍스트 메타에서 벤치마크 수익률을 꺼내 패널 날짜에 맞춘다.
+
+    Args:
+        ctx: 평가 컨텍스트. `ctx.meta[name]` 에 일별 시장수익률 시리즈가 있어야 한다.
+        name: `ctx.meta` 키.
+        index: 맞출 날짜 인덱스 (패널의 date 축).
+
+    Returns:
+        `index` 로 reindex 한 일별 벤치마크 수익률 (없는 날은 NaN).
+
+    Raises:
+        KeyError: `ctx.meta` 에 `name` 이 없을 때.
+    """
     series = ctx.meta.get(name)
     if series is None:
         raise KeyError(

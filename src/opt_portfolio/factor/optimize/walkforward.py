@@ -45,7 +45,13 @@ logger = logging.getLogger(__name__)
 
 
 def _rss_gb() -> float:
-    """현재 프로세스 RSS (GB). psutil 없이 procfs 로 — 의존성을 늘리지 않는다."""
+    """현재 프로세스 RSS (GB). psutil 없이 procfs 로 — 의존성을 늘리지 않는다.
+
+    페이지 크기는 4096 바이트로 가정한다.
+
+    Returns:
+        RSS (GiB). /proc 를 읽을 수 없으면(리눅스가 아니면) NaN.
+    """
     try:
         with open("/proc/self/statm") as fh:
             pages = int(fh.read().split()[1])
@@ -56,6 +62,15 @@ def _rss_gb() -> float:
 
 @dataclass(frozen=True)
 class Fold:
+    """walk-forward 폴드 하나의 구간 경계 (모두 달력일, 양끝 포함).
+
+    Attributes:
+        train_start: 학습 구간 시작.
+        train_end: 학습 구간 끝 (test_start − embargo).
+        test_start: 검증 구간 시작.
+        test_end: 검증 구간 끝.
+    """
+
     train_start: pd.Timestamp
     train_end: pd.Timestamp
     test_start: pd.Timestamp
@@ -70,14 +85,7 @@ def walk_forward_folds(
     embargo_days: int = 21,
     train_window_years: float | None = None,
 ) -> list[Fold]:
-    """
-    확장 윈도(기본) 또는 롤링 윈도 분할.
-
-    Args:
-        embargo_days: train 종료와 test 시작 사이 간격 (거래일 아님, 달력일).
-            보유기간(리밸런싱 주기) 이상으로 잡을 것 — 월간이면 21일 이상.
-        train_window_years: None 이면 **확장 윈도** (학습 구간이 계속 자란다).
-            숫자를 주면 **롤링 윈도** — 각 폴드가 직전 N년만 학습한다.
+    """확장 윈도(기본) 또는 롤링 윈도 분할.
 
     확장 vs 롤링은 시장 비정상성(non-stationarity)에 대한 가정 차이다:
     - 확장: 과거 관계가 지속된다고 보고 표본을 최대한 쓴다 (추정 분산 ↓)
@@ -89,6 +97,21 @@ def walk_forward_folds(
     어느 쪽이든 **검증 구간은 항상 학습 구간 이후**다 — 오래된 데이터가
     최근 예측에 섞여 들어가지 않는다. 긴 히스토리가 사는 것은 '옛날 신호'가
     아니라 '독립적인 검증 횟수'다.
+
+    Args:
+        calendar: 전체 거래일 인덱스. 첫날·마지막 날이 표본 경계다.
+        min_train_years: 첫 검증 구간 전 최소 학습 기간 (년, 정수로 내림).
+        test_months: 검증 구간 길이 (개월). 마지막 폴드는 표본 끝에서 잘린다.
+        embargo_days: train 종료와 test 시작 사이 간격 (거래일 아님, 달력일).
+            보유기간(리밸런싱 주기) 이상으로 잡을 것 — 월간이면 21일 이상.
+        train_window_years: None 이면 **확장 윈도** (학습 구간이 계속 자란다).
+            숫자를 주면 **롤링 윈도** — 각 폴드가 직전 N년만 학습한다 (정수로 내림).
+
+    Returns:
+        시간순 폴드 목록. 검증 구간이 60일 미만이 되는 꼬리 폴드는 만들지 않는다.
+
+    Raises:
+        ValueError: 폴드를 하나도 만들 수 없을 만큼 표본이 짧을 때.
     """
     start, end = calendar[0], calendar[-1]
     first_test = start + pd.DateOffset(years=int(min_train_years))
@@ -116,6 +139,17 @@ def walk_forward_folds(
 
 @dataclass
 class WalkForwardResult:
+    """walk-forward 실행 결과.
+
+    Attributes:
+        oos_returns: 모든 폴드의 검증 구간 일별 수익률을 이어붙인 것 — 공식 성과.
+        folds: 폴드 목록.
+        params_per_fold: 폴드별 최적 파라미터 (탐색의 best_params).
+        searches: 폴드별 탐색 결과 (전 시도 로그 — DSR 정산용).
+        objective_is_sharpe: 목적함수가 연율화 Sharpe 인가 — DSR 의 sr_var 단위
+            변환 여부를 가른다.
+    """
+
     oos_returns: pd.Series  # 이어붙인 OOS 수익률 — 공식 성과
     folds: list[Fold]
     params_per_fold: list[Params]
@@ -125,11 +159,15 @@ class WalkForwardResult:
 
     @property
     def n_trials_total(self) -> int:
+        """전 폴드 시도 횟수 합계 — DSR 의 n_trials.
+
+        Returns:
+            searches 의 n_trials 합.
+        """
         return sum(s.n_trials for s in self.searches)
 
     def deflated_sharpe(self, ann: int = 252) -> float:
-        """
-        전 시도 횟수를 반영한 DSR.
+        """전 시도 횟수를 반영한 DSR.
 
         시도 간 SR 분산은 폴드별 탐색 로그에서 직접 추정한다 —
         보수적 기본값보다 실측이 낫다.
@@ -146,6 +184,12 @@ class WalkForwardResult:
         초과수익 Sharpe 인 목적함수 값에서 추정하므로 한 식 안의 두 항이 같은
         규약이 된다. 원시 수익률로 재면 일별 SR 이 rf/σ 만큼 부풀어 DSR 이
         낙관 쪽으로 기운다 (CLAUDE.md §1-b).
+
+        Args:
+            ann: 연율화 계수 (연간 관측 수).
+
+        Returns:
+            Deflated Sharpe Ratio (확률, 0~1).
         """
         rf_per_period = RISK_FREE_RATE / ann
         if not self.objective_is_sharpe:
@@ -166,7 +210,15 @@ class WalkForwardResult:
         )
 
     def sharpe(self, ann: int = 252, risk_free_rate: float = RISK_FREE_RATE) -> float:
-        """OOS Sharpe — 초과수익 기준 (`config.RISK_FREE_RATE`)."""
+        """OOS Sharpe — 초과수익 기준 (`config.RISK_FREE_RATE`).
+
+        Args:
+            ann: 연율화 계수 (연간 관측 수).
+            risk_free_rate: 연 무위험 이자율 (소수).
+
+        Returns:
+            연율화 Sharpe. 수익률 표준편차가 0 이하면 NaN.
+        """
         r = self.oos_returns.dropna()
         sd = r.std(ddof=1)
         if sd <= 0:
@@ -175,9 +227,13 @@ class WalkForwardResult:
         return float(excess.mean() / sd * np.sqrt(ann))
 
     def param_stability(self) -> pd.DataFrame:
-        """
-        폴드별 선택 파라미터 — 폴드마다 최적값이 널뛰면 그 파라미터는
+        """폴드별 선택 파라미터.
+
+        폴드마다 최적값이 널뛰면 그 파라미터는
         신호가 아니라 노이즈를 피팅하고 있다는 강한 경고다.
+
+        Returns:
+            (폴드 번호 × 파라미터명) 표.
         """
         return pd.DataFrame(self.params_per_fold, index=range(len(self.folds)))
 
@@ -185,11 +241,18 @@ class WalkForwardResult:
 def annualized_sharpe(
     returns: pd.Series, ann: int = 252, risk_free_rate: float = RISK_FREE_RATE
 ) -> float:
-    """
-    기본 목적함수 — 초과수익 기준 Sharpe. 관측 60일 미만이면 -inf (탐색에서 자연 도태).
+    """기본 목적함수 — 초과수익 기준 Sharpe. 관측 60일 미만이면 -inf (탐색에서 자연 도태).
 
     무위험이자율을 빼지 않으면 채택 관문(OOS Sharpe > 0.5)이 rf/변동성 만큼
     느슨해지고, 기존 VAA 쪽 지표와도 숫자를 비교할 수 없다.
+
+    Args:
+        returns: 일별 수익률. NaN 은 뺀다.
+        ann: 연율화 계수 (연간 관측 수).
+        risk_free_rate: 연 무위험 이자율 (소수).
+
+    Returns:
+        연율화 초과수익 Sharpe. 관측 60일 미만이거나 표준편차가 0 이면 -inf.
     """
     r = returns.dropna()
     sd = r.std(ddof=1)
@@ -204,8 +267,7 @@ _MIN_DRAWDOWN = 1e-4
 
 
 def annualized_calmar(returns: pd.Series, ann: int = 252) -> float:
-    """
-    Calmar = CAGR / |최대낙폭|. 관측 60일 미만이면 -inf.
+    """Calmar = CAGR / |최대낙폭|. 관측 60일 미만이면 -inf.
 
     Sharpe 는 변동성으로 나누므로 위아래 흔들림을 같게 벌하지만, Calmar 는
     **낙폭**으로 나눈다. 같은 변동성이라도 한 번에 깊게 빠지는 전략을 더
@@ -213,6 +275,13 @@ def annualized_calmar(returns: pd.Series, ann: int = 252) -> float:
 
     낙폭이 0 에 가까우면 값이 발산한다 — 탐색기가 그 점을 붙잡으면 표본이
     짧아 낙폭이 안 나온 구간을 최적해로 고르게 되므로 하한을 둔다.
+
+    Args:
+        returns: 일별 수익률. NaN 은 뺀다.
+        ann: 연율화 계수 (연간 관측 수).
+
+    Returns:
+        CAGR / max(|MDD|, 1bp). 관측 60일 미만이면 -inf.
     """
     r = returns.dropna()
     if len(r) < 60:
@@ -232,8 +301,7 @@ OBJECTIVES: dict[str, Callable[[pd.Series], float]] = {
 
 
 def top_k_params(result: SearchResult, k: int = 1) -> list[Params]:
-    """
-    탐색 결과에서 상위 k개 파라미터.
+    """탐색 결과에서 상위 k개 파라미터.
 
     폴드마다 '최적값 하나'를 쓰면 그 선택 오차를 검증 구간 전체가 떠안는다.
     실측에서 `n_stocks` 가 폴드에 따라 15↔47 로 널뛰었는데, 목적함수가 거의
@@ -241,6 +309,13 @@ def top_k_params(result: SearchResult, k: int = 1) -> list[Params]:
     편이 낫다.
 
     -inf 는 탐색에서 도태된 조합(관측 부족 등)이므로 제외한다.
+
+    Args:
+        result: 폴드 하나의 탐색 결과.
+        k: 고를 개수.
+
+    Returns:
+        목적값 내림차순 상위 k개 파라미터. 유한한 시도가 없으면 [best_params].
     """
     finite = [t for t in result.trials if np.isfinite(t.objective)]
     if not finite:
@@ -264,13 +339,26 @@ def run_walk_forward(
     ensemble_k: int = 1,
     seed: int = 0,
 ) -> WalkForwardResult:
-    """
-    Walk-forward PO 실행.
+    """Walk-forward PO 실행.
+
+    폴드마다 train 구간에서 탐색하고, 상위 ensemble_k 개 파라미터의 test 구간
+    수익률 평균을 이어붙인다. 폴드 경계가 겹치는 날은 앞 폴드 값을 남긴다.
 
     Args:
         evaluate: (params, start, end) → 그 구간 일별 수익률.
             내부에서 백테스트를 돌리는 클로저 — 데이터 바인딩은 호출 측 책임.
+            `train_end` 키워드 인자를 받으면 폴드의 학습 종료일도 넘긴다.
+        space: 파라미터 공간 정의.
+        calendar: 전체 거래일 인덱스 (폴드 분할 기준).
         objective: train 수익률 → 스칼라 (클수록 좋음)
+        method: 탐색 방법 — "grid" | "random" | "bayesian".
+        n_trials_per_fold: 폴드당 탐색 시도 수.
+        min_train_years: 첫 검증 전 최소 학습 기간 (년).
+        test_months: 검증 구간 길이 (개월).
+        embargo_days: 학습 종료와 검증 시작 사이 간격 (달력일).
+        train_window_years: None 이면 확장 윈도, 숫자면 롤링 윈도 길이 (년).
+        ensemble_k: 검증 구간에서 평균 낼 상위 파라미터 수. 1 이면 최적값 하나.
+        seed: 탐색 시드. 폴드 k 는 seed + k 를 쓴다.
 
     Returns:
         WalkForwardResult. `.oos_returns` 가 공식 성과,
@@ -292,7 +380,17 @@ def run_walk_forward(
         stop: pd.Timestamp,
         train_end: pd.Timestamp,
     ) -> pd.Series:
-        """폴드 문맥이 필요한 평가기에만 train_end 를 넘긴다."""
+        """폴드 문맥이 필요한 평가기에만 train_end 를 넘긴다.
+
+        Args:
+            params: 평가할 파라미터.
+            start: 평가 구간 시작.
+            stop: 평가 구간 끝.
+            train_end: 현재 폴드의 학습 종료일.
+
+        Returns:
+            evaluate 가 돌려준 구간 일별 수익률.
+        """
         return (
             evaluate(params, start, stop, train_end=train_end)
             if wants_fold

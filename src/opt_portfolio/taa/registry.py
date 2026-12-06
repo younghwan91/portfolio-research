@@ -35,6 +35,11 @@ _BAA_BAL_OFFENSIVE = (
 
 
 def _spy() -> StrategySpec:
+    """SPY 100% 보유 기준선.
+
+    Returns:
+        시그널을 쓰지 않는 정적 비중 스펙.
+    """
     return StrategySpec(
         name="spy",
         canary=(),
@@ -47,6 +52,11 @@ def _spy() -> StrategySpec:
 
 
 def _static_60_40() -> StrategySpec:
+    """SPY 60% · IEF 40% 정적 배분 기준선 (채택 판정의 Calmar 비교 대상).
+
+    Returns:
+        시그널을 쓰지 않는 정적 비중 스펙.
+    """
     return StrategySpec(
         name="static_60_40",
         canary=(),
@@ -59,6 +69,11 @@ def _static_60_40() -> StrategySpec:
 
 
 def _vaa_g4() -> StrategySpec:
+    """VAA-G4 — 카나리아와 공격 후보가 같은 4자산, 13612W 로 1개 선택.
+
+    Returns:
+        현금 대체 없는 VAA 스펙.
+    """
     # 경보기와 투자 대상이 같다 — 이것이 VAA 의 병이다.
     return StrategySpec(
         name="vaa_g4",
@@ -73,6 +88,17 @@ def _vaa_g4() -> StrategySpec:
 
 
 def _baa(name: str, offensive: tuple[str, ...], top_off: int, top_def: int) -> StrategySpec:
+    """BAA 계열 스펙 — 공통 카나리아·방어 후보, SMA13 선택, BIL 현금 대체.
+
+    Args:
+        name: 구성 이름.
+        offensive: 공격 후보 티커.
+        top_off: 공격 국면에 고를 자산 수.
+        top_def: 방어 국면에 고를 자산 수.
+
+    Returns:
+        BAA 스펙.
+    """
     return StrategySpec(
         name=name,
         canary=_BAA_CANARY,

@@ -143,7 +143,14 @@ document.querySelectorAll('svg.hoverline').forEach(svg => {
 
 @dataclass(frozen=True)
 class Gate:
-    """판정 게이트 하나 — 05-math-spec.md 의 5단계."""
+    """판정 게이트 하나 — 05-math-spec.md 의 5단계.
+
+    Attributes:
+        name: 게이트 이름 (예: "① OOS Sharpe > 0.5").
+        verdict: "통과" | "실패" | "미실행".
+        detail: 판정 근거 한 줄 (측정값 또는 미실행 사유).
+        color: CSS 색 변수 이름 — good | critical | muted.
+    """
 
     name: str
     verdict: str  # "통과" | "실패" | "미실행"
@@ -152,6 +159,18 @@ class Gate:
 
 
 def _judgment_gates(wf: WalkForwardResult | None) -> list[Gate]:
+    """walk-forward 결과로 판정 게이트 5개를 매긴다.
+
+    ①~③ 만 여기서 판정한다. ③ 안정성은 수치형 파라미터의 폴드 간
+    IQR / 전체 범위의 최댓값이 1/3 이하인지 본다. ④ PBO·⑤ 비용 민감도는
+    별도 실행이 필요해 언제나 '미실행'이다.
+
+    Args:
+        wf: walk-forward 결과. None 이면 다섯 게이트 모두 '미실행'.
+
+    Returns:
+        ①~⑤ 순서의 게이트 5개.
+    """
     if wf is None:
         skip = "walk-forward(optimize) 실행 필요"
         return [
@@ -203,13 +222,37 @@ def _judgment_gates(wf: WalkForwardResult | None) -> list[Gate]:
 
 
 def _scale(v: float, lo: float, hi: float, a: float, b: float) -> float:
+    """값 구간 [lo, hi] 를 좌표 구간 [a, b] 로 선형 사상한다.
+
+    Args:
+        v: 사상할 값.
+        lo: 값 구간 하한 (`a` 에 대응).
+        hi: 값 구간 상한 (`b` 에 대응).
+        a: 좌표 구간 시작.
+        b: 좌표 구간 끝. `a > b` 면 축이 뒤집힌다 (SVG 의 y 축).
+
+    Returns:
+        사상된 좌표. 구간이 퇴화(`hi <= lo`)하면 `a`·`b` 의 중점.
+    """
     if hi <= lo:
         return (a + b) / 2
     return a + (v - lo) / (hi - lo) * (b - a)
 
 
 def _equity_svg(equity: pd.Series, width: int = 1040, height: int = 260) -> str:
-    """로그 스케일 에쿼티 곡선 + 크로스헤어 툴팁."""
+    """로그 스케일 에쿼티 곡선 + 크로스헤어 툴팁.
+
+    배수 수준선(1×·1.25×·1.5×·2×·3×·5× 중 범위 안)과 연초마다 연도 눈금을
+    그린다. 툴팁 데이터는 `len // 400` 간격(최소 1)으로 솎는다.
+
+    Args:
+        equity: 날짜 인덱스 에쿼티 곡선 (배수, 양수). NaN 은 버린다.
+        width: SVG viewBox 너비 (px).
+        height: SVG viewBox 높이 (px).
+
+    Returns:
+        `svg.hoverline` 요소 HTML 문자열.
+    """
     eq = equity.dropna()
     log_eq = np.log(eq.to_numpy())
     lo, hi = float(log_eq.min()), float(log_eq.max())
@@ -263,6 +306,16 @@ def _equity_svg(equity: pd.Series, width: int = 1040, height: int = 260) -> str:
 
 
 def _drawdown_svg(equity: pd.Series, width: int = 1040, height: int = 130) -> str:
+    """에쿼티 곡선의 고점 대비 낙폭을 0 기준선 아래 면적으로 그린다.
+
+    Args:
+        equity: 날짜 인덱스 에쿼티 곡선. NaN 은 버린다.
+        width: SVG viewBox 너비 (px).
+        height: SVG viewBox 높이 (px).
+
+    Returns:
+        최대 낙폭 라벨이 붙은 SVG HTML 문자열.
+    """
     eq = equity.dropna()
     dd = (eq / eq.cummax() - 1.0).to_numpy()
     lo = float(dd.min())
@@ -288,7 +341,18 @@ def _drawdown_svg(equity: pd.Series, width: int = 1040, height: int = 130) -> st
 
 
 def _hbar_path(x0: float, x1: float, y: float, h: float, r: float = 4.0) -> str:
-    """가로 막대 — 기준선 쪽은 각지고 데이터 끝만 라운드 (마크 규격)."""
+    """가로 막대 — 기준선 쪽은 각지고 데이터 끝만 라운드 (마크 규격).
+
+    Args:
+        x0: 막대 시작 x (기준선).
+        x1: 막대 끝 x (데이터 값).
+        y: 막대 윗변 y.
+        h: 막대 높이.
+        r: 끝 모서리 반지름. 막대 길이와 `h / 2` 를 넘지 않게 줄인다.
+
+    Returns:
+        SVG path `d` 문자열. 반지름이 0 이하면 직사각형.
+    """
     r = min(r, max(x1 - x0, 0.0), h / 2)
     if r <= 0:
         return f"M {x0},{y} H {x1} V {y + h} H {x0} Z"
@@ -299,7 +363,15 @@ def _hbar_path(x0: float, x1: float, y: float, h: float, r: float = 4.0) -> str:
 
 
 def _holding_freq_svg(holdings: pd.DataFrame, width: int = 1040) -> str:
-    """종목별 보유 기간 비중 — 전략이 실제로 무엇을 붙들고 있었는지."""
+    """종목별 보유 기간 비중 — 전략이 실제로 무엇을 붙들고 있었는지.
+
+    Args:
+        holdings: 비중 패널 (date × ticker). 0 이 아니면 그 날 보유로 센다.
+        width: SVG viewBox 너비 (px). 높이는 종목 수로 정한다.
+
+    Returns:
+        보유 비중 내림차순 가로 막대 SVG HTML. 보유 기록이 없으면 안내 문단.
+    """
     freq = (holdings != 0).mean()
     freq = freq[freq > 0].sort_values(ascending=False)
     if freq.empty:
@@ -331,6 +403,16 @@ def _holding_freq_svg(holdings: pd.DataFrame, width: int = 1040) -> str:
 
 
 def _holdings_section(holdings: pd.DataFrame, n_target: int, universe_avg: float | None) -> str:
+    """'포트폴리오 구성' 섹션 — 깔때기, 최근 보유 칩, 보유 기간 비중 막대.
+
+    Args:
+        holdings: 비중 패널 (date × ticker). 열 수를 후보 수로 쓴다.
+        n_target: 매 리밸런싱 목표 보유 종목 수.
+        universe_avg: 필터 통과 종목 수의 일평균. None 이나 0 이면 깔때기에서 뺀다.
+
+    Returns:
+        섹션 HTML 문자열. `holdings` 가 비면 빈 문자열.
+    """
     if holdings.empty:
         return ""
     latest = holdings.iloc[-1]
@@ -366,7 +448,15 @@ def _holdings_section(holdings: pd.DataFrame, n_target: int, universe_avg: float
 
 
 def _diverging_color(v: float, vmax: float) -> str:
-    """월수익 → blue(+) / red(−), 회색 중립점. 팔레트 diverging 규약."""
+    """월수익 → blue(+) / red(−), 회색 중립점. 팔레트 diverging 규약.
+
+    Args:
+        v: 월수익률 (소수, 0.05 = 5%).
+        vmax: 색이 끝까지 진해지는 절댓값. 이 이상은 같은 색.
+
+    Returns:
+        CSS 색. `v` 가 유한하지 않거나 `vmax <= 0` 이면 `var(--grid)`.
+    """
     if not np.isfinite(v) or vmax <= 0:
         return "var(--grid)"
     t = min(abs(v) / vmax, 1.0)
@@ -379,6 +469,16 @@ def _diverging_color(v: float, vmax: float) -> str:
 
 
 def _monthly_heatmap(returns: pd.Series) -> str:
+    """일간 수익률을 월별로 복리 합산해 연 × 월 히트맵 표를 만든다.
+
+    색의 상한은 |월수익| 의 95% 분위수(0 이면 5%)이고, 끝 열은 연간 복리수익이다.
+
+    Args:
+        returns: 날짜 인덱스 일간 수익률. NaN 은 버린다.
+
+    Returns:
+        표 HTML 문자열. 월 데이터가 없으면 안내 문단.
+    """
     monthly = (1.0 + returns.dropna()).resample("ME").prod() - 1.0
     if monthly.empty:
         return "<p class='sub'>데이터 없음</p>"
@@ -416,6 +516,15 @@ def _monthly_heatmap(returns: pd.Series) -> str:
 
 
 def _fmt(v: float, kind: str) -> str:
+    """성과 타일 값을 종류에 맞게 서식화한다.
+
+    Args:
+        v: 값.
+        kind: "pct"(부호 붙은 %) · "ratio"(소수 둘째 자리) · 그 밖(천 단위 정수).
+
+    Returns:
+        서식화된 문자열. 값이 유한하지 않으면 "—".
+    """
     if not np.isfinite(v):
         return "—"
     if kind == "pct":
@@ -435,7 +544,23 @@ def render_tearsheet(
     coverage: pd.DataFrame | None = None,
     universe_avg: float | None = None,
 ) -> str:
-    """티어시트 HTML 문자열을 만든다 — 파일 저장은 호출 측."""
+    """티어시트 HTML 문자열을 만든다 — 파일 저장은 호출 측.
+
+    `walk_forward` 가 없으면 '참고용' 배지와 경고 문단이 붙고 게이트는
+    '미실행'으로 남는다.
+
+    Args:
+        result: 백테스트 결과 (수익률·에쿼티·보유·통계).
+        title: 페이지 제목.
+        config_summary: 부제에 `키 값` 으로 이어 붙일 설정 요약.
+        ic_table: 팩터별 IC 표. None 이거나 비면 IC 섹션을 뺀다.
+        walk_forward: walk-forward 결과. 있으면 '공식' 배지와 게이트 판정.
+        coverage: 스토어 커버리지 (`table`·`rows` 열). 푸터에 행 수로 보인다.
+        universe_avg: 필터 통과 종목 수의 일평균 (포트폴리오 구성 깔때기).
+
+    Returns:
+        외부 의존성 없는 자기완결 HTML 문자열.
+    """
     stats = result.stats()
     official = walk_forward is not None
     badge = (

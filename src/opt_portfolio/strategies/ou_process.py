@@ -31,7 +31,7 @@ class OUForecaster:
     - 캘리브레이션: 과거 데이터로 AR(1) 회귀를 통해 추정
     """
 
-    def __init__(self, num_simulations: int = OU_PROCESS.DEFAULT_SIMULATIONS):
+    def __init__(self, num_simulations: int = OU_PROCESS.DEFAULT_SIMULATIONS) -> None:
         """
         Initialize forecaster.
 
@@ -54,7 +54,9 @@ class OUForecaster:
             series: Historical time series data
 
         Returns:
-            Dictionary with calibrated parameters
+            Dictionary with calibrated parameters: "theta"·"mu"·"sigma"·"valid", 회귀가
+            돌았으면 "slope"·"intercept" 도. 관측이 ``MOMENTUM.MIN_DATA_POINTS`` 미만이면
+            theta=0.01 과 표본 평균·표준편차, valid=False.
         """
         if len(series) < MOMENTUM.MIN_DATA_POINTS:
             return {

@@ -32,11 +32,24 @@ _YEAR = 4  # 분기 그리드에서 1년
 
 
 def _avg_assets() -> Expr:
-    """전년·당년 평균 총자산 — Richardson 계열의 표준 스케일러."""
+    """전년·당년 평균 총자산 — Richardson 계열의 표준 스케일러.
+
+    Returns:
+        `(F.assets + F.assets.lag(4)) / 2` 표현식 (분기 그리드).
+    """
     return (F.assets + F.assets.lag(_YEAR)) / 2.0
 
 
 def _delta(expr: Expr, periods: int = _YEAR) -> Expr:
+    """과거 시점 대비 차분을 만든다.
+
+    Args:
+        expr: 분기 그리드 표현식.
+        periods: 비교할 과거 시점 (분기 수). 기본 `_YEAR`(4) = 전년동기.
+
+    Returns:
+        `expr - expr.lag(periods)` 표현식.
+    """
     return expr - expr.lag(periods)
 
 

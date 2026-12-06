@@ -9,6 +9,8 @@ Provides performance attribution and analysis tools.
 - 시장 환경별 성과 분석으로 전략 특성 이해
 """
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
@@ -27,7 +29,10 @@ class PerformanceAnalyzer:
     """
 
     def __init__(self) -> None:
-        """Initialize performance analyzer."""
+        """Initialize performance analyzer.
+
+        내부에서 쓸 ``RiskAnalyzer`` 를 만든다.
+        """
         self.risk_analyzer = RiskAnalyzer()
 
     def calculate_cagr(self, initial_value: float, final_value: float, years: float) -> float:
@@ -58,11 +63,11 @@ class PerformanceAnalyzer:
             window: Rolling window in periods
 
         Returns:
-            Rolling returns series
+            Rolling returns series (창 안의 복리 누적 수익률, 앞쪽 window-1 개는 NaN).
         """
         return (1 + returns).rolling(window).apply(lambda x: x.prod() - 1, raw=True)
 
-    def calculate_monthly_statistics(self, returns: pd.Series) -> dict:
+    def calculate_monthly_statistics(self, returns: pd.Series) -> dict[str, Any]:
         """
         Calculate monthly return statistics.
 
@@ -75,7 +80,9 @@ class PerformanceAnalyzer:
             returns: Monthly returns series
 
         Returns:
-            Dictionary of statistics
+            Dictionary of statistics: mean·median·std·min·max·skewness·kurtosis·
+            positive_months·negative_months·win_rate·best_month·worst_month·avg_gain·avg_loss
+            (값은 pandas/numpy 스칼라. 이익·손실 달이 없으면 avg_gain·avg_loss 는 0).
         """
         return {
             "mean": returns.mean(),
@@ -107,12 +114,13 @@ class PerformanceAnalyzer:
             returns: Returns series with datetime index
 
         Returns:
-            DataFrame with annual statistics
+            DataFrame with annual statistics (연도마다 한 행: Year·Return·Volatility·Sharpe·
+            Best Month·Worst Month·Positive Months. 변동성은 월 수익률 가정으로 √12 연환산).
         """
         returns = returns.copy()
         returns.index = pd.to_datetime(returns.index)
 
-        annual_data = []
+        annual_data: list[dict[str, Any]] = []
 
         for year in returns.index.year.unique():
             year_returns = returns[returns.index.year == year]
@@ -136,7 +144,7 @@ class PerformanceAnalyzer:
 
     def analyze_by_market_regime(
         self, strategy_returns: pd.Series, benchmark_returns: pd.Series
-    ) -> dict:
+    ) -> dict[str, dict[str, Any]]:
         """
         Analyze performance by market regime.
 
@@ -151,7 +159,9 @@ class PerformanceAnalyzer:
             benchmark_returns: Benchmark returns
 
         Returns:
-            Dictionary with regime analysis
+            Dictionary with regime analysis: "up_market"·"down_market"(count·strategy_avg·
+            benchmark_avg·capture_ratio) 와 "overall"(correlation·up_capture·down_capture·
+            capture_ratio). capture 값은 % 단위.
         """
         # Align returns
         common_idx = strategy_returns.index.intersection(benchmark_returns.index)
@@ -203,7 +213,8 @@ class PerformanceAnalyzer:
             top_n: Number of top drawdowns to analyze
 
         Returns:
-            DataFrame with drawdown details
+            DataFrame with drawdown details (Start·Trough·End·Max Drawdown(%)·Days to Trough·
+            Days to Recovery·Total Duration), 낙폭이 깊은 순으로 최대 ``top_n`` 행.
         """
         running_max = equity_curve.expanding().max()
         drawdown = (equity_curve - running_max) / running_max
@@ -264,7 +275,7 @@ class PerformanceAnalyzer:
         Returns:
             Formatted report string
         """
-        report = []
+        report: list[str] = []
         report.append("=" * 60)
         report.append("📊 PERFORMANCE ANALYSIS REPORT")
         report.append("=" * 60)

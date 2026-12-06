@@ -58,7 +58,25 @@ _HOLDING_NAME = r"\bHold(?:ing|ings)\b"
 
 @dataclass(frozen=True)
 class UniverseConfig:
-    """유니버스 정의 — 전부 요청된 UI 항목의 미장 대응."""
+    """유니버스 정의 — 전부 요청된 UI 항목의 미장 대응.
+
+    Attributes:
+        exclude_financials: 금융·부동산 섹터(FINANCIAL_SECTORS) 제외.
+        exclude_holdings: 이름에 Holding(s) 가 든 종목 제외. 미장 의미 약함 — 기본 off.
+        exclude_distressed: '관리종목 제외' 대체 — Altman Z < 1.81 제외.
+        exclude_deficit_quarter: 최근 분기 순이익 ≤ 0 제외 (공시일 기준).
+        exclude_deficit_ttm: TTM 순이익 ≤ 0 제외 (공시일 기준).
+        exclude_china: 소재지가 China·Hong Kong 인 종목 제외.
+        exclude_ptp: PTP(이름 패턴 또는 시드 리스트) 제외.
+        extra_ptp_tickers: PTP 시드에 더할 티커.
+        smallcap_bottom_pct: 주면 그날 시총 백분위 하위 이 비율만 남긴다 (0.2 → 하위 20%).
+        min_mcap_usd: 절대 시총 하한 (USD). None 이면 없음.
+        max_mcap_usd: 절대 시총 상한 (USD). None 이면 없음.
+        min_price_usd: 최소 주가 (수정 전 종가, USD). 0 이면 끈다.
+        min_adv_usd: 최소 20일 평균 거래대금 (USD). 0 이면 끈다.
+        wics_industries: WICS 산업명 필터. 빈 튜플이면 전체.
+        sectors: Sharadar 섹터명 직접 지정 (WICS 대신). 빈 튜플이면 전체.
+    """
 
     # 일반 필터
     exclude_financials: bool = True
@@ -89,6 +107,12 @@ class UniverseConfig:
     sectors: tuple[str, ...] = ()  # Sharadar 섹터명 직접 지정 (WICS 대신)
 
     def __post_init__(self) -> None:
+        """필드 조합을 검증한다.
+
+        Raises:
+            ValueError: wics_industries 와 sectors 를 동시에 지정했거나,
+                min_mcap_usd 가 max_mcap_usd 보다 클 때.
+        """
         if self.wics_industries and self.sectors:
             raise ValueError("wics_industries 와 sectors 는 동시 지정 불가")
         if (
@@ -103,10 +127,21 @@ class UniverseConfig:
 
 
 def build_universe(ctx: PanelContext, config: UniverseConfig) -> pd.DataFrame:
-    """
-    (date × ticker) 불리언 마스크.
+    """(date × ticker) 불리언 마스크.
 
     일별 필터는 그날 기준, 분기 필터는 공시일 기준으로 적용된다.
+    필요한 일별 패널(volume·mcap)이나 메타가 없으면 그 필터는 적용되지 않는다.
+    Altman Z 구성 필드가 없으면 부실 필터를 건너뛰고 경고 로그를 남긴다.
+
+    Args:
+        ctx: 일별 패널·메타·재무 평가를 제공하는 패널 문맥.
+        config: 유니버스 정의.
+
+    Returns:
+        close 와 같은 모양의 (date × ticker) 불리언 편입 마스크.
+
+    Raises:
+        ValueError: ctx.daily 에 close 가 없을 때.
     """
     close = ctx.daily.get("close")
     if close is None:
@@ -189,6 +224,16 @@ def build_universe(ctx: PanelContext, config: UniverseConfig) -> pd.DataFrame:
 
 
 def _meta(ctx: PanelContext, key: str, columns: pd.Index) -> pd.Series:
+    """티커 메타 열 하나를 columns 순서로 꺼낸다.
+
+    Args:
+        ctx: 패널 문맥.
+        key: 메타 키 (sector·industry·name·location 등).
+        columns: 결과 인덱스로 쓸 티커.
+
+    Returns:
+        (ticker → 값) 시리즈. 키가 없으면 전부 NA 인 object 시리즈.
+    """
     series = ctx.meta.get(key)
     if series is None:
         return pd.Series(pd.NA, index=columns, dtype="object")
