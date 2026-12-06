@@ -173,7 +173,7 @@ class TestReadOnly:
     )
     def test_reads_a_file_this_account_cannot_write(self, tmp_path) -> None:
         db = _file_store(tmp_path)
-        os.chmod(db, 0o444)
+        os.chmod(db, 0o400)  # read-only for the owner; nobody else needs access
         try:
             with PITStore(db, read_only=True) as store:
                 cov = store.coverage().set_index("table")
@@ -182,7 +182,7 @@ class TestReadOnly:
                 assert "close" in ctx.daily
                 assert "benchmark_return" in ctx.meta
         finally:
-            os.chmod(db, 0o644)
+            os.chmod(db, 0o600)
 
     def test_old_schema_is_reported_not_altered(self, tmp_path, caplog) -> None:
         """읽기만으로 옛 DB 의 스키마가 바뀌지 않는다 — 어긋남은 경고로 알린다."""
