@@ -1,11 +1,25 @@
-"""레짐별 팩터 IC — 팩터가 시장 상태에 따라 다르게 작동하는가."""
+"""레짐별 팩터 IC — 팩터가 시장 상태에 따라 다르게 작동하는가.
+
+연구 전용 표다 — `factor_ic_by_regime` 은 전체 표본 평균이라 look-ahead 다.
+"""
 
 import pathlib
 import warnings
 
 import pandas as pd
+from pandas.errors import PerformanceWarning
 
-warnings.filterwarnings("ignore")
+# 전역 "ignore" 는 pandas 의 silent-downcasting·pct_change pad 경고까지 숨겼다 — 이 레포의
+# 조용한 절단 신호다(A 3-10). 결측 많은 횡단면에서 매번 나는 numpy 수치 경고만 끈다.
+for _numeric_noise in (
+    "Mean of empty slice",
+    "All-NaN slice encountered",
+    "invalid value encountered",
+    "divide by zero encountered",
+    "Degrees of freedom <= 0",
+):
+    warnings.filterwarnings("ignore", message=_numeric_noise, category=RuntimeWarning)
+warnings.filterwarnings("ignore", category=PerformanceWarning)
 
 import opt_portfolio.factor.library  # noqa: F401,E402
 from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402

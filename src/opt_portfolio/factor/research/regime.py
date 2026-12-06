@@ -35,6 +35,9 @@ VOL_QUANTILE = 0.6
 #: 분위수 추정에 필요한 최소 관측 — 이보다 짧으면 레짐을 말하지 않는다.
 MIN_HISTORY = 504
 
+#: 레짐별 평균 IC 를 믿는 최소 **IC 관측 수**(NaN IC 제외). 월간 그리드에서 1년.
+MIN_REGIME_IC_OBS = 12
+
 
 class Regime(str, Enum):
     """추세 × 변동성 2×2. 값은 로그·설정에 그대로 쓰이는 문자열이다.
@@ -88,10 +91,13 @@ def factor_ic_by_regime(
     forward_returns: pd.DataFrame,
     regimes: pd.Series,
 ) -> pd.DataFrame:
-    """레짐별 팩터 Rank IC 평균.
+    """레짐별 팩터 Rank IC 평균 — **연구 전용**.
 
-    "지금과 비슷했던 때 무엇이 통했나"의 답을 만드는 표다.
-    행=팩터, 열=레짐.
+    "지금과 비슷했던 때 무엇이 통했나"의 답을 만드는 표다. 행=팩터, 열=레짐.
+
+    ⚠️ 전체 표본을 한 번에 평균한 표라 look-ahead 다(RG-4). 2008년 칸에 2020년
+    수익이 섞인다. 탐색·백테스트 가중에 쓰면 안 된다 — 운용 경로
+    `pipeline.regime_scores` 는 신호일마다 그때까지 확정된 IC 만 쓴다.
 
     Args:
         panels: {팩터명: (date × ticker) 스코어 패널}.
@@ -99,21 +105,72 @@ def factor_ic_by_regime(
         regimes: 일자별 레짐 값(`classify` 의 결과). 그리드에 앞값으로 맞춘다.
 
     Returns:
-        (팩터 × 레짐) 평균 IC 표. 그리드 위 관측이 12개 미만인 레짐은 열에서 빠진다.
+        (팩터 × 레짐) 평균 IC 표. 셀마다 유효(NaN 아닌) IC 관측이
+        `MIN_REGIME_IC_OBS` 미만이면 NaN 이고, 모든 팩터에서 NaN 인 레짐 열은 빠진다.
+        `unknown`(히스토리 부족) 은 레짐이 아니므로 열로 내지 않는다.
     """
     from opt_portfolio.factor.research.ic import rank_ic
 
     dates = forward_returns.index
     aligned = regimes.reindex(dates, method="ffill")
+    labels = [r for r in aligned.dropna().unique() if str(r) != Regime.UNKNOWN.value]
     rows: dict[str, dict[str, float]] = {}
     for name, panel in panels.items():
         ic = rank_ic(panel.reindex(dates), forward_returns)
-        rows[name] = {
-            str(reg): float(ic[aligned == reg].mean())
-            for reg in aligned.dropna().unique()
-            if (aligned == reg).sum() >= 12  # 관측 1년 미만 레짐은 신뢰하지 않는다
-        }
-    return pd.DataFrame(rows).T.sort_index()
+        row: dict[str, float] = {}
+        for reg in labels:
+            obs = ic[aligned == reg].dropna()
+            # 날짜 수가 아니라 IC 관측 수로 센다 — 횡단면이 얇아 NaN 인 달은 근거가 아니다
+            row[str(reg)] = float(obs.mean()) if len(obs) >= MIN_REGIME_IC_OBS else np.nan
+        rows[name] = row
+    return pd.DataFrame(rows).T.dropna(axis=1, how="all").sort_index()
+
+
+def _check_floor(floor: float) -> None:
+    """IC 문턱이 음수가 아닌지 확인한다(RG-2).
+
+    Args:
+        floor: 가중에 남길 IC 의 하한.
+
+    Raises:
+        ValueError: `floor` 가 음수일 때.
+    """
+    if floor < 0:
+        raise ValueError(
+            f"floor 는 0 이상이어야 합니다 (현재 {floor}) — 음의 IC 가 가중에 섞입니다"
+        )
+
+
+def ic_proportional_weights(mean_ic: pd.Series, *, floor: float = 0.0) -> dict[str, float]:
+    """팩터별 평균 IC → 가중치. 레짐 가중의 **단일 정의**다(D-3).
+
+    IC 가 `floor` 보다 큰 팩터만 남기고 IC 에 비례해 배분한다. 음(−)인 팩터를
+    부호 뒤집어 쓰지 않는 이유는, 그 반전이 표본 특유의 잡음일 가능성이
+    크기 때문이다 — 뒤집어 쓰려면 사전 근거가 따로 있어야 한다.
+
+    남는 팩터가 없으면 **1/N 균등 가중으로 후퇴**한다(합 1). 조건부 판단이 근거를
+    잃었을 때 돌아갈 곳은 1/N 이다(DeMiguel et al. 2009). 운용 경로
+    `pipeline.regime_scores` 가 신호일마다 이 함수를 불러야 테스트가 실제 경로를 지킨다.
+
+    Args:
+        mean_ic: {팩터명: 평균 IC}. NaN(관측 없음)은 배분에서 빠지되 1/N 후퇴의
+            N 에는 들어간다 — 후퇴는 "근거 없음"이므로 모든 팩터를 같게 다룬다.
+        floor: 이 값보다 큰 IC 만 남긴다. 0 이상이어야 한다.
+
+    Returns:
+        {팩터명: 가중치}. 가중치 합은 1(`mean_ic` 가 비어 있으면 빈 dict).
+
+    Raises:
+        ValueError: `floor` 가 음수일 때 — 음의 IC 가 섞여 분모가 0 근처로 가거나
+            부호가 뒤집힌 가중치가 나온다(RG-2).
+    """
+    _check_floor(floor)
+    ic = mean_ic.dropna()
+    positive = ic[ic > floor]
+    if positive.empty:
+        n = len(mean_ic)
+        return dict.fromkeys(map(str, mean_ic.index), 1.0 / n) if n else {}
+    return {str(name): float(v) for name, v in (positive / positive.sum()).items()}
 
 
 def weights_for_regime(
@@ -122,28 +179,22 @@ def weights_for_regime(
     *,
     floor: float = 0.0,
 ) -> dict[str, float]:
-    """레짐별 IC → 팩터 가중치.
-
-    IC 가 양(+)인 팩터만 남기고 IC 에 비례해 배분한다. 음(−)인 팩터를
-    부호 뒤집어 쓰지 않는 이유는, 그 반전이 표본 특유의 잡음일 가능성이
-    크기 때문이다 — 뒤집어 쓰려면 사전 근거가 따로 있어야 한다.
-
-    해당 레짐에서 양의 IC 를 가진 팩터가 없으면 **균등 가중으로 후퇴**한다.
-    조건부 판단이 근거를 잃었을 때 돌아갈 곳은 1/N 이다.
+    """레짐별 IC 표의 한 열 → 팩터 가중치 (`ic_proportional_weights`).
 
     Args:
-        ic_table: `factor_ic_by_regime` 의 (팩터 × 레짐) 평균 IC 표.
+        ic_table: (팩터 × 레짐) 평균 IC 표. 운용 경로에서는 그 신호일까지 확정된
+            IC 로 만든 표여야 한다(`factor_ic_by_regime` 은 연구 전용).
         regime: 가중치를 만들 레짐 값(열 이름).
-        floor: 이 값보다 큰 IC 만 남긴다. 기본 0.0.
+        floor: 이 값보다 큰 IC 만 남긴다. 0 이상. 기본 0.0.
 
     Returns:
-        {팩터명: 가중치}. 남은 팩터의 가중치 합은 1. 레짐 열이 없으면 빈 dict,
-        floor 를 넘는 팩터가 없으면 모든 팩터에 1.0 (정규화하지 않은 균등 가중).
+        {팩터명: 가중치}, 합 1. 레짐 열이 없으면 빈 dict, floor 를 넘는 팩터가
+        없으면 모든 팩터에 1/N.
+
+    Raises:
+        ValueError: `floor` 가 음수일 때.
     """
+    _check_floor(floor)
     if regime not in ic_table.columns:
         return {}
-    ic = ic_table[regime].dropna()
-    positive = ic[ic > floor]
-    if positive.empty:
-        return dict.fromkeys(ic_table.index, 1.0)
-    return {name: float(v) for name, v in (positive / positive.sum()).items()}
+    return ic_proportional_weights(ic_table[regime], floor=floor)

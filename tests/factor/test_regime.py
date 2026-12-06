@@ -97,6 +97,8 @@ class TestRegimeWeights:
 
         assert set(w) == {"A", "B"}
         assert w["A"] == w["B"]
+        # D-3: 운용 경로(pipeline.regime_scores)와 같은 1/N — 예전에는 1.0 × N 이었다
+        assert sum(w.values()) == pytest.approx(1.0)
 
     def test_unknown_regime_yields_no_weights(self) -> None:
         assert weights_for_regime(self._table(), "unknown") == {}
