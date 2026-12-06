@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pandas as pd
 
 from opt_portfolio.factor.research.overfitting import probability_of_backtest_overfitting
@@ -16,6 +18,7 @@ from opt_portfolio.taa.evaluate import evaluate_all, verdict
 from opt_portfolio.taa.registry import REGISTERED
 
 START, END = pd.Timestamp("2007-06-30"), pd.Timestamp("2026-08-31")
+#: 편도 거래비용 (bp) — 전량 교체는 왕복 20bp (`taa/backtest.py` 비용 규약).
 COST_BPS = 10.0
 _MIN_MONTHS = 200
 
@@ -23,7 +26,9 @@ _MIN_MONTHS = 200
 def main() -> int:
     """등록된 구성을 공통 구간에서 평가하고 지표·PBO·판정을 출력한다.
 
-    마지막 관측일이 월말이 아니면 경고만 하고 계속한다.
+    마지막 관측일이 월말이 아니면 경고만 하고 계속한다. 적재·절단 로그(티커별 행 수,
+    공통 구간으로 잘린 행 수, 결측 경고)는 INFO 로 화면에 낸다. Sharpe·DSR 은
+    초과수익(연 `constants.RISK_FREE_RATE`) 기준, PBO 는 원수익률 행렬로 잰다.
 
     Returns:
         종료 코드(정상이면 0).
@@ -31,6 +36,7 @@ def main() -> int:
     Raises:
         SystemExit: 어느 구성이든 관측 개월수가 ``_MIN_MONTHS`` 미만일 때.
     """
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     tickers = sorted({t for spec in REGISTERED.values() for t in spec.tickers()})
     daily = load_prices(tickers)
     last_date = daily.index.max()

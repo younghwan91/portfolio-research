@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -20,6 +22,37 @@ class TestToMonthly:
         m = to_monthly(daily)
 
         assert m.loc[pd.Timestamp("2010-01-31"), "A"] == 30.0
+
+    def test_missing_month_end_value_stays_nan_with_a_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """TS-1 회귀: 월말 거래일에 값이 빠진 티커를 묵은 가격으로 메우지 않는다.
+
+        예전 `resample("ME").last()` 는 열마다 마지막 **유효값**을 써서 B 의 1월 말을
+        1월 30일 값으로 조용히 채웠다(CLAUDE.md §1).
+        """
+        caplog.set_level(logging.WARNING, logger="opt_portfolio.taa.signals")
+        idx = pd.date_range("2010-01-01", periods=45, freq="D")
+        daily = pd.DataFrame(
+            {"A": np.arange(45, dtype=float), "B": np.arange(45, dtype=float)}, index=idx
+        )
+        daily.loc[pd.Timestamp("2010-01-31"), "B"] = np.nan
+
+        m = to_monthly(daily)
+
+        assert m.loc[pd.Timestamp("2010-01-31"), "A"] == 30.0
+        assert np.isnan(m.loc[pd.Timestamp("2010-01-31"), "B"])
+        assert "월말 거래일" in caplog.text
+
+    def test_month_without_any_trading_day_is_a_nan_row(self) -> None:
+        """거래일이 하나도 없는 달은 행이 빠지지 않고 NaN 으로 남는다 — 월 인덱스가 연속이다."""
+        idx = pd.DatetimeIndex(["2010-01-29", "2010-03-31"])
+        daily = pd.DataFrame({"A": [1.0, 2.0]}, index=idx)
+
+        m = to_monthly(daily)
+
+        assert list(m.index) == list(pd.date_range("2010-01-31", periods=3, freq="ME"))
+        assert np.isnan(m.loc[pd.Timestamp("2010-02-28"), "A"])
 
 
 class TestMomentum13612W:
