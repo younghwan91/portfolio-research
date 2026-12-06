@@ -22,7 +22,7 @@ from opt_portfolio.factor.dsl.registry import factor
 
 _SEP = ("SEP",)
 _RET = F.close.pct_change(1)
-_ANN = TRADING_DAYS_PER_YEAR**0.5
+_ANN: float = TRADING_DAYS_PER_YEAR**0.5
 
 # ------------------------------------------------------------------ 모멘텀
 
