@@ -37,9 +37,13 @@ Point-in-time fundamentals with delisted names retained, zero silent truncation,
 
 ## Quick start
 
+Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). `make` is optional — each target is one `uv` command, so Windows works without it.
+
 ```bash
-make install  # uv sync --extra dev — requires uv (https://docs.astral.sh/uv/)
-make test     # pytest + coverage — sanity-check the install
+git clone https://github.com/younghwan91/portfolio-research
+cd portfolio-research
+uv sync --extra dev   # = make install
+uv run pytest         # = make test — runs offline, no key needed
 ```
 
 Explore the checked-in results without any API key or vendor data:
@@ -52,7 +56,69 @@ uv run python scripts/strategy_search_cost.py
 make run
 ```
 
-Everything reported here was measured on data through 2026-08-14 and ships in [`results/`](results/). Re-running the factor engine or TAA from scratch requires a [Sharadar](https://sharadar.com) subscription — see [Usage](docs/guide.md#usage).
+Everything reported here was measured on data through 2026-08-14 and ships in [`results/`](results/). Re-running the factor engine or TAA from scratch requires a [Sharadar](https://sharadar.com) subscription:
+
+```bash
+export SHARADAR_API_KEY=...
+uv run opt-factor ingest --store us.duckdb --provider sharadar \
+  --tables sf1,sep,daily,actions,sp500,tickers
+uv run opt-factor optimize --store us.duckdb --config configs/strategy_lean_timed.json \
+  --space configs/space.json --objective calmar     # official numbers: walk-forward only
+uv run opt-factor holdings --store us.duckdb --config configs/strategy_lean_timed.json
+```
+
+A full-history `optimize` uses 5–12 GB of RAM; run walk-forwards one at a time. More commands in [Usage](docs/guide.md#usage).
+
+## Project layout
+
+```text
+src/opt_portfolio/
+├── factor/            # factor engine — the main subsystem
+│   ├── data/          #   vendor adapters (Sharadar, FMP), PIT validation, DuckDB PITStore
+│   ├── dsl/           #   factor expression language and PanelContext (no look-ahead)
+│   ├── library/       #   158 factor definitions
+│   ├── universe/      #   price / dollar-volume / sector / market-cap filters
+│   ├── portfolio/     #   scoring and weighting schemes
+│   ├── backtest/      #   backtest engine, cost model, 200-day timing overlay
+│   ├── optimize/      #   walk-forward search
+│   ├── research/      #   IC, quantiles, regimes, Deflated Sharpe + PBO
+│   ├── pipeline.py    #   StrategyConfig → scores → backtest
+│   └── cli.py · tui.py · holdings.py · report.py
+├── taa/               # ETF tactical allocation (imports only factor.research.overfitting)
+├── strategies/ · analysis/ · core/ · ui/   # original VAA system, kept as a record
+└── config.py · utils/
+configs/    # one JSON per strategy (adopted, rejected, retired) + search spaces
+results/    # published walk-forward returns and IC tables
+scripts/    # research and reproduction scripts
+tests/      # offline test suite (tests/factor/ for the engine)
+docs/       # guide, factor library, specs, journal
+```
+
+Module dependencies, data flow and the store schema are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Configuration
+
+A strategy is one JSON file read by `opt-factor` (unknown keys abort). The fields most likely to matter:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `factors` / `factor_weights` | — / equal | Factor names from `opt-factor factors` |
+| `timing_ma_days` | `null` | e.g. `200`: hold cash when the benchmark is below its moving average |
+| `universe.min_price_usd` | **5.0** | Guard — minimum unadjusted price |
+| `universe.min_adv_usd` | **1,000,000** | Guard — minimum 20-day average dollar volume |
+| `universe.min_mcap_usd` / `max_mcap_usd` | `null` | Market-cap band |
+| `backtest.n_stocks` · `rebalance` · `weighting` · `max_weight` | 20 · `ME` · `equal` · 0.10 | Portfolio construction |
+| `backtest.cost.commission_bps` | **5.0** | Per side, list price |
+| `backtest.cost.slippage_bps` | **10.0** | Guard |
+
+Turning a guard off (setting it to `0`/`null`) must be justified in the config or the commit: a micro-cap headline once stood on guards that were silently off. `space.json` defines the walk-forward search space as `["int"|"float", lo, hi]` or `["cat", [...]]`. The full schema is in [ARCHITECTURE.md §6](ARCHITECTURE.md#6-strategy-and-search-space-config).
+
+| Environment variable | Needed for |
+|---|---|
+| `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (falls back to `NASDAQ_DATA_LINK_API_KEY`) |
+| `FMP_API_KEY` | Optional FMP adapter (short interest, estimates); no CLI command uses it yet |
+
+No other environment variables are read; tests and every read-only command run without them.
 
 ## What is inside
 
@@ -126,6 +192,7 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 | Doc | What's inside |
 |---|---|
 | [Project Guide](docs/guide.md) | Architecture diagram, CLI usage, dev commands, retired micro-cap & TAA details |
+| [Architecture](ARCHITECTURE.md) | Data flow, module dependency graph, store schema, external APIs, config schema |
 | [Factor Library](docs/factor-library.md) | 158-factor catalog and academic rationales |
 | [Research Journal](docs/journal/README.md) | Full trail of 20+ rejected candidates and PBO fixes |
 | [Factor System Specs](docs/factor-system/) | Design specs, data contract, walk-forward math, experiment log (Korean) |
