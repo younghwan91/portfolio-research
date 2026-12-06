@@ -37,9 +37,13 @@
 
 ## 빠른 시작
 
+Python 3.10 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. `make` 는 없어도 됩니다 — 각 타깃이 `uv` 명령 한 줄이라 Windows 에서도 그대로 동작합니다.
+
 ```bash
-make install  # uv sync --extra dev — uv 필요 (https://docs.astral.sh/uv/)
-make test     # pytest + coverage — 정상 설치 검증
+git clone https://github.com/younghwan91/portfolio-research
+cd portfolio-research
+uv sync --extra dev   # = make install
+uv run pytest         # = make test — 오프라인, 키 불필요
 ```
 
 저장소에 이미 커밋된 결과는 API 키나 벤더 데이터 없이 바로 확인할 수 있습니다.
@@ -52,7 +56,69 @@ uv run python scripts/strategy_search_cost.py
 make run
 ```
 
-이 문서의 모든 수치는 2026-08-14까지의 데이터로 측정했으며 산출물은 [`results/`](results/)에 함께 커밋되어 있습니다. 팩터 엔진이나 TAA를 처음부터 다시 돌리려면 [Sharadar](https://sharadar.com) 구독이 필요합니다 — 자세한 명령은 [사용법](docs/guide.ko.md#사용법)을 참고하세요.
+이 문서의 모든 수치는 2026-08-14까지의 데이터로 측정했으며 산출물은 [`results/`](results/)에 함께 커밋되어 있습니다. 팩터 엔진이나 TAA를 처음부터 다시 돌리려면 [Sharadar](https://sharadar.com) 구독이 필요합니다.
+
+```bash
+export SHARADAR_API_KEY=...
+uv run opt-factor ingest --store us.duckdb --provider sharadar \
+  --tables sf1,sep,daily,actions,sp500,tickers
+uv run opt-factor optimize --store us.duckdb --config configs/strategy_lean_timed.json \
+  --space configs/space.json --objective calmar     # 공식 성과는 walk-forward 로만
+uv run opt-factor holdings --store us.duckdb --config configs/strategy_lean_timed.json
+```
+
+풀 히스토리 `optimize` 는 메모리를 5~12GB 씁니다. walk-forward 는 한 번에 하나씩 돌리세요. 더 많은 명령은 [사용법](docs/guide.ko.md#사용법)에 있습니다.
+
+## 디렉터리 구조
+
+```text
+src/opt_portfolio/
+├── factor/            # 팩터 엔진 — 주 서브시스템
+│   ├── data/          #   벤더 어댑터(Sharadar·FMP), PIT 검증, DuckDB PITStore
+│   ├── dsl/           #   팩터 표현식 언어와 PanelContext(미래 참조 차단)
+│   ├── library/       #   팩터 정의 158개
+│   ├── universe/      #   주가·거래대금·섹터·시총 필터
+│   ├── portfolio/     #   점수화·가중 방식
+│   ├── backtest/      #   백테스트 엔진, 비용 모델, 200일 타이밍
+│   ├── optimize/      #   walk-forward 탐색
+│   ├── research/      #   IC·분위·국면·Deflated Sharpe + PBO
+│   ├── pipeline.py    #   StrategyConfig → 점수 → 백테스트
+│   └── cli.py · tui.py · holdings.py · report.py
+├── taa/               # ETF 전술적 배분 (factor.research.overfitting 만 import)
+├── strategies/ · analysis/ · core/ · ui/   # 구 VAA 시스템, 기록으로 보존
+└── config.py · utils/
+configs/    # 전략마다 JSON 하나 (채택·기각·폐기) + 탐색 공간
+results/    # 공개한 walk-forward 수익률·IC 표
+scripts/    # 연구·재현 스크립트
+tests/      # 오프라인 테스트 (엔진은 tests/factor/)
+docs/       # 가이드·팩터 라이브러리·설계 문서·저널
+```
+
+모듈 의존성·데이터 흐름·스토어 스키마는 [ARCHITECTURE.md](ARCHITECTURE.md)(영문)에 있습니다.
+
+## 설정
+
+전략은 `opt-factor` 가 읽는 JSON 파일 하나입니다(모르는 키가 있으면 중단합니다). 자주 손대는 필드는 다음과 같습니다.
+
+| 키 | 기본값 | 의미 |
+|---|---|---|
+| `factors` / `factor_weights` | — / 동일 가중 | `opt-factor factors` 에 나오는 팩터 이름 |
+| `timing_ma_days` | `null` | 예: `200` — 벤치마크가 이동평균 아래면 현금 보유 |
+| `universe.min_price_usd` | **5.0** | 방어 장치 — 최소 주가(수정 전) |
+| `universe.min_adv_usd` | **1,000,000** | 방어 장치 — 20일 평균 거래대금 하한 |
+| `universe.min_mcap_usd` / `max_mcap_usd` | `null` | 시총 밴드 |
+| `backtest.n_stocks` · `rebalance` · `weighting` · `max_weight` | 20 · `ME` · `equal` · 0.10 | 포트폴리오 구성 |
+| `backtest.cost.commission_bps` | **5.0** | 편도, 정가 기준 |
+| `backtest.cost.slippage_bps` | **10.0** | 방어 장치 |
+
+방어 장치를 끌 때(`0`/`null`)는 그 이유를 설정 파일이나 커밋에 남깁니다 — 방어가 조용히 꺼진 채로 초소형주 표제 수치가 선 적이 있습니다. `space.json` 은 walk-forward 탐색 공간을 `["int"|"float", lo, hi]` 또는 `["cat", [...]]` 로 정의합니다. 전체 스키마는 [ARCHITECTURE.md §6](ARCHITECTURE.md#6-strategy-and-search-space-config)에 있습니다.
+
+| 환경 변수 | 필요한 경우 |
+|---|---|
+| `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (없으면 `NASDAQ_DATA_LINK_API_KEY` 를 씀) |
+| `FMP_API_KEY` | 선택 — FMP 어댑터(공매도 잔고·추정치). 아직 이를 쓰는 CLI 명령은 없음 |
+
+다른 환경 변수는 읽지 않습니다. 테스트와 읽기 전용 명령은 키 없이 돕니다.
 
 ## 무엇이 들어 있나
 
@@ -126,6 +192,7 @@ make run
 | 문서 | 내용 |
 |---|---|
 | [프로젝트 가이드](docs/guide.ko.md) | 아키텍처, CLI 사용법, 개발 명령, 폐기된 초소형주·TAA 상세 |
+| [아키텍처](ARCHITECTURE.md) | 데이터 흐름, 모듈 의존성 그래프, 스토어 스키마, 외부 API, 설정 스키마 (영문) |
 | [팩터 라이브러리](docs/factor-library.ko.md) | 158개 팩터 카탈로그 및 문헌 근거 |
 | [연구 저널](docs/journal/README.ko.md) | 기각된 20개 이상의 후보와 PBO 수정 기록 |
 | [팩터 시스템 설계](docs/factor-system/) | 설계 명세, 데이터 계약, walk-forward 수식, 실험 로그 |
