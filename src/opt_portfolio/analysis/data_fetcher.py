@@ -54,7 +54,9 @@ class DataFetcher:
             DataFrame of daily close prices (dates × tickers)
 
         Raises:
-            ValueError: 요청 구간의 가격 데이터를 하나도 받지 못했을 때.
+            ValueError: 요청 구간의 가격 데이터를 하나도 받지 못했을 때, 또는 요청한 티커 중
+                값이 하나도 없는 티커가 있을 때 (A 1-17 — 예전에는 `empty` 만 봐서 자산 일부가
+                빠진 패널로 VAA 가 돌았다).
         """
         agg_tickers = list(ASSETS.AGGRESSIVE_TICKERS)
         prot_tickers = list(ASSETS.PROTECTIVE_TICKERS)
@@ -70,6 +72,13 @@ class DataFetcher:
 
         if price_data.empty:
             raise ValueError("No price data available for the requested period")
+
+        # 캐시 구현과 무관하게 여기서도 막는다 — 빠진 자산은 VAA 선택지에서 조용히 사라진다
+        present = {str(c) for c in price_data.columns if price_data[c].notna().any()}
+        missing = sorted(set(all_tickers) - present)
+        if missing:
+            span = f"{fetch_start:%Y-%m-%d} ~ {end_date:%Y-%m-%d}"
+            raise ValueError(f"가격 데이터가 없는 티커: {missing} ({span})")
 
         return price_data
 

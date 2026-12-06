@@ -16,21 +16,31 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from src.opt_portfolio.analysis.backtest import BacktestResult
-    from src.opt_portfolio.analysis.optimizer import OptimizationResult
+    from opt_portfolio.analysis.backtest import BacktestResult
+    from opt_portfolio.analysis.optimizer import OptimizationResult
+
+# 패키지 이름 `opt_portfolio` 로 import 한다 (A 3-8). 예전의 `src.opt_portfolio.*` 는 같은
+# 코드를 두 번째 모듈 이름으로 올려서, 패키지 안의 `opt_portfolio.*` 절대 import 와 섞이면
+# `config` 같은 모듈이 서로 다른 객체 두 개로 로드됐다. 설치하지 않고 레포 루트에서 바로
+# 돌려도 되도록 이 파일 옆의 `src/` 를 경로 맨 앞에 둔다 — 설치본보다 이 체크아웃이 먼저다.
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
 
 
 def launch_cli() -> None:
     """Launch the command line interface.
 
-    한국어 대화형 메뉴(`src.opt_portfolio.ui.cli.main`)로 넘어간다. 그 메뉴의 종료는
+    한국어 대화형 메뉴(`opt_portfolio.ui.cli.main`)로 넘어간다. 그 메뉴의 종료는
     `sys.exit(0)` 이라 이 함수로 돌아오지 않는다.
     """
     print("\n💻 Launching CLI...")
-    from src.opt_portfolio.ui.cli import main
+    from opt_portfolio.ui.cli import main
 
     main()
 
@@ -45,7 +55,7 @@ def run_vaa_analysis() -> str:
     """
     from datetime import date
 
-    from src.opt_portfolio.strategies.vaa import VAAStrategy
+    from opt_portfolio.strategies.vaa import VAAStrategy
 
     print("\n📊 Running VAA Analysis...")
     vaa = VAAStrategy(use_forecasting=True)
@@ -63,7 +73,7 @@ def run_dynamic_backtest() -> BacktestResult:
     Returns:
         동적 VAA 백테스트 결과.
     """
-    from src.opt_portfolio.analysis.backtest import BacktestEngine
+    from opt_portfolio.analysis.backtest import BacktestEngine
 
     print("\n📈 Running Dynamic VAA Backtest...")
     engine = BacktestEngine()
@@ -94,7 +104,7 @@ def run_optimized_backtest() -> tuple[BacktestResult, OptimizationResult]:
     Returns:
         (최적 비중으로 돌린 백테스트 결과, Sharpe 최적화 결과).
     """
-    from src.opt_portfolio.analysis.backtest import BacktestEngine
+    from opt_portfolio.analysis.backtest import BacktestEngine
 
     print("\n🔬 Running Optimized Backtest...")
     print("This will find the optimal portfolio weights based on Sharpe Ratio.")
@@ -128,7 +138,7 @@ def run_strategy_comparison() -> dict[str, BacktestResult]:
     Returns:
         전략 이름 → 백테스트 결과.
     """
-    from src.opt_portfolio.analysis.backtest import BacktestEngine
+    from opt_portfolio.analysis.backtest import BacktestEngine
 
     print("\n📊 Running VAA Strategy Comparison...")
     engine = BacktestEngine()
@@ -159,8 +169,8 @@ def plot_momentum() -> None:
 
     import matplotlib.pyplot as plt
 
-    from src.opt_portfolio.config import ASSETS
-    from src.opt_portfolio.strategies.momentum import MomentumAnalyzer
+    from opt_portfolio.config import ASSETS
+    from opt_portfolio.strategies.momentum import MomentumAnalyzer
 
     print("\n📉 VAA MOMENTUM HISTORY")
     print("-" * 40)
@@ -203,7 +213,7 @@ def cache_management() -> None:
 
     전역 캐시의 통계 보기, 전체 삭제(`yes` 확인), DB 최적화 중 하나를 실행한다.
     """
-    from src.opt_portfolio.core.cache import get_cache
+    from opt_portfolio.core.cache import get_cache
 
     print("\n💾 CACHE MANAGEMENT")
     print("-" * 40)

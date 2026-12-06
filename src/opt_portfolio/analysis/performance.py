@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..constants import MONTHS_PER_YEAR
 from .metrics import calculate_cagr
 from .risk import RiskAnalyzer
 
@@ -301,8 +302,14 @@ class PerformanceAnalyzer:
         report.append(f"   Worst Month: {stats['worst_month']:.1%}")
 
         report.append("\n📊 RISK METRICS:")
-        report.append(f"   Volatility: {stats['std'] * np.sqrt(12):.1%}")
-        report.append(f"   Sharpe Ratio: {self.risk_analyzer.calculate_sharpe_ratio(returns):.2f}")
+        report.append(f"   Volatility: {stats['std'] * np.sqrt(MONTHS_PER_YEAR):.1%}")
+        # 월 수익률이므로 연 12회로 연환산한다 (MET-2). 예전에는 주기를 넘기지 않아
+        # `RiskAnalyzer` 의 일별 기본값 252 가 쓰였다 — √(252/12) ≈ 4.6배에 rf 차감 차이까지
+        # 겹쳐 Sharpe 가 부풀었다.
+        sharpe = self.risk_analyzer.calculate_sharpe_ratio(
+            returns, periods_per_year=MONTHS_PER_YEAR
+        )
+        report.append(f"   Sharpe Ratio: {sharpe:.2f}")
 
         max_dd, _, _ = self.risk_analyzer.calculate_max_drawdown(equity_curve)
         report.append(f"   Max Drawdown: {max_dd:.1%}")

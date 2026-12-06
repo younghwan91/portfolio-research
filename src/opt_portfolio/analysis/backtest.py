@@ -35,6 +35,78 @@ logger = logging.getLogger(__name__)
 #: 이 모듈의 백테스트는 월 1회 리밸런싱이므로 수익률 시계열이 월별이다.
 PERIODS_PER_YEAR_MONTHLY = 12
 
+#: 달력일 → 년 환산(윤년 평균). 실제 백테스트 구간의 CAGR 분모에 쓴다.
+DAYS_PER_YEAR = 365.25
+
+
+def _build_series(
+    periods: list[tuple[pd.Timestamp, pd.Timestamp]],
+    equity_curve: list[float],
+    returns: list[float],
+    n_month_ends: int,
+    label: str,
+) -> tuple[pd.Series, pd.Series]:
+    """실제로 돌린 달만으로 자본 곡선과 월 수익률 시계열을 만든다 (A 1-15).
+
+    자본 곡선의 첫 점은 처음 실제로 리밸런싱한 날, 이후 점과 수익률은 그 달의 다음 달 말
+    라벨을 단다. 건너뛴 달이 있으면 경고를 남긴다 (CLAUDE.md §1).
+
+    Args:
+        periods: 기록한 달마다 (리밸런싱일, 다음 달 말).
+        equity_curve: 시작 자본 + 기록한 달마다의 자본. 길이는 `len(periods) + 1`.
+        returns: 기록한 달마다의 수익률. 길이는 `len(periods)`.
+        n_month_ends: 백테스트 구간의 월말 수(리밸런싱 후보는 이보다 하나 적다).
+        label: 로그·오류 메시지에 쓸 전략 이름.
+
+    Returns:
+        (자본 곡선, 월 수익률) Series.
+
+    Raises:
+        ValueError: 수익률을 계산한 달이 하나도 없을 때, 또는 길이가 맞지 않을 때.
+    """
+    if not periods:
+        raise ValueError(
+            f"{label}: 수익률을 계산한 달이 하나도 없다 (월말 {n_month_ends}개) — "
+            "모멘텀 이력이 부족하거나 점수를 못 냈다"
+        )
+    if len(equity_curve) != len(periods) + 1 or len(returns) != len(periods):
+        raise ValueError(
+            f"{label}: 길이 불일치 — 기간 {len(periods)}, 자본 {len(equity_curve)}, "
+            f"수익률 {len(returns)}"
+        )
+    skipped = max(n_month_ends - 1, 0) - len(periods)
+    if skipped > 0:
+        logger.warning(
+            "%s: 리밸런싱 후보 %d개월 중 %d개월을 건너뛰었다(모멘텀·점수 없음)",
+            label,
+            max(n_month_ends - 1, 0),
+            skipped,
+        )
+    end_labels = [end for _, end in periods]
+    equity = pd.Series(equity_curve, index=[periods[0][0], *end_labels])
+    rets = pd.Series(returns, index=end_labels)
+    return equity, rets
+
+
+def _actual_years(equity_curve: pd.Series, last_price_date: pd.Timestamp) -> float:
+    """자본 곡선이 실제로 덮는 기간(년)을 잰다 — CAGR 의 분모 (A 1-15).
+
+    예전에는 요청한 `years` 를 분모로 썼다. 첫 달을 모멘텀 이력 부족으로 건너뛰거나 상장이
+    늦은 자산이 있으면 실제 구간이 더 짧아 CAGR 이 낮게 나왔다. 마지막 라벨이 아직 끝나지
+    않은 달의 월말(미래 날짜)일 수 있으므로 끝은 마지막 가격 날짜로 자른다.
+
+    Args:
+        equity_curve: `_build_series` 가 만든 자본 곡선.
+        last_price_date: 백테스트에 쓴 가격 데이터의 마지막 날짜.
+
+    Returns:
+        기간(년). 시작과 끝이 같으면 0(그때 CAGR 은 NaN 이 된다).
+    """
+    start = pd.Timestamp(equity_curve.index[0])
+    end = min(pd.Timestamp(equity_curve.index[-1]), pd.Timestamp(last_price_date))
+    days = int((end - start).days)
+    return max(days, 0) / DAYS_PER_YEAR
+
 
 @dataclass
 class BacktestResult:
@@ -182,7 +254,9 @@ class BacktestEngine:
             BacktestResult with comprehensive metrics
 
         Raises:
-            ValueError: 가격 데이터를 하나도 받지 못했을 때.
+            ValueError: 가격 데이터를 하나도 받지 못했을 때, 또는 수익률을 계산한 달이 하나도
+                없을 때. 요청 티커 일부가 빠지면 캐시가 `MissingPriceDataError`(ValueError)를
+                던진다.
         """
         logger.info("\n🚀 Starting Dynamic VAA Backtest (%s years)", years)
         logger.info("%s", "=" * 60)
@@ -239,13 +313,14 @@ class BacktestEngine:
         transactions = []
         vaa_selections = []
         defensive_count = 0
-        dates_recorded = []
+        # 수익률을 실제로 기록한 달의 (리밸런싱일, 다음 달 말)만 담는다 — 건너뛴 달의 날짜를
+        # 먼저 넣으면 뒤의 수익률이 모두 앞 달 라벨을 단다 (A 1-15)
+        periods: list[tuple[pd.Timestamp, pd.Timestamp]] = []
 
         # Run backtest
         for i in range(len(monthly_dates) - 1):
             rebal_date = monthly_dates[i]
             next_date = monthly_dates[i + 1]
-            dates_recorded.append(next_date)
 
             # Get historical data up to rebalance date
             hist_data = price_data.loc[:rebal_date]
@@ -297,6 +372,7 @@ class BacktestEngine:
             capital *= 1 + portfolio_return
             equity_curve.append(capital)
             monthly_returns.append(portfolio_return)
+            periods.append((rebal_date, next_date))
 
             transactions.append(
                 {
@@ -308,10 +384,9 @@ class BacktestEngine:
             )
 
         # Create result
-        equity_series = pd.Series(
-            equity_curve, index=[monthly_dates[0]] + dates_recorded[: len(equity_curve) - 1]
+        equity_series, returns_series = _build_series(
+            periods, equity_curve, monthly_returns, len(monthly_dates), "Dynamic VAA"
         )
-        returns_series = pd.Series(monthly_returns, index=dates_recorded[: len(monthly_returns)])
 
         result = BacktestResult(
             strategy_name=f"Dynamic VAA (VAA:{weights['VAA'] * 100:.0f}%)",
@@ -320,11 +395,13 @@ class BacktestEngine:
             equity_curve=equity_series,
             returns=returns_series,
             transactions=transactions,
-            defensive_ratio=defensive_count / len(monthly_dates) if len(monthly_dates) > 0 else 0,
+            # 분모는 실제로 돌린 달 수다 — 예전에는 마지막 달 말(리밸런싱 없음)과 건너뛴
+            # 달까지 센 `len(monthly_dates)` 라 방어 비율이 낮게 나왔다 (A 1-15)
+            defensive_ratio=defensive_count / len(periods),
             vaa_selections=vaa_selections,
             allocation_weights=weights,
         )
-        result.calculate_metrics(years)
+        result.calculate_metrics(_actual_years(equity_series, price_data.index.max()))
 
         # Print summary
         self._print_dynamic_summary(result, years)
@@ -413,8 +490,12 @@ class BacktestEngine:
             strategies: List of strategy names to test
 
         Returns:
-            Dictionary of strategy_name -> BacktestResult. 가격 데이터를 받지 못하면
-            ERROR 로그를 남기고 빈 dict.
+            Dictionary of strategy_name -> BacktestResult. 캐시가 빈 표를 주면 ERROR 로그를
+            남기고 빈 dict.
+
+        Raises:
+            ValueError: 어떤 전략이 수익률을 계산한 달이 하나도 없을 때. 요청 티커 일부가
+                빠지면 캐시가 `MissingPriceDataError`(ValueError)를 던진다.
         """
         if strategies is None:
             strategies = ["Current", "Forecast_1M", "Forecast_3M", "Forecast_6M", "Delta"]
@@ -454,13 +535,17 @@ class BacktestEngine:
         defensive_counts = dict.fromkeys(strategies, 0)
         vaa_selections_log: dict[str, list[str]] = {s: [] for s in strategies}
 
-        dates_recorded = []
+        # 전략마다 수익률을 실제로 기록한 달만 담는다 — 전략별로 건너뛰는 달이 다를 수 있다
+        # (모멘텀 없음은 전 전략, 점수 없음은 그 전략만). 공용 날짜 목록을 먼저 채우면
+        # 건너뛴 달 뒤의 수익률이 앞 달 라벨을 단다 (A 1-15)
+        periods_log: dict[str, list[tuple[pd.Timestamp, pd.Timestamp]]] = {
+            s: [] for s in strategies
+        }
 
         # Run backtest
         for i in range(len(monthly_dates) - 1):
             rebal_date = monthly_dates[i]
             next_date = monthly_dates[i + 1]
-            dates_recorded.append(next_date)
 
             # Get historical data up to rebalance date
             hist_data = price_data.loc[:rebal_date]
@@ -483,7 +568,6 @@ class BacktestEngine:
                 is_defensive = (agg_scores.get(safety_metric, agg_scores["Current"]) < 0).any()
 
                 if is_defensive:
-                    defensive_counts[strategy] += 1
                     scores = prot_scores.get(strategy, prot_scores.get("Current", pd.Series()))
                 else:
                     scores = agg_scores.get(strategy, agg_scores["Current"])
@@ -491,6 +575,9 @@ class BacktestEngine:
                 if scores.empty:
                     continue
 
+                # 실제로 돌린 달만 센다 — 건너뛴 달을 방어 모드로 세지 않는다 (A 1-15)
+                if is_defensive:
+                    defensive_counts[strategy] += 1
                 selected = scores.idxmax()
                 vaa_selections_log[strategy].append(selected)
 
@@ -504,6 +591,7 @@ class BacktestEngine:
                 capitals[strategy] *= 1 + net_return
                 equity_curves[strategy].append(capitals[strategy])
                 monthly_returns[strategy].append(net_return)
+                periods_log[strategy].append((rebal_date, next_date))
 
                 transactions_log[strategy].append(
                     {
@@ -516,12 +604,12 @@ class BacktestEngine:
 
         # Create results
         for strategy in strategies:
-            equity_series = pd.Series(
+            equity_series, returns_series = _build_series(
+                periods_log[strategy],
                 equity_curves[strategy],
-                index=[monthly_dates[0]] + dates_recorded[: len(equity_curves[strategy]) - 1],
-            )
-            returns_series = pd.Series(
-                monthly_returns[strategy], index=dates_recorded[: len(monthly_returns[strategy])]
+                monthly_returns[strategy],
+                len(monthly_dates),
+                strategy,
             )
 
             result = BacktestResult(
@@ -531,12 +619,10 @@ class BacktestEngine:
                 equity_curve=equity_series,
                 returns=returns_series,
                 transactions=transactions_log[strategy],
-                defensive_ratio=defensive_counts[strategy] / len(monthly_dates)
-                if len(monthly_dates) > 0
-                else 0,
+                defensive_ratio=defensive_counts[strategy] / len(periods_log[strategy]),
                 vaa_selections=vaa_selections_log[strategy],
             )
-            result.calculate_metrics(years)
+            result.calculate_metrics(_actual_years(equity_series, price_data.index.max()))
             results[strategy] = result
 
         # Print summary
@@ -697,7 +783,13 @@ class BacktestEngine:
 
         Returns:
             Comparison metrics: strategy_cagr·benchmark_cagr·alpha·beta·tracking_error·
-            information_ratio·correlation. 벤치마크 데이터가 없으면 빈 dict.
+            information_ratio·correlation. 벤치마크 가격을 못 받으면 캐시가
+            `MissingPriceDataError` 를 던진다(빈 표가 오면 빈 dict). 공통 달이 2개
+            미만이면 beta 가 NaN 이고(`RiskAnalyzer.calculate_beta`), 그러면 alpha 도 NaN 이다.
+            추적오차가 0 이면 information_ratio 는 NaN 이다 — 0 은 "초과수익 없음" 이라는
+            그럴듯한 값이라 실패가 숨는다 (MET-3 규약).
+            benchmark_cagr 는 공통 달의 벤치마크 월 수익률을 복리로 쌓아 실제 구간으로 연환산한
+            값이다 — 예전에는 산술 평균 × 12 를 CAGR 이라고 불렀다.
         """
         # Get benchmark data
         start_date = result.equity_curve.index[0]
@@ -715,24 +807,40 @@ class BacktestEngine:
 
         # Align returns
         common_dates = result.returns.index.intersection(benchmark_returns.index)
+        if len(common_dates) < len(result.returns):
+            logger.warning(
+                "compare_with_benchmark: 전략 %d개월 중 %d개월만 %s 와 날짜가 맞는다",
+                len(result.returns),
+                len(common_dates),
+                benchmark_ticker,
+            )
         strategy_returns = result.returns.loc[common_dates]
         benchmark_returns = benchmark_returns.loc[common_dates]
 
-        # Calculate comparison metrics
+        # Calculate comparison metrics — beta 가 NaN 이면 alpha 도 NaN 으로 흘러간다
         beta = risk_analyzer.calculate_beta(strategy_returns, benchmark_returns)
 
-        strategy_annual = strategy_returns.mean() * 12
-        benchmark_annual = benchmark_returns.mean() * 12
+        strategy_annual = strategy_returns.mean() * PERIODS_PER_YEAR_MONTHLY
+        benchmark_annual = benchmark_returns.mean() * PERIODS_PER_YEAR_MONTHLY
         alpha = strategy_annual - (beta * benchmark_annual)
 
-        tracking_error = (strategy_returns - benchmark_returns).std() * np.sqrt(12)
+        tracking_error = (strategy_returns - benchmark_returns).std() * np.sqrt(
+            PERIODS_PER_YEAR_MONTHLY
+        )
         information_ratio = (
-            (strategy_annual - benchmark_annual) / tracking_error if tracking_error > 0 else 0
+            (strategy_annual - benchmark_annual) / tracking_error
+            if np.isfinite(tracking_error) and tracking_error > 0
+            else float("nan")
+        )
+        benchmark_cagr = calculate_cagr(
+            1.0,
+            float((1 + benchmark_returns).prod()),
+            len(benchmark_returns) / PERIODS_PER_YEAR_MONTHLY,
         )
 
         return {
             "strategy_cagr": result.cagr,
-            "benchmark_cagr": (1 + benchmark_annual) - 1,
+            "benchmark_cagr": benchmark_cagr,
             "alpha": alpha,
             "beta": beta,
             "tracking_error": tracking_error,

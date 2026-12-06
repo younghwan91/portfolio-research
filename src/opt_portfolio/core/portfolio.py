@@ -11,6 +11,7 @@ calculating allocations, and tracking performance.
 """
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -19,8 +20,13 @@ import pandas as pd
 import yfinance as yf
 
 from ..config import ALLOCATION, ASSETS
+from .cache import YF_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
+
+
+class PriceFetchError(RuntimeError):
+    """요청한 티커 중 일부의 현재가를 가져오지 못했다 (A 3-4)."""
 
 
 @dataclass
@@ -162,8 +168,11 @@ class Portfolio:
     def update_prices(self) -> None:
         """Update current prices for all positions.
 
-        yfinance 로 현재가를 가져와 `Position.current_price` 를 고친다. 가격을 못 가져온 티커는
-        이전 값을 그대로 둔다.
+        yfinance 로 현재가를 가져와 `Position.current_price` 를 고친다.
+
+        Raises:
+            PriceFetchError: 보유 티커 중 하나라도 가격을 못 가져왔을 때. 예전에는 그 티커의
+                이전 가격(처음이면 0)이 남아 포트폴리오 가치가 과소 계산됐다 (A 3-4).
         """
         if not self.positions:
             return
@@ -178,29 +187,46 @@ class Portfolio:
     def _fetch_current_prices(self, tickers: list[str]) -> dict[str, float]:
         """Fetch current prices for tickers.
 
-        `regularMarketPrice` 가 있으면 그 값, 없으면 최근 1일 종가를 쓴다. 실패한 티커는 경고만
-        남기고 결과에서 빠진다.
+        `regularMarketPrice` 가 있으면 그 값, 없으면 최근 1일 종가를 쓴다(타임아웃
+        `YF_TIMEOUT_SECONDS` 명시). 양의 유한한 가격을 얻지 못한 티커가 하나라도 있으면
+        예외를 던진다 — 예전에는 경고만 남기고 결과에서 빼서, 보유 종목이 0 달러로 계산되거나
+        리밸런싱에서 조용히 빠졌다 (A 3-4, CLAUDE.md §1).
 
         Args:
             tickers: List of ticker symbols
 
         Returns:
-            Dictionary of {ticker: price}(달러). 가격을 얻은 티커만 담긴다.
+            Dictionary of {ticker: price}(달러). 요청한 티커가 모두 담긴다.
+
+        Raises:
+            PriceFetchError: 가격을 못 가져온 티커가 있을 때(티커별 원인을 메시지에 담는다).
         """
-        price_data = {}
+        price_data: dict[str, float] = {}
+        failures: dict[str, str] = {}
 
         for ticker in tickers:
             try:
                 t = yf.Ticker(ticker)
                 info = t.info
-                if "regularMarketPrice" in info and info["regularMarketPrice"] is not None:
-                    price_data[ticker] = info["regularMarketPrice"]
-                else:
-                    hist = t.history(period="1d")
-                    if not hist.empty:
-                        price_data[ticker] = hist["Close"].iloc[-1]
+                price: Any = info.get("regularMarketPrice")
+                if price is None:
+                    hist = t.history(period="1d", timeout=YF_TIMEOUT_SECONDS)
+                    price = hist["Close"].iloc[-1] if not hist.empty else None
             except Exception as e:
                 logger.warning("Could not fetch price for %s: %s", ticker, e)
+                failures[ticker] = repr(e)
+                continue
+            try:
+                value = float(price) if price is not None else math.nan
+            except (TypeError, ValueError):
+                value = math.nan
+            if not math.isfinite(value) or value <= 0:
+                failures[ticker] = f"가격 없음 또는 비정상: {price!r}"
+                continue
+            price_data[ticker] = value
+
+        if failures:
+            raise PriceFetchError(f"현재가를 가져오지 못한 티커 {sorted(failures)}: {failures}")
 
         return price_data
 
@@ -293,8 +319,12 @@ class Portfolio:
             Dictionary with rebalancing recommendations. 주요 키: `transactions`(티커 →
             action·shares·price·cost 또는 proceeds), `optimized_portfolio`(티커 → 최종 주식 수),
             `allocation_errors`(티커 → 목표·실제 % 와 오차), `remaining_cash`,
-            `final_portfolio_value`, `optimization_summary`. 가격을 하나도 못 가져오면
-            `{"error": ...}` 만 담는다.
+            `final_portfolio_value`, `optimization_summary`. 가격을 받을 티커가 하나도
+            없으면 `{"error": ...}` 만 담는다.
+
+        Raises:
+            PriceFetchError: 보유·코어·선택 티커 중 하나라도 현재가를 못 가져왔을 때 (A 3-4).
+                예전에는 그 티커를 빼고 계산해 목표 비중을 채우지 못한 추천이 나왔다.
         """
         self.update_prices()
 

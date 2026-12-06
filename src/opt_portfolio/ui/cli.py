@@ -11,7 +11,7 @@ from datetime import date
 from ..analysis.backtest import BacktestEngine
 from ..config import ASSETS, StrategyType
 from ..core.cache import get_cache
-from ..core.portfolio import Portfolio
+from ..core.portfolio import Portfolio, PriceFetchError
 from ..strategies.momentum import MomentumAnalyzer
 from ..strategies.vaa import VAAStrategy
 
@@ -154,7 +154,12 @@ def run_portfolio_management(selected_etf: str | None = None) -> None:
 
     # Create portfolio and calculate rebalancing
     portfolio = Portfolio.from_dict(holdings)
-    portfolio.update_prices()
+    try:
+        portfolio.update_prices()
+    except PriceFetchError as exc:
+        # 현재가 없이 리밸런싱을 계산하면 0원 평가로 틀린 추천이 나온다 — 여기서 멈춘다.
+        print(f"\n❌ 현재가를 가져오지 못해 리밸런싱을 계산할 수 없습니다: {exc}")
+        return
 
     print("\n📊 현재 포트폴리오:")
     print("-" * 40)
