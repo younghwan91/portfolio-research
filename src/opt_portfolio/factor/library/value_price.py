@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from opt_portfolio.factor.dsl.expr import F
 from opt_portfolio.factor.dsl.registry import factor
+from opt_portfolio.factor.library.quality import positive
 
 # ------------------------------------------------------------------ 사이즈
 
@@ -104,6 +105,12 @@ PAR = factor(
     requires=("SF1", "SEP"),
     notes="[정의 추정] 시가총액/총자산",
 )
+#: 방향 주의(리뷰 VP-2): 역수 스코어 `발생액 / 시총` 을 direction +1 로 보므로 발생액이 클수록
+#: 좋다고 본다 — `AC_A`·`ACCRUAL_CF`·`NOA`(Sloan 1996, direction −1)와 정반대 가설이다.
+#: +1 은 근거가 있어서가 아니라 배수형 팩터의 기본 규약(invert)을 물려받은 것이다. 뒤집지
+#: 않는 이유: 2026-08 IC 스캔(`results/analysis/ic_all.csv`, IC −0.0031·t −0.14)을 이미 봤고,
+#: 본 뒤에 부호를 바꾸면 사후 선택이다(가속 팩터 AC-3 와 같은 원칙). 이 팩터를 쓰려면 방향을
+#: 미리 정하고 새 시도로 센다.
 PACR = factor(
     "PACR",
     F.mcap / (F.netinc - F.ncfo),
@@ -111,7 +118,10 @@ PACR = factor(
     label="PACR",
     invert=True,
     requires=("SF1", "SEP"),
-    notes="[정의 추정] 시가총액/발생액. 발생액 부호가 불안정해 해석 주의",
+    notes=(
+        "[정의 추정] 시가총액/발생액. 발생액 부호가 불안정해 해석 주의. 방향(+1 = 발생액 "
+        "클수록 좋음)이 Sloan 발생액 팩터와 반대 — 근거 없는 규약 상속 (VP-2)"
+    ),
 )
 PITR = factor(
     "PITR",
@@ -187,23 +197,30 @@ SHAREHOLDER_YIELD = factor(
 
 # ------------------------------------------------------------------ PEG (두 정의)
 
+#: PER·성장률 어느 쪽이든 0 이하면 PEG 가 음수가 되어 direction −1 에서 **최상위**로 간다
+#: (EPS 가 줄어든 흑자 기업, EPS 가 개선된 적자 기업). 노트가 약속한 "≤ 0 이면 NaN" 을
+#: 두 항 모두에 건다(리뷰 VP-1). 성장률은 1년(TTM EPS 의 YoY)이다 — 스펙의 3년 CAGR 은
+#: 12분기 EPS 이력을 요구해 표본이 줄고, 스펙을 코드에 맞췄다.
 PEG_TTM = factor(
     "PEG_TTM",
-    (F.mcap / F.netinc.ttm()) / (F.epsdil.ttm().yoy() * 100.0),
+    positive(F.mcap / F.netinc.ttm()) / positive(F.epsdil.ttm().yoy() * 100.0),
     category="value_price",
     label="PEG (trailing)",
     invert=False,
     direction=-1,  # 낮을수록 좋음
     requires=("SF1", "SEP"),
-    notes="Sharadar 단독 계산 가능. 성장률 ≤ 0 이면 NaN",
+    notes="Sharadar 단독 계산 가능. PER(TTM) ≤ 0 이거나 1년 EPS(TTM) 성장률 ≤ 0 이면 NaN",
 )
 
 PEG_FWD = factor(
     "PEG_FWD",
-    (F.mcap / F.netinc.ttm()) / (F.eps_growth_fwd * 100.0),
+    positive(F.mcap / F.netinc.ttm()) / positive(F.eps_growth_fwd * 100.0),
     category="value_price",
     label="PEG (forward)",
     direction=-1,
     requires=("SF1", "SEP", "FMP"),
-    notes="정통 정의. FMP 애널리스트 추정치 필요 — 미구독 시 자동 비활성화",
+    notes=(
+        "정통 정의. FMP 애널리스트 추정치 필요 — 미구독 시 자동 비활성화. "
+        "PER(TTM) ≤ 0 이거나 선행 성장률 ≤ 0 이면 NaN"
+    ),
 )
