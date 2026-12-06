@@ -75,7 +75,7 @@ def _describe(path: Path) -> str:
         파일을 읽거나 파싱할 수 없으면 "(읽을 수 없음)".
     """
     try:
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return "(읽을 수 없음)"
     bt = raw.get("backtest", {})

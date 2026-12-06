@@ -40,7 +40,7 @@ class TestOOSReturns:
 
         write_oos_returns(returns, path)
 
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert list(raw) == ["1199232000", "1199318400", "1199404800"]
         back = read_oos_returns(path)
         assert list(back.index) == list(dates)
@@ -48,7 +48,7 @@ class TestOOSReturns:
 
     def test_reader_sorts_by_date(self, tmp_path: Path) -> None:
         path = tmp_path / "oos.json"
-        path.write_text(json.dumps({"1199318400": 0.02, "1199232000": 0.01}))
+        path.write_text(json.dumps({"1199318400": 0.02, "1199232000": 0.01}), encoding="utf-8")
 
         back = read_oos_returns(path)
 
@@ -112,7 +112,10 @@ class TestHoldingsTables:
 
         write_holdings_csv(held, path)
 
-        assert tuple(path.read_text().splitlines()[0].split(",")) == HOLDINGS_CSV_HEADER
+        assert (
+            tuple(path.read_text(encoding="utf-8").splitlines()[0].split(","))
+            == HOLDINGS_CSV_HEADER
+        )
 
     def test_committed_holdings_match_header(self) -> None:
         paths = sorted((RESULTS / "analysis").glob("holdings_*.csv"))
@@ -120,14 +123,14 @@ class TestHoldingsTables:
             pytest.skip("results/analysis/holdings_*.csv 가 없다")
 
         for path in paths:
-            header = tuple(path.read_text().splitlines()[0].split(","))
+            header = tuple(path.read_text(encoding="utf-8").splitlines()[0].split(","))
             assert header == HOLDINGS_CSV_HEADER, path.name
 
 
 class TestCurrentWeights:
     def test_reads_fractions(self, tmp_path: Path) -> None:
         path = tmp_path / "cur.csv"
-        path.write_text("ticker,weight,note\nA,0.6,x\nB,0.4,y\n")
+        path.write_text("ticker,weight,note\nA,0.6,x\nB,0.4,y\n", encoding="utf-8")
 
         weights = read_current_weights(path)
 
@@ -135,13 +138,13 @@ class TestCurrentWeights:
 
     def test_percent_input_is_scaled(self, tmp_path: Path) -> None:
         path = tmp_path / "cur.csv"
-        path.write_text("ticker,weight\nA,60\nB,40\n")
+        path.write_text("ticker,weight\nA,60\nB,40\n", encoding="utf-8")
 
         assert read_current_weights(path).to_dict() == pytest.approx({"A": 0.6, "B": 0.4})
 
     def test_missing_column_names_file(self, tmp_path: Path) -> None:
         path = tmp_path / "cur.csv"
-        path.write_text("symbol,weight\nA,1.0\n")
+        path.write_text("symbol,weight\nA,1.0\n", encoding="utf-8")
 
         with pytest.raises(ValueError, match=",".join(CURRENT_HOLDINGS_COLUMNS)) as excinfo:
             read_current_weights(path)

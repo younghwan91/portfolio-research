@@ -113,7 +113,8 @@ def record(limit: int, verbose: bool) -> int:
                 indent=2,
                 ensure_ascii=False,
             )
-            + "\n"
+            + "\n",
+            encoding="utf-8",
         )
         print(f"  ✓ {table}: {len(rows)}행 → {out.relative_to(Path.cwd())}")
         if verbose and rows:
