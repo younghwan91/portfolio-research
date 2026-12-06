@@ -108,9 +108,11 @@ uv run python scripts/run_taa.py
 
 ```bash
 make lint       # ruff check + format --check
-make typecheck  # mypy src/
+make typecheck  # mypy src/ scripts/, then mypy run.py
 ```
 
 Dependencies are managed with **uv** (`uv.lock`). Do not use `pip install`. Code lives
-in `src/opt_portfolio/`: `factor/`, `taa/`, `strategies/`, with `analysis/` and
-`core/` shared.
+in `src/opt_portfolio/`: the factor engine in `factor/`, TAA in `taa/`, and the original
+VAA system in `strategies/`, `analysis/`, `core/` and `ui/`. The subsystems share only
+`analysis/metrics.py`, `analysis/risk.py`, `utils/visualization.py`, `constants.py` and
+`settings.py`; see [`ARCHITECTURE.md`](../ARCHITECTURE.md).
