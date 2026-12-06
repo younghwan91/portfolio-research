@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
+import pytest
 
+import opt_portfolio.taa.evaluate as ev_mod
+from opt_portfolio.factor.research.overfitting import deflated_sharpe_ratio
 from opt_portfolio.taa.evaluate import ADOPTION, common_window, evaluate_all, summarize, verdict
+from opt_portfolio.taa.registry import N_TRIALS
 
 
 def _returns(mu: float, sd: float, n: int = 200, seed: int = 0) -> pd.Series:
@@ -41,55 +48,100 @@ class TestSummarize:
 
         assert row["vol"] == float(r.std() * np.sqrt(12))
 
+    def test_sharpe_and_dsr_are_measured_on_excess_returns(self) -> None:
+        """EVA-1 회귀: Sharpe·DSR 은 기간당 rf(연 5% / 12)를 뺀 초과수익으로 잰다.
+
+        팩터 엔진 DSR(A 1-1, #86)·`analysis/metrics.py` 와 같은 규약이다. 예전에는
+        원수익률로 재서 SR 이 rf/σ 만큼 부풀고 DSR 이 낙관 쪽으로 기울었다.
+        """
+        r = _returns(0.008, 0.03)
+        rf = 0.05 / 12
+        row = summarize("x", r)
+
+        expected_sharpe = (r.mean() - rf) / r.std() * np.sqrt(12)
+        expected_dsr = deflated_sharpe_ratio(r, N_TRIALS, risk_free_rate_per_period=rf)
+        assert row["sharpe"] == pytest.approx(expected_sharpe)
+        assert row["dsr"] == pytest.approx(expected_dsr)
+        assert row["dsr"] < deflated_sharpe_ratio(r, N_TRIALS)
+
+    def test_zero_risk_free_rate_recovers_raw_ratios(self) -> None:
+        r = _returns(0.008, 0.03)
+        row = summarize("x", r, risk_free_rate=0.0)
+
+        assert row["sharpe"] == pytest.approx(r.mean() / r.std() * np.sqrt(12))
+        assert row["dsr"] == pytest.approx(deflated_sharpe_ratio(r, N_TRIALS))
+
+
+def _one_row(**values: float) -> pd.DataFrame:
+    return pd.DataFrame([{"name": "a", **values}]).set_index("name")
+
 
 class TestVerdict:
     def test_rejects_when_drawdown_exceeds_limit(self) -> None:
-        m = pd.DataFrame([{"name": "a", "mdd": -0.35, "calmar": 2.0, "dsr": 0.99}]).set_index(
-            "name"
-        )
+        m = _one_row(mdd=-0.35, calmar=2.0, dsr=0.99)
         out = verdict(m, pbo=0.1, baseline_calmar=0.5)
 
         assert not out.loc["a", "adopted"]
         assert "MDD" in out.loc["a", "reason"]
 
     def test_rejects_when_dsr_below_gate(self) -> None:
-        m = pd.DataFrame([{"name": "a", "mdd": -0.15, "calmar": 2.0, "dsr": 0.80}]).set_index(
-            "name"
-        )
+        m = _one_row(mdd=-0.15, calmar=2.0, dsr=0.80)
         out = verdict(m, pbo=0.1, baseline_calmar=0.5)
 
         assert not out.loc["a", "adopted"]
         assert "DSR" in out.loc["a", "reason"]
 
     def test_rejects_when_calmar_below_baseline(self) -> None:
-        m = pd.DataFrame([{"name": "a", "mdd": -0.15, "calmar": 0.4, "dsr": 0.99}]).set_index(
-            "name"
-        )
+        """기준선 이름을 안 넘기면 사유에 "기준선" 이라 적는다 (EVA-6)."""
+        m = _one_row(mdd=-0.15, calmar=0.4, dsr=0.99)
         out = verdict(m, pbo=0.1, baseline_calmar=0.5)
 
         assert not out.loc["a", "adopted"]
-        assert "60/40" in out.loc["a", "reason"]
+        assert "Calmar 0.40 가 기준선(0.50) 이하" in out.loc["a", "reason"]
 
     def test_adopts_only_when_all_gates_pass(self) -> None:
-        m = pd.DataFrame([{"name": "a", "mdd": -0.15, "calmar": 0.9, "dsr": 0.99}]).set_index(
-            "name"
-        )
+        m = _one_row(mdd=-0.15, calmar=0.9, dsr=0.99)
         out = verdict(m, pbo=0.1, baseline_calmar=0.5)
 
         assert out.loc["a", "adopted"]
 
     def test_high_pbo_rejects_everything(self) -> None:
         """PBO 가 주 관문이다 — 넘으면 개별 성적과 무관하게 전부 기각."""
-        m = pd.DataFrame([{"name": "a", "mdd": -0.10, "calmar": 3.0, "dsr": 1.0}]).set_index("name")
+        m = _one_row(mdd=-0.10, calmar=3.0, dsr=1.0)
         out = verdict(m, pbo=0.6, baseline_calmar=0.5)
 
         assert not out.loc["a", "adopted"]
         assert "PBO" in out.loc["a", "reason"]
 
+    @pytest.mark.parametrize("column", ["mdd", "dsr", "calmar"])
+    def test_nan_metric_is_a_rejection_reason(self, column: str) -> None:
+        """EVA-3 회귀: NaN 지표는 관문 통과가 아니라 기각 사유다.
+
+        예전에는 NaN 과의 비교가 늘 False 라 계산 못 한 지표가 관문을 조용히 통과했다.
+        """
+        values = {"mdd": -0.15, "calmar": 0.9, "dsr": 0.99}
+        values[column] = float("nan")
+        out = verdict(_one_row(**values), pbo=0.1, baseline_calmar=0.5)
+
+        assert not out.loc["a", "adopted"]
+        assert "불가" in out.loc["a", "reason"]
+
+    def test_nan_pbo_rejects_everything(self) -> None:
+        m = _one_row(mdd=-0.15, calmar=0.9, dsr=0.99)
+        out = verdict(m, pbo=float("nan"), baseline_calmar=0.5)
+
+        assert not out.loc["a", "adopted"]
+        assert "PBO 계산 불가" in out.loc["a", "reason"]
+
     def test_adoption_constants_match_the_spec(self) -> None:
         assert ADOPTION["mdd_limit"] == -0.20
         assert ADOPTION["dsr_gate"] == 0.95
         assert ADOPTION["pbo_limit"] == 0.5
+
+    def test_adoption_constants_are_read_only(self) -> None:
+        """EVA-8 회귀: "결과를 보고 바꾸지 않는다"는 관문이 가변 dict 이면 안 된다."""
+        with pytest.raises(TypeError):
+            ADOPTION["pbo_limit"] = 0.9  # type: ignore[index]
 
     def test_baseline_row_is_not_rejected_against_its_own_calmar(self) -> None:
         """`baseline_calmar` 는 static_60_40 자신의 Calmar 에서 뽑는다. 그
@@ -106,11 +158,12 @@ class TestVerdict:
         out = verdict(m, pbo=0.1, baseline_calmar=0.5, baseline_name="static_60_40")
 
         assert out.loc["static_60_40", "adopted"]
-        assert "60/40" not in out.loc["static_60_40", "reason"]
+        assert "Calmar" not in out.loc["static_60_40", "reason"]
 
     def test_baseline_exclusion_does_not_change_other_rows(self) -> None:
         """`baseline_name` 은 그 이름의 행에만 영향을 준다 — 다른 후보는
-        여전히 60/40 대비 Calmar 관문을 통과해야 한다.
+        여전히 기준선 대비 Calmar 관문을 통과해야 하고, 사유에는 기준선 이름이
+        적힌다 (EVA-6 — 예전에는 이름과 무관하게 "60/40" 을 하드코딩했다).
         """
         m = pd.DataFrame(
             [
@@ -121,7 +174,7 @@ class TestVerdict:
         out = verdict(m, pbo=0.1, baseline_calmar=0.5, baseline_name="static_60_40")
 
         assert not out.loc["b", "adopted"]
-        assert "60/40" in out.loc["b", "reason"]
+        assert "static_60_40(0.50) 이하" in out.loc["b", "reason"]
 
     def test_without_baseline_name_behavior_is_unchanged(self) -> None:
         """`baseline_name` 을 안 넘기면(기본 `None`) 기존 동작 그대로 —
@@ -132,7 +185,7 @@ class TestVerdict:
         out = verdict(m, pbo=0.1, baseline_calmar=0.5)
 
         assert not out.loc["static_60_40", "adopted"]
-        assert "60/40" in out.loc["static_60_40", "reason"]
+        assert "Calmar" in out.loc["static_60_40", "reason"]
 
 
 class TestCommonWindow:
@@ -162,43 +215,60 @@ class TestCommonWindow:
 
         assert set(window) <= set(idx_short)
 
+    def test_hole_in_the_middle_of_a_series_raises(self) -> None:
+        """EVA-4 회귀: 중간 구멍은 교집합이 모든 구성에서 조용히 지운다 — 예외로 드러낸다.
+
+        뒤따르는 `matrix.isna()` 검사는 교집합 위에서만 보므로 정의상 못 잡는다.
+        """
+        full = pd.date_range("2008-06-30", periods=24, freq="ME")
+        holed = full.delete(10)
+
+        with pytest.raises(ValueError, match="빠진 월말"):
+            common_window({"a": pd.Series(0.0, index=full), "b": pd.Series(0.0, index=holed)})
+
+    def test_edge_trimming_is_logged_per_configuration(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """EVA-4: 앞뒤 가장자리에서 잘린 행 수(워밍업 차이)를 구성별로 로그한다."""
+        caplog.set_level(logging.INFO, logger="opt_portfolio.taa.evaluate")
+        idx_long = pd.date_range("2007-07-31", periods=230, freq="ME")
+        idx_short = pd.date_range("2008-06-30", periods=219, freq="ME")
+
+        common_window(
+            {"spy": pd.Series(0.0, index=idx_long), "baa_bal": pd.Series(0.0, index=idx_short)}
+        )
+
+        assert "[spy] 공통 구간으로 앞 11개월" in caplog.text
+        assert "[baa_bal]" not in caplog.text
+
+
+def _fake_output(idx: pd.DatetimeIndex, defensive: pd.Series | None = None) -> SimpleNamespace:
+    """`BacktestOutput` 에서 `evaluate_all` 이 읽는 두 필드만 가진 가짜."""
+    rng = np.random.default_rng(0)
+    returns = pd.Series(rng.normal(0.005, 0.02, len(idx)), index=idx)
+    by_month = defensive if defensive is not None else pd.Series(0.0, index=idx)
+    return SimpleNamespace(returns=returns, defensive_by_month=by_month)
+
 
 class TestEvaluateAll:
-    """`run_backtest` 를 흉내내는 페이크로 아홉 구성이 서로 다른 길이의
-    수익률을 낼 때 `evaluate_all` 이 공통 구간으로 자르는지 확인한다.
-    실제 가격 데이터·레지스트리에 의존하지 않는다 — 그건 `scripts/run_taa.py`
-    를 실제로 돌려서 확인한다.
+    """`run_spec` 을 흉내내는 페이크로 구성들이 서로 다른 길이의 수익률을 낼 때
+    `evaluate_all` 이 공통 구간으로 자르는지 확인한다. 실제 가격 데이터·레지스트리에
+    의존하지 않는다 — 그건 `scripts/run_taa.py` 를 실제로 돌려서 확인한다. 디스패치
+    (스펙 필드 → 진입점)는 `test_variants.py::TestRunSpec` 이 본다.
     """
 
-    def test_truncates_all_series_to_the_shared_window(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-        import opt_portfolio.taa.evaluate as ev_mod
-
+    def test_truncates_all_series_to_the_shared_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         long_idx = pd.date_range("2007-07-31", periods=10, freq="ME")
         short_idx = pd.date_range("2007-09-30", periods=6, freq="ME")
+        registry = {"long": SimpleNamespace(name="long"), "short": SimpleNamespace(name="short")}
 
-        class _FakeSpec:
-            def __init__(self, name: str) -> None:
-                self.name = name
+        def _fake_run_spec(spec: SimpleNamespace, daily: object, **kw: object) -> SimpleNamespace:
+            return _fake_output(long_idx if spec.name == "long" else short_idx)
 
-        fake_registry = {"long": _FakeSpec("long"), "short": _FakeSpec("short")}
-
-        def _fake_run_backtest(spec: _FakeSpec, daily: object, **kw: object) -> object:
-            idx = long_idx if spec.name == "long" else short_idx
-            rng = np.random.default_rng(0)
-            returns = pd.Series(rng.normal(0.005, 0.02, len(idx)), index=idx, name=spec.name)
-
-            class _Out:
-                pass
-
-            out = _Out()
-            out.returns = returns
-            out.defensive_ratio = 0.0
-            return out
-
-        monkeypatch.setattr(ev_mod, "REGISTERED", fake_registry)
-        monkeypatch.setattr(ev_mod, "TRANCHE", frozenset())
-        monkeypatch.setattr(ev_mod, "MA_OVERLAY", frozenset())
-        monkeypatch.setattr(ev_mod, "run_backtest", _fake_run_backtest)
+        monkeypatch.setattr(ev_mod, "REGISTERED", registry)
+        monkeypatch.setattr(ev_mod, "run_spec", _fake_run_spec)
 
         metrics, matrix = evaluate_all(pd.DataFrame(), start=None, end=None, cost_bps=10.0)
 
@@ -207,63 +277,27 @@ class TestEvaluateAll:
         assert metrics.loc["short", "months"] == float(len(short_idx))
         assert not matrix.isna().any().any()
 
-    def test_dispatches_tranche_and_ma_overlay_together_when_both_apply(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-        """`baa_bal_ma_tranche` 는 TRANCHE 와 MA_OVERLAY 양쪽에 다 있다.
-        `if name in TRANCHE: ... elif name in MA_OVERLAY:` 로 떨어뜨리면 이
-        구성은 트랜치만 받고 이평 오버레이는 받지 못한다 — config 8
-        (`baa_bal_tranche`)의 조용한 중복이 된다. `run_with_tranches` 가
-        `ma_overlay=True` 로 호출됐는지까지 확인해야 그 실수를 잡는다.
+    def test_defensive_ratio_is_measured_on_the_shared_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """EVA-2 회귀: `defensive` 열도 다른 열과 같은 공통 구간에서 잰다.
+
+        예전에는 각 구성의 전체 실행 구간 `defensive_ratio` 를 그대로 실어, 공통 구간
+        밖(여기서는 앞 4개월, 전부 방어)이 섞였다.
         """
-        import opt_portfolio.taa.evaluate as ev_mod
+        long_idx = pd.date_range("2007-07-31", periods=10, freq="ME")
+        short_idx = long_idx[4:]
+        flags = pd.Series([1.0] * 4 + [0.0] * 6, index=long_idx)
+        registry = {"long": SimpleNamespace(name="long"), "short": SimpleNamespace(name="short")}
 
-        idx = pd.date_range("2007-07-31", periods=5, freq="ME")
+        def _fake_run_spec(spec: SimpleNamespace, daily: object, **kw: object) -> SimpleNamespace:
+            if spec.name == "long":
+                return _fake_output(long_idx, flags)
+            return _fake_output(short_idx)
 
-        class _FakeSpec:
-            def __init__(self, name: str) -> None:
-                self.name = name
+        monkeypatch.setattr(ev_mod, "REGISTERED", registry)
+        monkeypatch.setattr(ev_mod, "run_spec", _fake_run_spec)
 
-        fake_registry = {
-            "plain": _FakeSpec("plain"),
-            "ma_only": _FakeSpec("ma_only"),
-            "tranche_only": _FakeSpec("tranche_only"),
-            "both": _FakeSpec("both"),
-        }
-        calls: list[tuple[str, str, object]] = []
+        metrics, _ = evaluate_all(pd.DataFrame(), start=None, end=None, cost_bps=10.0)
 
-        def _make_out(name: str) -> object:
-            returns = pd.Series(0.01, index=idx, name=name)
-
-            class _Out:
-                pass
-
-            out = _Out()
-            out.returns = returns
-            out.defensive_ratio = 0.0
-            return out
-
-        def _fake_run_backtest(spec: _FakeSpec, daily: object, **kw: object) -> object:
-            calls.append(("plain", spec.name, None))
-            return _make_out(spec.name)
-
-        def _fake_run_with_ma_overlay(spec: _FakeSpec, daily: object, **kw: object) -> object:
-            calls.append(("ma_overlay", spec.name, None))
-            return _make_out(spec.name)
-
-        def _fake_run_with_tranches(spec: _FakeSpec, daily: object, **kw: object) -> object:
-            calls.append(("tranche", spec.name, kw.get("ma_overlay")))
-            return _make_out(spec.name)
-
-        monkeypatch.setattr(ev_mod, "REGISTERED", fake_registry)
-        monkeypatch.setattr(ev_mod, "TRANCHE", frozenset({"tranche_only", "both"}))
-        monkeypatch.setattr(ev_mod, "MA_OVERLAY", frozenset({"ma_only", "both"}))
-        monkeypatch.setattr(ev_mod, "run_backtest", _fake_run_backtest)
-        monkeypatch.setattr(ev_mod, "run_with_ma_overlay", _fake_run_with_ma_overlay)
-        monkeypatch.setattr(ev_mod, "run_with_tranches", _fake_run_with_tranches)
-
-        evaluate_all(pd.DataFrame(), start=None, end=None, cost_bps=10.0)
-
-        dispatched = {name: (kind, flag) for kind, name, flag in calls}
-        assert dispatched["plain"] == ("plain", None)
-        assert dispatched["ma_only"] == ("ma_overlay", None)
-        assert dispatched["tranche_only"] == ("tranche", False)
-        assert dispatched["both"] == ("tranche", True)
+        assert metrics.loc["long", "defensive"] == 0.0
