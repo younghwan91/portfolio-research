@@ -5,7 +5,8 @@
   항상 AttributeError 로 죽었다. 모든 서브커맨드에 대해 "핸들러가 읽는 `args.<속성>` 을
   서브파서가 정의하는가"를 파싱만으로 검사한다 (스토어·네트워크 없음).
 - 1-6: 탐색기가 모든 예외를 로그 없이 -inf 로 삼켜, 전 시도가 실패해도 첫 랜덤 시도로
-  검증 구간을 돌렸다.
+  검증 구간을 돌렸다. 잔여(SR-2·WF-2): 예외 + 정상 −inf 혼합이나 전부 정상 −inf 여도
+  유한한 시도가 없으면 멈춘다.
 """
 
 from __future__ import annotations
@@ -179,20 +180,49 @@ class TestSearchFailures:
             _search(oom, method)
         assert next(calls) == 1  # 첫 시도에서 바로 멈췄다
 
+    # A 1-6 잔여 · SR-2 · WF-2: 예전 테스트
+    # (test_all_neg_inf_without_exception_keeps_old_behaviour)는 전부 −inf/NaN 인 탐색이 첫 시도를 best 로 내놓고 로그 없이 끝나는 동작을 고정했다. 그 best 로
+    # walk-forward 가 검증 구간을 돌았다 — 임의 파라미터의 성과가 공식 OOS 에 섞이는 조용한 실패다.
+    # 정상 −inf 는 여전히 '예외'로 세지 않지만, 유한한 시도가 하나도 없으면 멈춘다.
     @pytest.mark.parametrize("method", METHODS)
-    def test_all_neg_inf_without_exception_keeps_old_behaviour(
-        self, method: str, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """관측 부족으로 목적함수가 정상적으로 -inf/NaN 을 내는 것은 실패가 아니다."""
+    def test_all_neg_inf_without_exception_is_runtime_error(self, method: str) -> None:
+        """관측 부족으로 전 시도가 정상 −inf/NaN 이면 '최적' 이 없다 — 진행하지 않는다."""
         calls = itertools.count()
 
         def short_sample(p: dict) -> float:
             return -np.inf if next(calls) % 2 == 0 else float("nan")
 
-        with caplog.at_level(logging.WARNING, logger=SEARCH_LOGGER):
-            result = _search(short_sample, method)
+        with pytest.raises(RuntimeError, match="유한한 목적값을 낸 시도가 없습니다") as info:
+            _search(short_sample, method)
+        assert "예외 0" in str(info.value)
 
-        assert result.n_trials > 0
-        assert np.isneginf(result.objectives()).all()
-        assert np.isneginf(result.best_objective)
-        assert not [r for r in caplog.records if r.name == SEARCH_LOGGER]
+    @pytest.mark.parametrize("method", METHODS)
+    def test_exceptions_mixed_with_neg_inf_is_runtime_error(self, method: str) -> None:
+        """예외 + 정상 −inf 혼합은 '전부 예외' 판정을 빠져나갔다 — 유한 시도 0 으로 잡는다."""
+        calls = itertools.count()
+
+        def broken_or_short(p: dict) -> float:
+            if next(calls) % 2 == 0:
+                raise ValueError("boom")
+            return -np.inf
+
+        with pytest.raises(RuntimeError, match="유한한 목적값을 낸 시도가 없습니다") as info:
+            _search(broken_or_short, method)
+        assert "비유한 반환" in str(info.value)
+        assert "ValueError('boom')" in str(info.value)
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_partial_neg_inf_is_logged(self, method: str, caplog: pytest.LogCaptureFixture) -> None:
+        """일부 시도의 정상 −inf 도 요청보다 적게 받은 것이다 — 요약 경고를 남긴다 (§1)."""
+        calls = itertools.count()
+
+        def half_short(p: dict) -> float:
+            return -np.inf if next(calls) % 2 == 0 else float(p["x"])
+
+        with caplog.at_level(logging.WARNING, logger=SEARCH_LOGGER):
+            result = _search(half_short, method)
+
+        assert np.isfinite(result.best_objective)
+        assert any(
+            "비유한 목적값" in r.getMessage() for r in caplog.records if r.name == SEARCH_LOGGER
+        )
