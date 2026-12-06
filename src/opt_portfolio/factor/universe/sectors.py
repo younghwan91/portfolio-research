@@ -12,7 +12,11 @@ industry 문자열 부분일치로 좁힌다. 정밀 분류가 필요하면 sicc
 
 from __future__ import annotations
 
+import logging
+
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 #: '금융주 제외' 필터 대상
 FINANCIAL_SECTORS = frozenset({"Financial Services", "Real Estate"})
@@ -59,6 +63,10 @@ def wics_mask(
     WICS 산업마다 대응 섹터에 속하고, 키워드가 있으면 industry 가 그중 하나를
     부분일치(대소문자 무시)하는 티커를 True 로 하며, 산업들의 결과를 OR 한다.
 
+    매핑은 실데이터 industry 분포로 검증되지 않았다(리뷰 SEC-1). 그래서 한 종목도
+    잡지 못한 WICS 산업과 0종목 결과는 경고 로그로 드러낸다(리뷰 SEC-2) — 매핑이
+    벤더 표기와 어긋나면 빈 유니버스가 조용히 만들어지기 때문이다.
+
     Args:
         sector: (ticker → 섹터 라벨) 시리즈 (PanelContext.meta).
         industry: (ticker → industry 라벨) 시리즈 (PanelContext.meta). NaN 은 빈 문자열로 본다.
@@ -77,11 +85,18 @@ def wics_mask(
     mask = pd.Series(False, index=sector.index)
     for wics in selected:
         target_sector, keywords = WICS_TO_SECTOR[wics]
-        in_sector = sector.eq(target_sector)
-        if not keywords:
-            mask |= in_sector
-            continue
-        pattern = "|".join(keywords)
-        in_industry = industry.fillna("").str.contains(pattern, case=False, regex=True)
-        mask |= in_sector & in_industry
+        hit = sector.eq(target_sector)
+        if keywords:
+            pattern = "|".join(keywords)
+            hit &= industry.fillna("").str.contains(pattern, case=False, regex=True)
+        if not hit.any():
+            logger.warning(
+                "WICS '%s' → (%s, %s) 에 해당하는 종목이 없습니다 — 매핑과 데이터 표기를 확인",
+                wics,
+                target_sector,
+                keywords or "섹터 전체",
+            )
+        mask |= hit
+    if selected and not mask.any():
+        logger.warning("WICS 산업 %s 선택 결과가 0종목입니다 — 빈 유니버스", list(selected))
     return mask
