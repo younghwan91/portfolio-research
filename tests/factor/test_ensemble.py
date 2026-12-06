@@ -50,10 +50,33 @@ class TestTopKParams:
         assert {"n": 10} not in picked
         assert len(picked) == 2
 
-    def test_empty_search_returns_best_params(self) -> None:
+    # A 1-6 잔여 · WF-2: 예전 test_empty_search_returns_best_params 는 유한 시도가 없을 때
+    # best_params 를 돌려주는 동작을 고정했다. 그 best 는 '최적'이 아니라 첫 시도라, 그것으로
+    # 검증 구간을 돌면 임의 파라미터의 성과가 공식 OOS 에 섞인다. 이제 멈춘다.
+    def test_empty_search_is_runtime_error(self) -> None:
         empty = SearchResult(best_params={"n": 7}, best_objective=0.0, trials=[])
 
-        assert top_k_params(empty, k=3) == [{"n": 7}]
+        with pytest.raises(RuntimeError, match="유한한 목적값을 낸 시도가 없습니다"):
+            top_k_params(empty, k=3)
+
+    def test_all_neg_inf_is_runtime_error(self) -> None:
+        with pytest.raises(RuntimeError, match="유한한 목적값을 낸 시도가 없습니다"):
+            top_k_params(_result({10: -np.inf, 20: -np.inf}), k=1)
+
+    def test_repeated_params_enter_ensemble_once(self) -> None:
+        """B-11: 베이지안이 같은 조합을 다시 시도해도 앙상블에는 한 번만 들어간다."""
+        trials = [
+            Trial(params={"n": 20}, objective=0.9),
+            Trial(params={"n": 20}, objective=0.9),
+            Trial(params={"n": 30}, objective=0.7),
+        ]
+        result = SearchResult(best_params={"n": 20}, best_objective=0.9, trials=trials)
+
+        assert top_k_params(result, k=2) == [{"n": 20}, {"n": 30}]
+
+    def test_k_below_one_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="1 이상"):
+            top_k_params(_result({10: 0.5}), k=0)
 
 
 class TestEnsembleEffect:

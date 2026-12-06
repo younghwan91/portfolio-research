@@ -78,7 +78,7 @@ src/opt_portfolio/
 ├── factor/            # 팩터 엔진 — 주 서브시스템
 │   ├── data/          #   벤더 어댑터(Sharadar·FMP), PIT 검증, DuckDB PITStore
 │   ├── dsl/           #   팩터 표현식 언어와 PanelContext(미래 참조 차단)
-│   ├── library/       #   팩터 정의 158개
+│   ├── library/       #   팩터 정의 155개
 │   ├── universe/      #   주가·거래대금·섹터·시총 필터
 │   ├── portfolio/     #   점수화·가중 방식
 │   ├── backtest/      #   백테스트 엔진, 비용 모델, 200일 타이밍
@@ -134,7 +134,7 @@ docs/       # 가이드·팩터 라이브러리·설계 문서·저널
 | 진입점 | `opt-factor` · `opt-factor-tui` | `scripts/run_taa.py` | `make run` · `run.py` |
 | 결과 | **채택 1건** (대형주 E안) | **채택 0건** — 9개 전부 PBO 관문 탈락 | 보존 — 왜 실패했는지의 기록 |
 
-- **선언형 DSL 기반 팩터 158개.** 문헌 근거(Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann)가 있는 팩터만 담고 TTM·QoQ·YoY·가속 변형을 자동 생성합니다. 분류와 개수는 [`docs/factor-library.ko.md`](docs/factor-library.ko.md)에 있습니다.
+- **선언형 DSL 기반 팩터 155개.** 문헌 근거(Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann)가 있는 팩터만 담고 TTM·QoQ·YoY·가속 변형을 자동 생성합니다. 분류와 개수는 [`docs/factor-library.ko.md`](docs/factor-library.ko.md)에 있습니다.
 - **전략당 JSON 한 파일.** 채택·기각·폐기한 전략과 운용 파라미터를 [`configs/`](configs/README.md)에 모두 공개합니다.
 - **PIT 스토어.** `PITStore`(DuckDB)가 최초 공시 우선 원칙을 지키며 상장폐지 종목을 보존합니다.
 
@@ -195,7 +195,7 @@ docs/       # 가이드·팩터 라이브러리·설계 문서·저널
 |---|---|
 | [프로젝트 가이드](docs/guide.ko.md) | 아키텍처, CLI 사용법, 개발 명령, 폐기된 초소형주·TAA 상세 |
 | [아키텍처](ARCHITECTURE.md) | 데이터 흐름, 모듈 의존성 그래프, 스토어 스키마, 외부 API, 설정 스키마 (영문) |
-| [팩터 라이브러리](docs/factor-library.ko.md) | 158개 팩터 카탈로그 및 문헌 근거 |
+| [팩터 라이브러리](docs/factor-library.ko.md) | 155개 팩터 카탈로그 및 문헌 근거 |
 | [연구 저널](docs/journal/README.ko.md) | 기각된 20개 이상의 후보와 PBO 수정 기록 |
 | [팩터 시스템 설계](docs/factor-system/) | 설계 명세, 데이터 계약, walk-forward 수식, 실험 로그 |
 | [작업 규약](docs/rules.md) | 절대 규칙과 알려진 제약 전문 |
