@@ -4,7 +4,9 @@
 
 미국 주식 팩터 엔진 + 기존 ETF 자산배분 시스템. **서브시스템은 격리되어 있다.**
 - 신규 팩터 코드는 `src/opt_portfolio/factor/` 이하에만 쓴다. 기존 `strategies/`(VAA·OU)·`analysis/`·`core/` 는
-  보존 대상이다. 공유하는 것은 `analysis/metrics.py`·`analysis/risk.py`·`utils/visualization.py` 뿐이다.
+  보존 대상이다. 공유하는 것은 `analysis/metrics.py`·`analysis/risk.py`·`utils/visualization.py` 와
+  표준 라이브러리만 쓰는 `constants.py`(시장 관례 숫자)·`settings.py`(환경변수·API 키) 뿐이다.
+  설정·산출물 스키마의 위치는 `docs/design/typed-config.md`.
 - 세 번째 `taa/`(ETF 전술적 배분, 2026-08-17)는 격리 규칙의 **유일한 예외** — `factor.research.overfitting`
   (DSR·PBO)을 import 한다. 다른 방향의 import 는 금지. 결과는 `docs/taa/01-results.md`(사전등록 9개, 채택 0개).
 

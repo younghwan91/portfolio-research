@@ -21,8 +21,10 @@ from enum import Enum
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
+
 #: 추세 판정 기간 (거래일). 12개월 — 모멘텀 문헌의 표준.
-TREND_DAYS = 252
+TREND_DAYS = TRADING_DAYS_PER_YEAR
 
 #: 변동성 측정 기간 (거래일). 3개월 — 레짐 전환에 반응하되 노이즈는 걸러낸다.
 VOL_DAYS = 63
@@ -66,7 +68,7 @@ def classify(benchmark_close: pd.Series) -> pd.Series:
         return pd.Series(dtype=object)
 
     trend_up = close.pct_change(TREND_DAYS) > 0
-    realized_vol = close.pct_change().rolling(VOL_DAYS).std() * np.sqrt(252)
+    realized_vol = close.pct_change().rolling(VOL_DAYS).std() * np.sqrt(TRADING_DAYS_PER_YEAR)
 
     # 확장 윈도 분위수 — 그 시점까지의 분포만 본다 (look-ahead 차단)
     threshold = realized_vol.expanding(min_periods=MIN_HISTORY).quantile(VOL_QUANTILE)

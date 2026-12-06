@@ -18,6 +18,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
+
 #: 횡단면 IC 계산에 필요한 최소 종목 수 — 이보다 적으면 그 날짜는 NaN
 MIN_CROSS_SECTION = 20
 
@@ -152,7 +154,7 @@ class ICSummary:
         return abs(self.t_stat) >= threshold
 
 
-def summarize_ic(ic: pd.Series, horizon: int = 21) -> ICSummary:
+def summarize_ic(ic: pd.Series, horizon: int = TRADING_DAYS_PER_MONTH) -> ICSummary:
     """IC 시계열 요약.
 
     Args:

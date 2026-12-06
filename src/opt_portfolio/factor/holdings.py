@@ -11,7 +11,18 @@ from __future__ import annotations
 
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
 from opt_portfolio.factor.backtest.engine import MIN_COV_OBS, _select
+from opt_portfolio.factor.io_schema import (
+    COL_ACTION,
+    COL_CURRENT,
+    COL_DIFF,
+    COL_PRICE,
+    COL_SCORE,
+    COL_TARGET,
+    COL_WEIGHT,
+    HOLDINGS_COLUMNS,
+)
 from opt_portfolio.factor.portfolio.weights import compute_weights
 
 
@@ -24,7 +35,7 @@ def current_holdings(
     max_weight: float = 0.10,
     universe: pd.DataFrame | None = None,
     market_caps: pd.Series | None = None,
-    cov_window: int = 252,
+    cov_window: int = TRADING_DAYS_PER_YEAR,
     as_of: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """가장 최근(또는 지정) 신호일 기준 보유목록.
@@ -66,7 +77,7 @@ def current_holdings(
 
     selected = _select(latest, close, mask, trade_date, n_stocks)
     if selected.empty:
-        return pd.DataFrame(columns=["weight", "score", "price"])
+        return pd.DataFrame(columns=list(HOLDINGS_COLUMNS))
 
     names = selected.index
     window = close.loc[:trade_date, names].tail(cov_window)
@@ -84,12 +95,12 @@ def current_holdings(
     )
     out = pd.DataFrame(
         {
-            "weight": weights.reindex(names),
-            "score": selected,
-            "price": close.loc[trade_date, names],
+            COL_WEIGHT: weights.reindex(names),
+            COL_SCORE: selected,
+            COL_PRICE: close.loc[trade_date, names],
         }
     )
-    return out.sort_values("weight", ascending=False)
+    return out.sort_values(COL_WEIGHT, ascending=False)
 
 
 def rebalance_plan(target: pd.Series, current: pd.Series) -> pd.DataFrame:
@@ -115,5 +126,5 @@ def rebalance_plan(target: pd.Series, current: pd.Series) -> pd.DataFrame:
     action[cur <= 0] = "매수"
     action[tgt <= 0] = "매도"
 
-    plan = pd.DataFrame({"target": tgt, "current": cur, "diff": diff, "action": action})
-    return plan.sort_values("diff", ascending=False)
+    plan = pd.DataFrame({COL_TARGET: tgt, COL_CURRENT: cur, COL_DIFF: diff, COL_ACTION: action})
+    return plan.sort_values(COL_DIFF, ascending=False)

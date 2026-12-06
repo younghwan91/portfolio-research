@@ -97,7 +97,7 @@ https://api.sharadar.com/v1.0/data/{slug}?api_key=..&format=json&limit=..
 | 날짜 컬럼 | **전 테이블이 `date` 로 통일** — SF1 의 datekey, SF2 의 filingdate, SF3A 의 calendardate 가 전부 `date` 로 온다 (`_DIRECT_RENAME` 에서 복원) |
 | 숫자 타입 | **문자열로 옴** — 합산 전 `to_numeric` 필수 |
 | DAILY 단위 | **marketcap/ev 가 백만 달러** (SF1 은 달러). 미환산 시 배수가 10⁶배 왜곡 |
-| `limit` | 최대 10,000 |
+| `limit` | 최대 10,000 — 코드는 `factor/data/limits.py` 의 `SHARADAR_PAGE_LIMIT` 하나만 본다 (티커 상한 `MAX_TICKERS_PER_REQUEST` = 30, 타임아웃·재시도도 같은 파일) |
 | `from`/`to` | 정상 동작 (양쪽 다) |
 
 ### ⚠️ 절단 방향이 ticker 필터 유무로 뒤집힌다
@@ -201,7 +201,8 @@ opt-factor optimize --store us.duckdb \
 
 ```bash
 export SHARADAR_API_KEY=...        # 직판 (기본)
-# 또는 NASDAQ_DATA_LINK_API_KEY + --api ndl 로 폴백
+# 또는 NASDAQ_DATA_LINK_API_KEY + --api ndl 로 폴백 (직판 키가 비었을 때만 쓴다)
+# 키는 `settings.Settings.from_env()` 만 읽고, repr·예외 메시지에는 `**********` 로 가려진다
 
 # 전체 적재 — 유니버스는 자동 탐색(accessible_tickers)되고 청크로 순회한다.
 # tickers 는 마지막에 둔다 (적재된 종목 기준으로 메타를 청크 조회하므로).

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import BPS_PER_UNIT
+
 from .signals import momentum_13612w, sma_ratio, to_monthly
 from .strategy import StrategySpec, is_defensive, select_weights
 
@@ -135,7 +137,7 @@ def _run_backtest_core(
 
         all_tickers = set(weights) | set(prev)
         turnover = sum(abs(weights.get(t, 0.0) - prev.get(t, 0.0)) for t in all_tickers)
-        cost = turnover * cost_bps / 10_000.0
+        cost = turnover * cost_bps / BPS_PER_UNIT
 
         if entry_date is None:
             entry_date = date

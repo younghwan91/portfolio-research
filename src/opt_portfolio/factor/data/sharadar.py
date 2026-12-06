@@ -17,13 +17,14 @@ Sharadar 어댑터 — 직판 API (api.sharadar.com) 1차, Nasdaq Data Link 폴�
 기준 날짜 컬럼이 'date' 로 통일 (리네임으로 복원), 숫자는 문자열, DAILY 의
 marketcap/ev 는 백만 달러 단위 (달러로 환산).
 
-환경변수: SHARADAR_API_KEY (직판) / NASDAQ_DATA_LINK_API_KEY (폴백)
+환경변수: SHARADAR_API_KEY (직판) / NASDAQ_DATA_LINK_API_KEY (폴백).
+`settings.Settings.from_env()` 가 읽는다.
+요청 한도·타임아웃·재시도 횟수는 `factor/data/limits.py`.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -35,8 +36,18 @@ from tenacity import (
     wait_exponential,
 )
 
+from opt_portfolio.factor.data.limits import (
+    HTTP_TIMEOUT_S,
+    MAX_PAGES_PER_QUERY,
+    MAX_TICKERS_PER_REQUEST,
+    RETRY_BACKOFF_MAX_S,
+    RETRY_BACKOFF_MULTIPLIER,
+    RETRY_MAX_ATTEMPTS,
+    SHARADAR_PAGE_LIMIT,
+)
 from opt_portfolio.factor.data.provider import normalize_columns, validate_pit_frame
 from opt_portfolio.factor.data.schema import DEFAULT_DIMENSION, FILING_LAG_13F_DAYS
+from opt_portfolio.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -117,13 +128,9 @@ def _restore_pit_column(df: pd.DataFrame, kind: str) -> pd.DataFrame:
     return df.rename(columns=rename) if rename else df
 
 
-#: 요청당 티커 개수 상한 — **벤더 하드 리밋** (2026-08-11 실측).
-#: 초과 시 400 {"error":"Too many tickers","description":"ticker accepts at most
-#: 30 tickers per request"}. 청크 크기는 이 값을 절대 넘을 수 없다.
-MAX_TICKERS_PER_REQUEST = 30
-
 #: 테이블별 티커 청크 크기 — 요청당 행수를 페이지 한도 아래로 유지하되,
-#: 위 벤더 리밋을 넘지 않는다. (SEP 는 티커당 5년 ≈ 1,260행이므로 5개씩)
+#: 벤더 리밋(`MAX_TICKERS_PER_REQUEST`)을 넘지 않는다.
+#: (SEP 는 티커당 5년 ≈ 1,260행이므로 5개씩)
 _DIRECT_CHUNK = {"SEP": 5, "DAILY": 5, "SF1": 30, "SF3A": 30, "SF2": 30, "TICKERS": 30}
 
 #: 13F 집계(SF3A) 벤더 컬럼 → 표준 필드
@@ -186,18 +193,18 @@ class SharadarProvider:
         self,
         api_key: str | None = None,
         get_json: Callable[[str, dict], dict] | None = None,
-        page_size: int = 10_000,
+        page_size: int = SHARADAR_PAGE_LIMIT,
         api: str = "direct",
         chunk_size: int | None = None,
     ) -> None:
         """어댑터를 만든다.
 
         Args:
-            api_key: 미지정 시 환경변수(`SHARADAR_API_KEY`, 없으면
-                `NASDAQ_DATA_LINK_API_KEY`)에서 읽는다.
+            api_key: 미지정(또는 빈 값)이면 `Settings.from_env()` 가 환경변수
+                (`SHARADAR_API_KEY`, 없으면 `NASDAQ_DATA_LINK_API_KEY`)에서 읽는다.
             get_json: HTTP GET 주입 지점 — 테스트에서 가짜 응답으로 대체.
                 None 이면 `_default_get_json`.
-            page_size: datatables API 페이지 크기 (최대 10,000).
+            page_size: datatables API 페이지 크기 (최대 `SHARADAR_PAGE_LIMIT` = 10,000).
             api: "direct" (sharadar.com, 기본) 또는 "ndl" (Nasdaq Data Link 폴백)
             chunk_size: 티커 청크 크기를 전 테이블 공통으로 덮어쓴다.
                 기본값(`_DIRECT_CHUNK`)은 **5년 히스토리 기준**이라, 풀
@@ -209,12 +216,7 @@ class SharadarProvider:
         if api not in ("direct", "ndl"):
             raise ValueError(f"api 는 'direct' 또는 'ndl' 이어야 합니다: {api!r}")
         self.api = api
-        self.api_key = (
-            api_key
-            or os.environ.get("SHARADAR_API_KEY")
-            or os.environ.get("NASDAQ_DATA_LINK_API_KEY")
-            or ""
-        )
+        self.api_key = api_key or Settings.from_env().sharadar_api_key.reveal()
         self._get_json = get_json or _default_get_json
         self.page_size = page_size
         self.chunk_size = chunk_size
@@ -499,7 +501,8 @@ class SharadarProvider:
         if not tickers:
             return [None]
         # 벤더 하드 리밋을 넘는 값은 조용히 400 이 되므로 여기서 자른다
-        size = min(self.chunk_size or _DIRECT_CHUNK.get(table, 30), MAX_TICKERS_PER_REQUEST)
+        default = _DIRECT_CHUNK.get(table, MAX_TICKERS_PER_REQUEST)
+        size = min(self.chunk_size or default, MAX_TICKERS_PER_REQUEST)
         return [tickers[i : i + size] for i in range(0, len(tickers), size)]
 
     def _paginate_direct(
@@ -549,10 +552,10 @@ class SharadarProvider:
 
         Raises:
             TruncatedDataError: 날짜 커서 없는 테이블이 한도를 채웠을 때, 한 날짜의 행수가
-                한도를 넘어 전진할 수 없을 때, 페이지 상한(500)에 닿았을 때.
+                한도를 넘어 전진할 수 없을 때, 페이지 상한에 닿았을 때.
         """
         from_date: str | None = params.pop("from", None)
-        for _ in range(500):  # 무한루프 방지
+        for _ in range(MAX_PAGES_PER_QUERY):  # 무한루프 방지
             query = {
                 **params,
                 "api_key": self.api_key,
@@ -591,7 +594,7 @@ class SharadarProvider:
                 )
             from_date = newest
         raise TruncatedDataError(
-            f"페이지 상한(500) 도달 — {from_date} 이후 구간이 누락됐습니다. "
+            f"페이지 상한({MAX_PAGES_PER_QUERY}) 도달 — {from_date} 이후 구간이 누락됐습니다. "
             f"티커 청크를 줄이거나 기간을 나눠 요청하세요 (대상: {params})"
         )
 
@@ -631,8 +634,8 @@ class SharadarProvider:
 
     @retry(
         retry=retry_if_exception_type(TransientAPIError),
-        wait=wait_exponential(multiplier=2, max=60),
-        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=RETRY_BACKOFF_MULTIPLIER, max=RETRY_BACKOFF_MAX_S),
+        stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
         reraise=True,
     )
     def _fetch(self, url: str, params: dict) -> dict | list:
@@ -695,7 +698,7 @@ def _default_get_json(url: str, params: dict) -> dict | list:
     import requests
 
     try:
-        resp = requests.get(url, params=params, timeout=(10, 60))
+        resp = requests.get(url, params=params, timeout=HTTP_TIMEOUT_S)
     except requests.RequestException as exc:
         raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
     if resp.status_code == 429 or resp.status_code >= 500:

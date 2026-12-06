@@ -59,12 +59,12 @@ CSCV 원논문(Bailey·Borwein·López de Prado·Zhu 2016)이 기준을 준다 �
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pandas as pd
 
-from opt_portfolio.config import RISK_FREE_RATE
+from opt_portfolio.constants import MONTHS_PER_YEAR, RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
+from opt_portfolio.factor.io_schema import read_oos_returns
 from opt_portfolio.factor.research.overfitting import (
     deflated_sharpe_ratio,
     probability_of_backtest_overfitting,
@@ -87,9 +87,7 @@ def load(path: Path) -> pd.Series:
     Returns:
         날짜순으로 정렬한 float 일별 수익률 Series.
     """
-    raw = json.loads(path.read_text())
-    idx = pd.DatetimeIndex([pd.Timestamp(int(k), unit="s") for k in raw])
-    return pd.Series(list(raw.values()), index=idx, dtype=float).sort_index()
+    return read_oos_returns(path)
 
 
 def main() -> int:
@@ -132,7 +130,10 @@ def main() -> int:
     # SR 이 rf/σ 만큼 부풀어 관문이 낙관 쪽으로 기운다 (CLAUDE.md §1-b).
     print(f"DSR 은 초과수익 기준 (rf 연 {RISK_FREE_RATE:.0%}, 일별 /252 · 월별 /12)")
 
-    for freq, frame_at, periods in (("일별", common, 252), ("월별", monthly, 12)):
+    for freq, frame_at, periods in (
+        ("일별", common, TRADING_DAYS_PER_YEAR),
+        ("월별", monthly, MONTHS_PER_YEAR),
+    ):
         print(f"\n--- {freq} ---")
         # 블록 수를 하나만 쓰지 않는다. 하나만 쓰면 그 하나를 고른 것이
         # 곧 결론을 고른 것이 된다.
@@ -174,7 +175,9 @@ def _headline(monthly: pd.DataFrame, n_trials: int) -> None:
     for label, name in VARIANTS.items():
         if name in monthly.columns:
             dsr = deflated_sharpe_ratio(
-                monthly[name], n_trials=n_trials, risk_free_rate_per_period=RISK_FREE_RATE / 12
+                monthly[name],
+                n_trials=n_trials,
+                risk_free_rate_per_period=RISK_FREE_RATE / MONTHS_PER_YEAR,
             )
             print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {'✓' if dsr >= 0.95 else '✗'}")
     print(

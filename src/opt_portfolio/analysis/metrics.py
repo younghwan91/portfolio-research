@@ -14,7 +14,7 @@ Centralizing these prevents duplication and ensures consistent formulas.
 import numpy as np
 import pandas as pd
 
-from opt_portfolio.config import RISK_FREE_RATE
+from opt_portfolio.constants import MONTHS_PER_YEAR, RISK_FREE_RATE
 
 
 def calculate_cagr(initial_value: float, final_value: float, years: float) -> float:
@@ -40,18 +40,18 @@ def calculate_cagr(initial_value: float, final_value: float, years: float) -> fl
 def calculate_sharpe_ratio(
     returns: pd.Series,
     risk_free_rate: float = RISK_FREE_RATE,
-    periods_per_year: int = 12,
+    periods_per_year: int = MONTHS_PER_YEAR,
 ) -> float:
     """Calculate annualised Sharpe Ratio.
 
-    무위험이자율 기본값은 프로젝트 단일 상수(`config.RISK_FREE_RATE`)를 따른다.
+    무위험이자율 기본값은 프로젝트 단일 상수(`constants.RISK_FREE_RATE`)를 따른다.
     risk.py·optimizer.py 와 같은 상수를 봐야 세 모듈의 Sharpe 가 비교 가능하다.
     연 무위험이자율을 기간 단위로 나눠 초과수익을 만들고 `√periods_per_year` 로
     연율화한다. 빈 시리즈·상수 시리즈·표준편차 0 이면 0.0 을 돌려준다.
 
     Args:
         returns: Periodic return series (e.g. monthly)
-        risk_free_rate: Annual risk-free rate (default: config.RISK_FREE_RATE)
+        risk_free_rate: Annual risk-free rate (default: constants.RISK_FREE_RATE)
         periods_per_year: Number of periods per year (12 for monthly)
 
     Returns:

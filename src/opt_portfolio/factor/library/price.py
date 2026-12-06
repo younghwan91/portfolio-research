@@ -15,13 +15,14 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_YEAR
 from opt_portfolio.factor.dsl.context import PanelContext
 from opt_portfolio.factor.dsl.expr import Expr, F, Panel, _require_daily
 from opt_portfolio.factor.dsl.registry import factor
 
 _SEP = ("SEP",)
 _RET = F.close.pct_change(1)
-_ANN = 252**0.5
+_ANN = TRADING_DAYS_PER_YEAR**0.5
 
 # ------------------------------------------------------------------ 모멘텀
 

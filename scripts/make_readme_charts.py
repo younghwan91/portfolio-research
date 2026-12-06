@@ -21,7 +21,6 @@ README 성과 차트를 만든다 — light/dark 각각.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -31,6 +30,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
+
+from opt_portfolio.factor.io_schema import read_oos_returns  # noqa: E402
 
 DATA = Path.home() / "data"
 OUT = Path(__file__).resolve().parents[1] / "docs/images"
@@ -73,9 +74,7 @@ def load_daily(name: str) -> pd.Series:
     """
     for cand in (DATA / f"{name}.json", DATA / "results" / f"{name}.json"):
         if cand.exists():
-            raw = json.loads(cand.read_text())
-            idx = pd.DatetimeIndex([pd.Timestamp(int(k), unit="s") for k in raw])
-            return pd.Series(list(raw.values()), index=idx).sort_index()
+            return read_oos_returns(cand)
     raise FileNotFoundError(f"산출물이 없다: {name}")
 
 

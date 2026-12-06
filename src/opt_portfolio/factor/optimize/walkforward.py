@@ -29,7 +29,11 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from opt_portfolio.config import RISK_FREE_RATE
+from opt_portfolio.constants import (
+    RISK_FREE_RATE,
+    TRADING_DAYS_PER_MONTH,
+    TRADING_DAYS_PER_YEAR,
+)
 from opt_portfolio.factor.optimize.search import (
     Params,
     ParamSpace,
@@ -42,6 +46,12 @@ from opt_portfolio.factor.research.overfitting import deflated_sharpe_ratio
 Evaluator = Callable[..., pd.Series]
 
 logger = logging.getLogger(__name__)
+
+#: 목적함수가 값을 내는 최소 관측 수 (거래일). 이보다 짧으면 -inf 로 탐색에서 도태된다.
+MIN_OBJECTIVE_OBS = 60
+
+#: 검증 구간의 최소 길이 (달력일). 이보다 짧아지는 꼬리 폴드는 만들지 않는다.
+MIN_TEST_DAYS = 60
 
 
 def _rss_gb() -> float:
@@ -82,7 +92,7 @@ def walk_forward_folds(
     *,
     min_train_years: float = 5.0,
     test_months: int = 12,
-    embargo_days: int = 21,
+    embargo_days: int = TRADING_DAYS_PER_MONTH,
     train_window_years: float | None = None,
 ) -> list[Fold]:
     """확장 윈도(기본) 또는 롤링 윈도 분할.
@@ -120,7 +130,7 @@ def walk_forward_folds(
     while test_start < end:
         test_end = min(test_start + pd.DateOffset(months=test_months), end)
         train_end = test_start - pd.Timedelta(days=embargo_days)
-        if train_end <= start or (test_end - test_start).days < 60:
+        if train_end <= start or (test_end - test_start).days < MIN_TEST_DAYS:
             break
         train_start = (
             start
@@ -166,7 +176,7 @@ class WalkForwardResult:
         """
         return sum(s.n_trials for s in self.searches)
 
-    def deflated_sharpe(self, ann: int = 252) -> float:
+    def deflated_sharpe(self, ann: int = TRADING_DAYS_PER_YEAR) -> float:
         """전 시도 횟수를 반영한 DSR.
 
         시도 간 SR 분산은 폴드별 탐색 로그에서 직접 추정한다 —
@@ -179,7 +189,7 @@ class WalkForwardResult:
         수익률에서 0.000 vs 0.910). 목적함수가 Sharpe 가 아니면(예: Calmar)
         분산의 의미가 달라지므로 아예 추정하지 않고 보수적 기본값에 맡긴다.
 
-        **초과수익 기준**: SR 은 `config.RISK_FREE_RATE / ann` 을 뺀 수익률로 잰다.
+        **초과수익 기준**: SR 은 `constants.RISK_FREE_RATE / ann` 을 뺀 수익률로 잰다.
         `sharpe()`·목적함수 `annualized_sharpe` 와 같은 규약이고, sr_var 도
         초과수익 Sharpe 인 목적함수 값에서 추정하므로 한 식 안의 두 항이 같은
         규약이 된다. 원시 수익률로 재면 일별 SR 이 rf/σ 만큼 부풀어 DSR 이
@@ -209,8 +219,10 @@ class WalkForwardResult:
             risk_free_rate_per_period=rf_per_period,
         )
 
-    def sharpe(self, ann: int = 252, risk_free_rate: float = RISK_FREE_RATE) -> float:
-        """OOS Sharpe — 초과수익 기준 (`config.RISK_FREE_RATE`).
+    def sharpe(
+        self, ann: int = TRADING_DAYS_PER_YEAR, risk_free_rate: float = RISK_FREE_RATE
+    ) -> float:
+        """OOS Sharpe — 초과수익 기준 (`constants.RISK_FREE_RATE`).
 
         Args:
             ann: 연율화 계수 (연간 관측 수).
@@ -239,7 +251,9 @@ class WalkForwardResult:
 
 
 def annualized_sharpe(
-    returns: pd.Series, ann: int = 252, risk_free_rate: float = RISK_FREE_RATE
+    returns: pd.Series,
+    ann: int = TRADING_DAYS_PER_YEAR,
+    risk_free_rate: float = RISK_FREE_RATE,
 ) -> float:
     """기본 목적함수 — 초과수익 기준 Sharpe. 관측 60일 미만이면 -inf (탐색에서 자연 도태).
 
@@ -256,7 +270,7 @@ def annualized_sharpe(
     """
     r = returns.dropna()
     sd = r.std(ddof=1)
-    if len(r) < 60 or sd == 0:
+    if len(r) < MIN_OBJECTIVE_OBS or sd == 0:
         return -np.inf
     excess = r - risk_free_rate / ann
     return float(excess.mean() / sd * np.sqrt(ann))
@@ -266,7 +280,7 @@ def annualized_sharpe(
 _MIN_DRAWDOWN = 1e-4
 
 
-def annualized_calmar(returns: pd.Series, ann: int = 252) -> float:
+def annualized_calmar(returns: pd.Series, ann: int = TRADING_DAYS_PER_YEAR) -> float:
     """Calmar = CAGR / |최대낙폭|. 관측 60일 미만이면 -inf.
 
     Sharpe 는 변동성으로 나누므로 위아래 흔들림을 같게 벌하지만, Calmar 는
@@ -284,7 +298,7 @@ def annualized_calmar(returns: pd.Series, ann: int = 252) -> float:
         CAGR / max(|MDD|, 1bp). 관측 60일 미만이면 -inf.
     """
     r = returns.dropna()
-    if len(r) < 60:
+    if len(r) < MIN_OBJECTIVE_OBS:
         return -np.inf
     equity = (1.0 + r).cumprod()
     years = len(r) / ann
@@ -334,7 +348,7 @@ def run_walk_forward(
     n_trials_per_fold: int = 24,
     min_train_years: float = 5.0,
     test_months: int = 12,
-    embargo_days: int = 21,
+    embargo_days: int = TRADING_DAYS_PER_MONTH,
     train_window_years: float | None = None,
     ensemble_k: int = 1,
     seed: int = 0,

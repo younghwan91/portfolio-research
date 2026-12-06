@@ -16,6 +16,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import BPS_PER_UNIT
+
 
 @dataclass(frozen=True)
 class CostModel:
@@ -41,7 +43,7 @@ class CostModel:
         Returns:
             (commission_bps + slippage_bps) / 10,000 — 소수 비율.
         """
-        return (self.commission_bps + self.slippage_bps) / 10_000.0
+        return (self.commission_bps + self.slippage_bps) / BPS_PER_UNIT
 
     def rebalance_cost(
         self,
