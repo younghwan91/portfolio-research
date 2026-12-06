@@ -199,6 +199,7 @@ docs/       # 가이드·팩터 라이브러리·설계 문서·저널
 | [연구 저널](docs/journal/README.ko.md) | 기각된 20개 이상의 후보와 PBO 수정 기록 |
 | [팩터 시스템 설계](docs/factor-system/) | 설계 명세, 데이터 계약, walk-forward 수식, 실험 로그 |
 | [작업 규약](docs/rules.md) | 절대 규칙과 알려진 제약 전문 |
+| [로드맵](ROADMAP.md) | 남은 감사 수정, 막힌 항목, 키 없이 쓰는 경로와 PyPI 배포 계획 (영문) |
 
 ## 같은 저자의 도구
 
