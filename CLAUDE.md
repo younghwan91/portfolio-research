@@ -69,8 +69,8 @@ uvx pre-commit run --all-files   # CI 의 pre-commit 잡과 같다 — 푸시 �
   `uv run python scripts/ensure_benchmark.py --store <복사본> --funds-zip ~/data/sharadar/raw/funds.csv.zip`
   (확인만은 `--check-only`). `scripts/run_backtests.sh` 는 기본 `STORE` 가 원본이라 `STORE=` 를 넘긴다.
 - 벌크 원본 `~/data/sharadar/raw/*.zip` 과 스토어는 커밋하지 않는다(벤더 라이선스, `.gitignore`). 우리가 계산한
-  산출물(수익률 시계열·IC 표)은 `results/` 에 공개한다. 매수 목록(holdings CSV)을 공개 레포에 올릴지는
-  미결정 — 2026-10-05 엔 `~/data/results/` 에만 두었다. 올리기 전에 묻는다.
+  산출물(수익률 시계열·IC 표)은 `results/` 에 공개한다. 매수 목록(holdings CSV)도 공개로 확정했다
+  (2026-12-06 사용자 결정 — `results/analysis/holdings_*.csv` 는 43575db 부터 이미 공개돼 있었다).
 - 운용 후보는 **E안** `configs/strategy_lean_timed.json`(5팩터 + 200일 타이밍. '대형주'로 불렸지만 시총 하한이
   없어 2026-10-05 보유 30종목의 시총 중앙값은 $1.8B, 섹터 상한도 없다). 초소형 G안은 방어 장치를
   켜면 무너진다. 수치·남은 제약(팩터 선택이 DSR 시도 수에 미정산 등)은 `docs/rules.md` '알려진 제약'.
