@@ -16,14 +16,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Literal
+from typing import Literal, get_args
 
 import pandas as pd
 
 from opt_portfolio.factor.dsl.context import PanelContext
-from opt_portfolio.factor.dsl.expr import Expr, Given, Panel
+from opt_portfolio.factor.dsl.expr import BinOp, Expr, Field, Given, Panel, UnaryOp, reciprocal
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,9 @@ Category = Literal[
     "acceleration",
     "flow_proxy",
 ]
+
+#: 윈저 꼬리 분위의 상한(미포함). 0.5 면 양쪽 클리핑이 중앙값 하나로 무너진다.
+_WINSOR_MAX = 0.5
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,31 @@ class FactorSpec:
     derived_from: str | None = None
     notes: str = ""
 
+    def __post_init__(self) -> None:
+        """메타 값을 검증한다 (리뷰 REG-3).
+
+        예전에는 검증이 없어 `direction=0` 이 양 방향으로, 오타 카테고리가 그대로 등록됐다.
+
+        Raises:
+            ValueError: category 가 `Category` 밖이거나, direction 이 ±1 이 아니거나,
+                winsor 가 [0, 0.5) 밖일 때.
+        """
+        if self.category not in get_args(Category):
+            raise ValueError(
+                f"팩터 '{self.name}': 알 수 없는 category '{self.category}' "
+                f"(허용: {', '.join(get_args(Category))})"
+            )
+        if self.direction not in (1, -1):
+            raise ValueError(
+                f"팩터 '{self.name}': direction 은 1(클수록 좋음) 또는 -1 이어야 합니다 "
+                f"(받은 값: {self.direction!r})"
+            )
+        if not 0.0 <= self.winsor < _WINSOR_MAX:
+            raise ValueError(
+                f"팩터 '{self.name}': winsor 는 [0, {_WINSOR_MAX}) 안이어야 합니다 "
+                f"(받은 값: {self.winsor!r})"
+            )
+
     def scoring_expr(self) -> Expr:
         """랭킹에 실제로 투입되는 표현식.
 
@@ -80,12 +108,31 @@ class FactorSpec:
         분기 팩터에 꼬리가 붙으면 결과는 일별 그리드다. 역수·부호는 원소별이라 승격 앞뒤
         어디서 걸어도 값이 같다. `score_panel` 의 신호일 최적화가 이 두 성질에 기댄다.
 
+        역수는 `expr.Reciprocal` 이다 — `mcap / x` 에서 `x == 0` 인 칸을 NaN 이 아니라
+        수익률 0 으로 낸다(리뷰 VP-4). 그 밖의 칸은 예전 `1.0 / expr` 와 값이 같다.
+
         Returns:
             스코어링 꼬리를 붙인 표현식. 꼬리가 없으면 `expr` 그대로.
         """
-        expr = self.expr
-        if self.invert:
-            expr = 1.0 / expr
+        return self._with_tail(self._scoring_base())
+
+    def _scoring_base(self) -> Expr:
+        """꼬리 중 원소별 첫 단계(역수)까지 건 기본 표현식.
+
+        Returns:
+            invert 면 `reciprocal(expr)`, 아니면 `expr`.
+        """
+        return reciprocal(self.expr) if self.invert else self.expr
+
+    def _with_tail(self, expr: Expr) -> Expr:
+        """역수 뒤의 꼬리(윈저 → 중립화 → 부호)를 붙인다.
+
+        Args:
+            expr: `_scoring_base()` 또는 그 값을 담은 `Given` 리프.
+
+        Returns:
+            꼬리를 붙인 표현식.
+        """
         if self.winsor:
             expr = expr.winsor(self.winsor)
         if self.neutralize:
@@ -113,9 +160,10 @@ class FactorSpec:
         """주어진 날짜들에서의 스코어 패널 — 파이프라인·CLI·연구 스크립트의 공통 진입점.
 
         `ctx.eval_daily(self.scoring_expr()).reindex(dates, method="ffill")` 과 값이 같다.
-        다만 꼬리(역수 → 윈저 → 중립화 → 부호)가 전부 행 단위이므로, 기본 표현식을 먼저
-        `dates` 행으로 줄인 뒤 꼬리를 건다. 일별 D행 대신 신호일 행만 계산하고 중립화
-        더미를 D×N 으로 타일링하지 않는다.
+        다만 꼬리(역수 → 윈저 → 중립화 → 부호)가 전부 행 단위이므로, 기본 표현식(역수까지
+        건 `_scoring_base()` — 역수가 분모 0 칸을 알아보려면 나눗셈 피연산자가 필요하다)을
+        먼저 `dates` 행으로 줄인 뒤 나머지 꼬리를 건다. 일별 D행 대신 신호일 행만 계산하고
+        중립화 더미를 D×N 으로 타일링하지 않는다.
 
         - 일별 그리드 기본 표현식: `dates` 가 인덱스에 전부 있으면 그 행만 남긴다.
         - 분기 그리드 기본 표현식: `dates` 가 거래일 캘린더에 전부 있으면 그 날짜들에서만
@@ -131,26 +179,18 @@ class FactorSpec:
         Returns:
             (dates × ticker) 스코어 프레임.
         """
-        base = self.expr.eval(ctx)
+        base = self._scoring_base().eval(ctx)
         if base.grid == "daily":
             if bool(dates.isin(base.data.index).all()):
                 base = base.with_data(base.data.reindex(dates))
         elif bool(dates.isin(ctx.trading_calendar).all()):
             base = Panel(ctx.promote_at(base.data, base.avail, dates), "daily")
-        # 기본 표현식은 한 번만 평가하고, 꼬리는 Given 리프 위에 같은 정의로 다시 건다.
-        scoring = replace(self, expr=Given(base)).scoring_expr()
+        # 기본 표현식은 한 번만 평가하고, 나머지 꼬리는 Given 리프 위에 같은 정의로 건다.
+        scoring = self._with_tail(Given(base))
         del base
         out = ctx.eval_daily(scoring)
         del scoring
         return out.reindex(dates, method="ffill")
-
-    def formula(self) -> str:
-        """원 표현식의 사람이 읽는 문자열.
-
-        Returns:
-            `expr.describe()`.
-        """
-        return self.expr.describe()
 
 
 class FactorRegistry:
@@ -317,6 +357,88 @@ def factor(
 # mcap / ttm(netinc)), 일별 그리드가 섞이면 GridError 로 죽는다.
 # TTM 변형은 각 라이브러리 모듈에서 분자에만 ttm 을 걸어 명시적으로 정의한다.
 
+#: 성장률 상대 분모 가드의 규모 기준 — 매출(`01-factor-spec.md` §5 "매출액의 0.1%").
+SALES_SCALE_FIELD = "revenue"
+
+#: 달러 금액인 SF1 분기 필드. 이 필드들(과 그 덧셈·뺄셈·부호 반전)의 성장률만 매출 대비
+#: 상대 가드를 받는다(리뷰 EXP-7). 주당 값(epsdil·dps)·주식 수(sharesbas·shareswadil)·
+#: 비율은 매출과 단위가 달라 넣지 않는다 — 넣으면 0.1% × 매출이 값 전체를 덮어 성장률이
+#: 전부 NaN 이 된다. 스키마는 단위를 적지 않으므로 여기 명시한다.
+USD_AMOUNT_FIELDS = frozenset(
+    {
+        "revenue",
+        "cor",
+        "gp",
+        "opex",
+        "sgna",
+        "rnd",
+        "opinc",
+        "ebit",
+        "ebitda",
+        "intexp",
+        "taxexp",
+        "netinc",
+        "depamor",
+        "sbcomp",
+        "assets",
+        "assetsc",
+        "assetsnc",
+        "liabilities",
+        "liabilitiesc",
+        "equity",
+        "debt",
+        "debtc",
+        "debtnc",
+        "cashneq",
+        "inventory",
+        "receivables",
+        "intangibles",
+        "tangibles",
+        "invcap",
+        "invcapavg",
+        "assetsavg",
+        "equityavg",
+        "retearn",
+        "workingcapital",
+        "ncfo",
+        "capex",
+        "fcf",
+        "ncfdiv",
+        "ncfcommon",
+        "ncfdebt",
+    }
+)
+
+
+def _is_usd_amount(expr: Expr) -> bool:
+    """표현식이 달러 금액인지 — 금액 필드와 그 덧셈·뺄셈·부호 반전·절대값으로만 됐는지.
+
+    Args:
+        expr: 검사할 표현식.
+
+    Returns:
+        달러 금액이면 True. 곱셈·나눗셈(비율)·트랜스폼이 끼면 False.
+    """
+    if isinstance(expr, Field):
+        return expr.name in USD_AMOUNT_FIELDS
+    if isinstance(expr, BinOp) and expr.symbol in ("+", "-"):
+        return _is_usd_amount(expr.left) and _is_usd_amount(expr.right)
+    if isinstance(expr, UnaryOp) and expr.label in ("neg", "abs"):
+        return _is_usd_amount(expr.child)
+    return False
+
+
+def sales_scale(base_expr: Expr) -> Expr | None:
+    """성장률 상대 분모 가드에 쓸 규모 기준 (리뷰 EXP-7·GR-2).
+
+    Args:
+        base_expr: 성장률을 걸 분기 그리드 표현식.
+
+    Returns:
+        달러 금액 표현식이면 `Field("revenue")`, 아니면(비율·주당 값) None.
+    """
+    return Field(SALES_SCALE_FIELD) if _is_usd_amount(base_expr) else None
+
 
 def derive_growth(
     base_expr: Expr,
@@ -329,7 +451,9 @@ def derive_growth(
 ) -> dict[str, FactorSpec]:
     """QoQ / YoY 성장 팩터 한 쌍을 자동 등록한다.
 
-    성장 팩터 26개가 전부 이 함수 호출 13번으로 만들어진다.
+    성장 팩터 26개가 전부 이 함수 호출 13번으로 만들어진다. 달러 금액 기반이면 분모가
+    매출의 0.1% 미만인 칸을 NaN 으로 두는 상대 가드를 건다(`sales_scale`). 매출 자체도
+    포함이다 — 매출 데이터가 필요하므로 requires 의 SF1 을 그대로 쓴다.
 
     Args:
         base_expr: 성장률을 걸 분기 그리드 표현식.
@@ -340,24 +464,28 @@ def derive_growth(
         neutralize: 스코어링 때 중립화할 키들.
 
     Returns:
-        {"qoq": FactorSpec, "yoy": FactorSpec}.
+        {"qoq": FactorSpec, "yoy": FactorSpec}. `derived_from` 은 stem 이다(`opt-factor
+        factors` 의 auto 표시, 리뷰 REG-2).
     """
+    scale = sales_scale(base_expr)
     return {
         "qoq": factor(
             f"{stem}_GROWTH_QOQ",
-            base_expr.qoq(),
+            base_expr.qoq(scale=scale),
             category=category,
             label=f"{label_ko}성장률 (QoQ)",
             requires=requires,
             neutralize=neutralize,
+            derived_from=stem,
         ),
         "yoy": factor(
             f"{stem}_GROWTH_YOY",
-            base_expr.yoy(),
+            base_expr.yoy(scale=scale),
             category=category,
             label=f"{label_ko}성장률 (YoY)",
             requires=requires,
             neutralize=neutralize,
+            derived_from=stem,
         ),
     }
 
@@ -372,7 +500,8 @@ def derive_acceleration(
     """성장 가속 팩터 한 쌍(QoQ/YoY)을 자동 등록한다.
 
     가속 = 성장률의 차분(2차 미분). 노이즈가 2번 증폭되므로 윈저라이즈를
-    기본 팩터보다 강하게(2%) 건다.
+    기본 팩터보다 강하게(2%) 건다. 성장률에는 `derive_growth` 와 같은 상대 분모 가드를
+    건다 — 폭발한 성장률이 차분으로 그대로 전달되지 않도록(리뷰 acceleration#5).
 
     Args:
         base_expr: 성장률·가속을 걸 분기 그리드 표현식.
@@ -382,24 +511,28 @@ def derive_acceleration(
 
     Returns:
         {"qoq": FactorSpec, "yoy": FactorSpec}. QoQ 는 1분기, YoY 는 4분기 차분.
+        `derived_from` 은 stem 이다(리뷰 REG-2).
     """
+    scale = sales_scale(base_expr)
     return {
         "qoq": factor(
             f"{stem}_ACCEL_QOQ",
-            base_expr.qoq().accel(periods=1),
+            base_expr.qoq(scale=scale).accel(periods=1),
             category="acceleration",
             label=f"{label_ko}성장 가속 (QoQ)",
             winsor=0.02,
             requires=requires,
+            derived_from=stem,
             notes="2차 차분 — 노이즈 증폭에 주의",
         ),
         "yoy": factor(
             f"{stem}_ACCEL_YOY",
-            base_expr.yoy().accel(periods=4),
+            base_expr.yoy(scale=scale).accel(periods=4),
             category="acceleration",
             label=f"{label_ko}성장 가속 (YoY)",
             winsor=0.02,
             requires=requires,
+            derived_from=stem,
             notes="2차 차분 — 노이즈 증폭에 주의",
         ),
     }
