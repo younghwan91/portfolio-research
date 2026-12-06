@@ -51,7 +51,7 @@ def _legacy_build(cls: type, payload: dict[str, Any]) -> Any:
 
 
 def _legacy_load_strategy(path: Path) -> StrategyConfig:
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     universe = _legacy_build(UniverseConfig, raw.pop("universe", {}))
     bt_raw = raw.pop("backtest", {})
     cost = _legacy_build(CostModel, bt_raw.pop("cost", {}))
@@ -64,13 +64,13 @@ def _legacy_load_strategy(path: Path) -> StrategyConfig:
 
 
 def _legacy_load_space(path: Path) -> dict[str, Any]:
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     return {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
 
 
 def _write(tmp_path: Path, payload: object, name: str = "strategy.json") -> Path:
     path = tmp_path / name
-    path.write_text(json.dumps(payload))
+    path.write_text(json.dumps(payload), encoding="utf-8")
     return path
 
 
@@ -252,7 +252,7 @@ class TestStrategyErrors:
 
     def test_invalid_json_names_file(self, tmp_path: Path) -> None:
         path = tmp_path / "broken.json"
-        path.write_text('{"factors": ["PER",]}')
+        path.write_text('{"factors": ["PER",]}', encoding="utf-8")
 
         with pytest.raises(ConfigError, match=re.escape(str(path))):
             load_strategy_file(path)

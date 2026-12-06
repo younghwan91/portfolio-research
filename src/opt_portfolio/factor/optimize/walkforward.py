@@ -63,7 +63,7 @@ def _rss_gb() -> float:
         RSS (GiB). /proc 를 읽을 수 없으면(리눅스가 아니면) NaN.
     """
     try:
-        with open("/proc/self/statm") as fh:
+        with open("/proc/self/statm", encoding="ascii") as fh:
             pages = int(fh.read().split()[1])
     except OSError:  # 리눅스가 아니면 계측을 포기한다 (실행은 막지 않는다)
         return float("nan")

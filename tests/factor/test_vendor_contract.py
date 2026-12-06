@@ -223,7 +223,7 @@ class TestRecordedFixtureDrift:
         path = FIXTURE_DIR / f"{table}.json"
         if not path.exists():
             pytest.skip(f"녹화된 픽스처 없음: {path.name} (scripts/record_sharadar_fixtures.py)")
-        payload = json.loads(path.read_text())["payload"]
+        payload = json.loads(path.read_text(encoding="utf-8"))["payload"]
         rows = payload if isinstance(payload, list) else payload.get("data", [])
         if not rows or not isinstance(rows[0], dict):
             pytest.skip(f"{table}: 레코드 형식이 아님")
