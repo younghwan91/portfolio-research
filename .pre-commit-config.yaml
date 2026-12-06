@@ -6,9 +6,17 @@ repos:
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-toml
+      # configs/*.json 은 전략 설정이다 — 깨진 JSON 이나 중복 키(뒤의 값이 조용히 이긴다)를
+      # 커밋 시점에 막는다. JSON-with-comments·노트북은 저장소에 없다(2026-12-07 확인).
+      - id: check-json
       - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: mixed-line-ending
       - id: check-added-large-files
         args: ["--maxkb=1000"]
+      - id: check-executables-have-shebangs
+      # PUBLIC 저장소다. 개인 키가 한 번 푸시되면 히스토리에서 지워도 회수할 수 없다.
+      - id: detect-private-key
       - id: debug-statements
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
@@ -17,3 +25,12 @@ repos:
       - id: ruff
         args: ["--fix"]
       - id: ruff-format
+
+  # 워크플로·dependabot 설정의 스키마 검사. 잘못된 키는 GitHub 에서 "워크플로가 안 뜸" 으로만
+  # 드러나고, dependabot 설정 오류는 업데이트 PR 이 조용히 끊기는 것으로만 드러난다.
+  # 스키마는 도구에 내장(vendored)돼 있어 실행 시 네트워크를 쓰지 않는다.
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-dependabot
