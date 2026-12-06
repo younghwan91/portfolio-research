@@ -8,6 +8,10 @@ on:
   schedule:
     - cron: "30 1 * * 1"  # 매주 월요일 01:30 UTC
 
+# 기본은 읽기 전용이다. 쓰기 권한은 필요한 잡이 따로 받는다(analyze: security-events).
+permissions:
+  contents: read
+
 jobs:
   analyze:
     name: Analyze (Python)

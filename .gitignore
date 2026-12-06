@@ -10,9 +10,15 @@ wheels/
 .venv
 
 # Data cache
+# DuckDB 는 커밋 전 데이터를 별도 WAL 파일(`*.duckdb.wal`)에 둔다 — 본체만 막으면
+# 그 파일이 새어 나간다(감사 A 3-6). parquet·sqlite 도 벤더 데이터를 담는 형식이다.
 .cache/
 *.db
 *.duckdb
+*.wal
+*.parquet
+*.sqlite
+*.sqlite3
 
 # 벤더 데이터 — 이 저장소는 PUBLIC 이다. Sharadar 원본은 **유료 구독물이라
 # 재배포할 수 없다.** 이건 공개 방침의 문제가 아니라 라이선스 문제이므로,
@@ -40,16 +46,16 @@ tests/factor/fixtures/sharadar/
 # 이 규칙만 남긴다: 개인 실험용 임시 설정을 실수로 올리지 않기 위한 이름 규칙.
 *.private.json
 
-
 # 검증 리포트(`reports/`)는 **공개한다.** 성과·방법론·검증 절차를 싣는 것이
-# 이 저장소의 목적이기 때문이다. 다만 리포트 본문이 파라미터를 산문으로
-# 서술할 수 있으므로(2026-08-13 판이 실제로 그랬다), pre-commit 의
-# `no-strategy-parameter-values` 가 그 **모양**을 검사한다.
+# 이 저장소의 목적이기 때문이다. 파라미터도 공개라서, 리포트 본문의 파라미터
+# 서술을 막던 pre-commit 훅은 e6eeef1 에서 일부러 뺐다.
 
-# API 키
+# API 키·인증서
 .env
 .env.*
 *.key
+*.pem
+credentials*.json
 
 # Coverage
 htmlcov/
