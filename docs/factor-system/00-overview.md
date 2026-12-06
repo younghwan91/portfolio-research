@@ -18,8 +18,10 @@
 | 저장 | DuckDB 캐시 (가격만) | DuckDB **bitemporal 스토어** |
 | 최적화 | 자산 5개 비중 그리드서치 | 종목 20~100개, 제약조건 하 QP |
 
-공유되는 것: `analysis/metrics.py`(성과지표), `analysis/risk.py`, `utils/visualization.py`.
-재사용하되 신규 코드는 `src/opt_portfolio/factor/` 이하에 격리한다.
+공유되는 것: `analysis/metrics.py`(성과지표), `analysis/risk.py`, `utils/visualization.py`,
+그리고 표준 라이브러리만 쓰는 `constants.py`(시장 관례 상수)·`settings.py`(환경 변수·API 키).
+재사용하되 신규 코드는 `src/opt_portfolio/factor/` 이하에 격리한다. 모듈 의존 관계의 현행
+기준은 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3 이다.
 
 ---
 
@@ -292,48 +294,72 @@ Black-Litterman 이 이 레포에서 특히 맞는 이유: 멀티팩터 스코�
 
 ## 9. 디렉터리 구조
 
+2026-12-07 의 실제 트리다(설계 초안의 `dsl/transforms.py`·`universe/builder.py`·
+`research/correlation.py`·`portfolio/constraints.py`·`factor/config.py` 는 만들지 않았다 —
+트랜스폼은 `Expr` 메서드, 유니버스 구성은 `filters.build_universe`, 비중·섹터 상한은
+`weights.py`·`BacktestConfig`, 설정 스키마는 `pipeline.StrategyConfig`·`config_schema.py` 로 갔다).
+모듈 간 의존 관계와 진입점은 [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §3·§5 가 기준이다.
+카테고리별 팩터 수는 [`docs/factor-library.md`](../factor-library.md) 와
+`opt-factor factors` 로 본다.
+
 ```
 src/opt_portfolio/
-├── (기존 VAA/OU 모듈 — 변경 없음)
-│   analysis/  core/  strategies/  ui/  utils/
+├── constants.py · settings.py     # 공유: 시장 관례 상수 · 환경 변수/API 키 (stdlib 만)
+├── (기존 VAA/OU — 변경 없음)
+│   analysis/  core/  strategies/  ui/  utils/  config.py
+├── taa/                           # ETF 전술적 배분 (docs/taa/01-results.md)
 │
-└── factor/                        ← 신규
+└── factor/
     ├── data/
-    │   ├── provider.py            # DataProvider 프로토콜 (벤더 중립)
-    │   ├── sharadar.py            # Sharadar 어댑터
-    │   ├── fmp.py                 # FMP 어댑터 (추정치·공매도)
+    │   ├── provider.py            # DataProvider 프로토콜 + validate_pit_frame
+    │   ├── sharadar.py            # Sharadar 어댑터 (직판 API, NDL 폴백, 벌크 CSV)
+    │   ├── fmp.py                 # FMP 어댑터 (추정치·공매도, 보조)
+    │   ├── limits.py              # 벤더 API 한도·HTTP 정책 (실측값의 단일 정의)
     │   ├── schema.py              # 정규화 표준 스키마 + 필드 메타(stock/flow)
-    │   └── store.py               # DuckDB bitemporal PIT 스토어
+    │   └── store.py               # DuckDB bitemporal PIT 스토어 (PITStore)
     ├── dsl/
-    │   ├── expr.py                # 표현식 트리 (Expr, BinOp, Field)
-    │   ├── transforms.py          # ttm/qoq/yoy/accel/rank/zscore/neutralize
-    │   └── registry.py            # @factor 데코레이터, 카테고리, 메타
+    │   ├── context.py             # PanelContext — PIT 보장의 실행 지점
+    │   ├── expr.py                # 표현식 트리 + 트랜스폼(ttm/qoq/yoy/accel/rank/…)
+    │   └── registry.py            # @factor, 카테고리, derive_growth/derive_acceleration
     ├── library/
-    │   ├── value_price.py         # 가치 (Price) 22
-    │   ├── value_ev.py            # 가치 (EV) 9
-    │   ├── quality.py             # 퀄리티 36
-    │   ├── price.py               # 가격 26
-    │   ├── growth.py              # 성장 26 (자동 파생)
-    │   ├── acceleration.py        # 가속 15 (자동 파생)
-    │   └── flow_proxy.py          # 수급 프록시 (13F/내부자/공매도)
+    │   ├── value_price.py         # 가치 (Price)
+    │   ├── value_ev.py            # 가치 (EV)
+    │   ├── quality.py             # 퀄리티
+    │   ├── price.py               # 가격
+    │   ├── growth.py              # 성장 (자동 파생)
+    │   ├── acceleration.py        # 가속 (자동 파생)
+    │   ├── flow_proxy.py          # 수급 프록시 (13F/내부자/공매도)
+    │   ├── oap.py                 # Open Asset Pricing 복제
+    │   ├── experimental.py        # 검증 전 실험 팩터
+    │   ├── _composites.py         # Piotroski F · Altman Z 복합 스코어
+    │   └── _quarterly_ops.py      # 분기 그리드 롤링 연산
     ├── universe/
-    │   ├── filters.py             # 일반 필터 (금융/지주/적자/중국/PTP/소형주)
-    │   ├── sectors.py             # GICS + WICS↔GICS 매핑
-    │   └── builder.py             # PIT 유니버스 구성
+    │   ├── filters.py             # build_universe — 일반 필터 → PIT 유니버스 마스크
+    │   └── sectors.py             # Sharadar 섹터 + WICS 매핑
     ├── research/
-    │   ├── ic.py                  # Rank IC, IC-IR, 감쇠
+    │   ├── ic.py                  # forward_returns, Rank IC, IC-IR
     │   ├── quantiles.py           # 분위수 스프레드, 단조성, 회전율
-    │   ├── correlation.py         # 팩터 상관 / 클러스터링
+    │   ├── regime.py              # 시장 레짐 분류, 레짐별 IC
+    │   ├── selection.py           # 학습 구간 내 팩터 선택 (SELECTORS)
     │   └── overfitting.py         # Deflated Sharpe, PBO
     ├── portfolio/
     │   ├── score.py               # 멀티팩터 가중 랭킹 합성
-    │   ├── weights.py             # equal/invvol/rp/hrp/mvo/BL
-    │   └── constraints.py         # 최대비중/섹터한도/회전율 제약
+    │   ├── weights.py             # equal/inverse_vol/rp/hrp/mvo/BL + 종목 상한
+    │   └── covariance.py          # Ledoit-Wolf 수축 공분산
     ├── backtest/
-    │   ├── engine.py              # 이벤트드리븐 리밸런싱 백테스터
-    │   ├── costs.py               # 수수료 + 슬리피지 + 마켓임팩트
-    │   └── timing.py              # 모멘텀/매크로/재진입 마켓타이밍
-    └── config.py                  # 유니버스·팩터·트레이딩 설정 스키마
+    │   ├── engine.py              # 리밸런싱 백테스터 (BacktestConfig: 섹터 상한 포함)
+    │   ├── costs.py               # 수수료 + 슬리피지 + 시장충격
+    │   └── timing.py              # 모멘텀/매크로/변동성 타깃 마켓타이밍
+    ├── optimize/
+    │   ├── search.py              # 그리드 / 랜덤 / 베이지안(GP-EI) 탐색
+    │   └── walkforward.py         # walk-forward PO — 공식 성과 측정 경로
+    ├── pipeline.py                # FactorPipeline · StrategyConfig — 스토어→백테스트 조립
+    ├── config_schema.py           # configs/strategy*.json · space*.json 엄격 로더
+    ├── io_schema.py               # results/ 산출물 형식 (OOS 수익률·보유 CSV)
+    ├── holdings.py                # 오늘의 보유목록 · 리밸런싱 계획
+    ├── report.py                  # HTML 티어시트
+    ├── cli.py                     # opt-factor 서브커맨드
+    └── tui.py                     # opt-factor-tui 월간 운용 화면
 ```
 
 ---
