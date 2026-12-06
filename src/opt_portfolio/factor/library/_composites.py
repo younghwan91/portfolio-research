@@ -97,21 +97,33 @@ def piotroski_f_expr() -> Expr:
     NaN 이면 전체가 NaN 이 된다. 이는 의도된 동작이다 —
     일부만 계산된 F-score 는 다른 종목의 F-score 와 비교 불가능하다.
 
+    플로우 항목(순이익·영업현금흐름·매출·매출총이익)은 **최근 4분기 합(TTM)** 이다.
+    Piotroski(2000) 는 연간 재무를 쓴다. 한 분기 값이면 계절적 적자 분기 하나로
+    ROA>0·CFO>0·발생액 항목이 깎여 원 논문 F 보다 잡음이 크다(리뷰 CM-3). TTM 비율의
+    분모는 연초·연말 총자산 평균 `(assets_t + assets_{t-4}) / 2` 이다. 전년 대비 항목은
+    TTM 끼리 4분기 차이라 연간 대 연간 비교가 되고, 그래서 9분기 이력이 있어야 F 가 선다
+    (전년 ROA 의 분모가 t-8 분기 총자산을 쓴다). 잔액 항목(장기부채·유동비율·주식수)은
+    그 분기말 값이다.
+
     Returns:
         9개 0/1 조건의 합 표현식 (0~9, 한 항목이라도 NaN 이면 NaN).
     """
-    roa = F.netinc / avg_balance(F.assets)
+    annual_avg_assets = (F.assets + F.assets.lag(4)) / 2
+    netinc = F.netinc.ttm()
+    ncfo = F.ncfo.ttm()
+    revenue = F.revenue.ttm()
+    roa = netinc / annual_avg_assets
     leverage = F.debtnc / avg_balance(F.assets)
     current = F.assetsc / F.liabilitiesc
-    gross_margin = F.gp / F.revenue
-    asset_turnover = F.revenue / avg_balance(F.assets)
+    gross_margin = F.gp.ttm() / revenue
+    asset_turnover = revenue / annual_avg_assets
 
     return (
         # 수익성
         is_positive(roa)
-        + is_positive(F.ncfo)
+        + is_positive(ncfo)
         + increased_yoy(roa)
-        + is_positive(F.ncfo - F.netinc)  # 발생액 품질: CFO > 순이익
+        + is_positive(ncfo - netinc)  # 발생액 품질: CFO > 순이익
         # 레버리지 · 유동성 · 자금조달
         + decreased_yoy(leverage)
         + increased_yoy(current)

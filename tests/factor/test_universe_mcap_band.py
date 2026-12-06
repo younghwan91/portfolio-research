@@ -28,6 +28,8 @@ MCAPS = [30e6, 300e6, 5e9, 900e9]
 
 def _ctx() -> PanelContext:
     close = pd.DataFrame(100.0, index=DATES, columns=TICKERS)
+    # 기본 on 인 중국·PTP 필터는 메타가 없으면 예외다(리뷰 UF-1) — 평범한 미국 법인 메타를 준다.
+    # 예전에는 빈 메타라 두 필터가 조용히 꺼진 채로 이 시험이 돌았다.
     return PanelContext(
         daily={
             "close": close,
@@ -36,7 +38,11 @@ def _ctx() -> PanelContext:
             "mcap": pd.DataFrame([MCAPS] * len(DATES), index=DATES, columns=TICKERS),
         },
         quarterly={},
-        meta=pd.DataFrame(index=TICKERS),
+        meta={
+            "sector": pd.Series("Technology", index=TICKERS),
+            "name": pd.Series([f"{t} Inc" for t in TICKERS], index=TICKERS),
+            "location": pd.Series("California; U.S.A", index=TICKERS),
+        },
     )
 
 
