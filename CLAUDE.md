@@ -12,13 +12,22 @@
 
 ```bash
 make install     # uv sync --extra dev — 패키지 관리는 uv(uv.lock). pip install 하지 않는다
-make test        # pytest + coverage (~20초, 540 passed · 3 skipped)
+make test        # pytest + coverage (~30초, 870 passed · 3 skipped · 9 xfailed (2026-12-07))
 make test-one T=tests/factor/test_dsl.py::TestX::test_y
-make lint        # ruff check + ruff format --check (src/ tests/ scripts/)
+make lint        # ruff check + ruff format --check (src/ tests/ scripts/ run.py)
 make format      # ruff --fix + format
 make typecheck   # mypy src/ scripts/ + run.py — 트리 전체, 예외 없음 (CI 가 실패로 막는다)
+make build       # uv build + twine check --strict + 깨끗한 venv 에 wheel 설치·콘솔 스크립트 기동
+make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build
 uvx pre-commit run --all-files   # CI 의 pre-commit 잡과 같다 — 푸시 전에 돌린다
 ```
+
+CI 관문(`.github/workflows/ci.yml`): `uv sync --locked`(uv.lock 이 pyproject 와 어긋나면 실패) ·
+pre-commit(JSON·YAML·TOML 문법, 대소문자 충돌, 줄끝 혼용, 개인 키, 워크플로·dependabot 스키마, ruff) ·
+lint · typecheck · 테스트(`--strict-markers`, 커버리지 하한 65% — 하한은 CI·`make ci` 에만 둔다,
+pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 SHA 로 고정, dependabot 이 매달 올린다.
+테스트 잡은 `UV_PYTHON` 을 매트릭스 버전으로 고정한다 — 없으면 `uv sync` 가 `.python-version`(3.13)을
+따라가 네 칸 모두 3.13 으로 돌았다(2026-12-07 까지 3.10~3.12 는 검증된 적이 없었다).
 
 팩터 엔진 CLI: `opt-factor {factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
 사용법은 `uv run opt-factor --help` 와 `docs/factor-system/04-data-contract.md` §5.

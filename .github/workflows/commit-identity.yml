@@ -24,8 +24,9 @@ jobs:
     # 브랜치·태그 삭제 푸시엔 검사할 커밋도, checkout 할 ref 도 없다.
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
