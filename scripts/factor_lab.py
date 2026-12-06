@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tickers = None
     if args.tickers_file:
-        text = Path(args.tickers_file).read_text().split()
+        text = Path(args.tickers_file).read_text(encoding="utf-8").split()
         tickers = sorted({t.strip().upper() for t in text if t.strip()})
         print(f"후보 유니버스: {len(tickers)}종목")
 

@@ -65,7 +65,7 @@ def read_json_object(path: str | Path) -> dict[str, Any]:
         FileNotFoundError: 파일이 없을 때 (그대로 전파).
         ConfigError: JSON 문법 오류이거나 최상위가 객체가 아닐 때.
     """
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     try:
         raw = json.loads(text)
     except json.JSONDecodeError as exc:

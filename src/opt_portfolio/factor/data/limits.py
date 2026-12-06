@@ -7,6 +7,8 @@ Sharadar·FMP 어댑터가 같은 숫자(페이지 행수 10,000, 타임아웃 (
 기준이라, 요청에 쓰는 값과 판정에 쓰는 값이 같은 이름이어야 한다.
 
 수치의 근거(실측 날짜·벤더 오류 메시지)는 `docs/factor-system/04-data-contract.md`.
+재시도 대상·영구 오류를 가르는 예외 클래스는 두 어댑터가 함께 쓰도록
+`factor/data/provider.py` 에 있다.
 """
 
 from __future__ import annotations
@@ -22,6 +24,16 @@ MAX_TICKERS_PER_REQUEST = 30
 
 #: 한 쿼리의 직판 페이지 전진 상한 — 무한 루프 방지. 닿으면 절단으로 본다.
 MAX_PAGES_PER_QUERY = 500
+
+#: 한 쿼리의 NDL 커서 페이지 상한 — 커서가 끝없이 이어지는 경우의 마지막 방어선이다
+#: (반복 커서는 따로 바로 잡는다). 직판과 달리 NDL 폴백은 무필터 전량 조회를 허용하므로
+#: 크게 잡는다: SEP 풀 히스토리(약 2만 종목 × 30년)가 약 6,000 페이지다. 닿으면 절단으로 본다.
+MAX_NDL_PAGES_PER_QUERY = 50_000
+
+#: NDL 요청의 `ticker` 파라미터 최대 길이(쉼표 포함 문자 수). NDL 은 티커 목록을 쿼리 값
+#: 하나로 받으므로 유니버스 전체를 넣으면 URL 길이 상한(서버·프록시가 보통 8KB 안팎)을
+#: 넘는다. 벤더 수치가 아니라 클라이언트 쪽의 보수적 상한이다 (리뷰 SH-14).
+NDL_TICKER_PARAM_MAX_CHARS = 2_000
 
 #: `requests.get` 타임아웃 (연결 초, 읽기 초).
 HTTP_TIMEOUT_S: tuple[float, float] = (10, 60)

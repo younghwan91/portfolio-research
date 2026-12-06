@@ -215,7 +215,7 @@ def splice(path: Path, block: str) -> bool:
     Returns:
         파일을 실제로 고쳐 썼으면 ``True``. 마커가 없거나 내용이 같으면 ``False``.
     """
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if START not in text or END not in text:
         return False
     updated = re.sub(
@@ -223,7 +223,7 @@ def splice(path: Path, block: str) -> bool:
     )
     if updated == text:
         return False
-    path.write_text(updated)
+    path.write_text(updated, encoding="utf-8")
     return True
 
 
