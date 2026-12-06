@@ -99,8 +99,8 @@ jobs:
       - name: mypy (src + scripts — 실패하면 CI 실패)
         run: uv run mypy src/ scripts/
 
-      # run.py 는 `src.opt_portfolio` 경로로 import 해서 src/ 와 함께 검사하면
-      # 같은 모듈이 두 이름으로 잡힌다. 따로 돈다.
+      # run.py 는 저장소 루트 스크립트라 src/ 와 한 번에 검사하면 같은 모듈이 두 경로로
+      # 잡힐 수 있다. 따로 돈다.
       - name: mypy (run.py)
         run: uv run mypy run.py
 

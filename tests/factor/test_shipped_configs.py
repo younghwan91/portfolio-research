@@ -62,10 +62,10 @@ class TestEveryShippedConfig:
 
     @pytest.mark.parametrize("path", sorted(CONFIG_DIR.glob("space*.json")), ids=lambda p: p.name)
     def test_space_loads_and_is_known_to_pipeline(self, path: Path) -> None:
-        from opt_portfolio.factor.pipeline import _BT_KEYS
+        from opt_portfolio.factor.pipeline import BACKTEST_PARAM_KEYS
 
         space = load_space(path)
-        unknown = {k for k in space if k not in _BT_KEYS and not k.startswith("w_")}
+        unknown = {k for k in space if k not in BACKTEST_PARAM_KEYS and not k.startswith("w_")}
 
         assert not unknown, f"{path.name}: 파이프라인이 모르는 탐색 키 {sorted(unknown)}"
 
@@ -82,9 +82,9 @@ class TestShippedSpace:
         pipeline.evaluator 는 모르는 키에 KeyError 를 낸다 (조용한 오타 방지).
         여기 키가 그 화이트리스트 안에 있어야 optimize 가 첫 폴드에서 죽지 않는다.
         """
-        from opt_portfolio.factor.pipeline import _BT_KEYS
+        from opt_portfolio.factor.pipeline import BACKTEST_PARAM_KEYS
 
         space = load_space(CONFIG_DIR / "space.json")
-        unknown = {k for k in space if k not in _BT_KEYS and not k.startswith("w_")}
+        unknown = {k for k in space if k not in BACKTEST_PARAM_KEYS and not k.startswith("w_")}
 
         assert not unknown, f"파이프라인이 모르는 탐색 키: {sorted(unknown)}"

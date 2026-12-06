@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
 from opt_portfolio.factor.optimize.search import ParamSpace
-from opt_portfolio.factor.pipeline import _BT_KEYS, StrategyConfig
+from opt_portfolio.factor.pipeline import BACKTEST_PARAM_KEYS, StrategyConfig
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +299,7 @@ def load_strategy_file(path: str | Path) -> StrategyConfig:
 def parse_space(raw: Mapping[str, Any], *, source: str) -> ParamSpace:
     """space.json 의 최상위 객체 → walk-forward 탐색 공간.
 
-    키는 파이프라인이 탐색할 수 있는 `BacktestConfig` 필드(`pipeline._BT_KEYS`)이거나
+    키는 파이프라인이 탐색할 수 있는 `BacktestConfig` 필드(`pipeline.BACKTEST_PARAM_KEYS`)이거나
     `w_<팩터명>` 이어야 한다. 값은 `["int", lo, hi]`·`["float", lo, hi]`·
     `["cat", [선택지, ...]]` 중 하나다. 반환 형식은 기존 로더와 같다 — 바깥
     배열만 tuple 이고, `cat` 의 선택지 목록은 list 그대로다. `_` 로 시작하는 키는
@@ -317,12 +317,12 @@ def parse_space(raw: Mapping[str, Any], *, source: str) -> ParamSpace:
     """
     data = strip_comments(raw, source=source)
     unknown = sorted(
-        k for k in data if k not in _BT_KEYS and not k.startswith(FACTOR_WEIGHT_PREFIX)
+        k for k in data if k not in BACKTEST_PARAM_KEYS and not k.startswith(FACTOR_WEIGHT_PREFIX)
     )
     if unknown:
         raise ConfigError(
             f"{source}: 탐색할 수 없는 키: {unknown} "
-            f"(허용: {sorted(_BT_KEYS)} 또는 '{FACTOR_WEIGHT_PREFIX}<팩터명>')"
+            f"(허용: {sorted(BACKTEST_PARAM_KEYS)} 또는 '{FACTOR_WEIGHT_PREFIX}<팩터명>')"
         )
     space: ParamSpace = {}
     for name, spec in data.items():

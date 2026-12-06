@@ -8,6 +8,12 @@ with automatic incremental updates to minimize redundant API calls.
 - DuckDB는 OLAP 쿼리에 최적화된 열 기반 DB (시계열 데이터에 적합)
 - 증분 업데이트로 yfinance API 호출 최소화 (rate limit 회피)
 - 자동 데이터 검증으로 데이터 무결성 보장
+
+수정주가(`auto_adjust=True`)는 수집 시점마다 배당·분할 조정 기준이 바뀐다. 그래서 한 티커를
+다시 받을 때는 캐시 구간과 요청 구간을 합친 전체를 받아 그 티커의 행을 통째로 교체한다 —
+서로 다른 시점의 조정 기준이 한 시계열에 섞이면 경계에 가짜 수익률이 생긴다 (A 1-16).
+요청한 티커 중 하나라도 데이터를 못 받으면 예외를 던진다 — 일부 자산이 빠진 패널을 조용히
+돌려주지 않는다 (A 1-17, CLAUDE.md §1).
 """
 
 import logging
@@ -24,6 +30,13 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from ..config import CACHE
 
 logger = logging.getLogger(__name__)
+
+#: yfinance 요청 하나의 타임아웃(초). 라이브러리 기본값에 기대지 않고 명시한다 (A 3-4).
+YF_TIMEOUT_SECONDS = 30.0
+
+
+class MissingPriceDataError(ValueError):
+    """요청한 티커 중 일부의 가격을 캐시·다운로드 어디서도 얻지 못했다 (A 1-17)."""
 
 
 class DataCache:
@@ -197,29 +210,56 @@ class DataCache:
     def save_data(self, df: pd.DataFrame, tickers: list[str]) -> None:
         """Save price data to cache.
 
-        넓은 표를 (date, ticker, close) 긴 형식으로 바꿔 NaN 을 버리고 `INSERT OR REPLACE` 한 뒤
-        티커별 메타데이터(최초·최종일, 행 수)를 갱신한다. 오류는 로그만 남기고 삼킨다.
+        넓은 표를 (date, ticker, close) 긴 형식으로 바꿔 NaN 을 버린다. 값이 하나라도 있는
+        티커는 기존 행을 **통째로 지우고** 새 행으로 바꾼다 — 수정주가는 수집 시점마다 조정
+        기준이 달라서, 겹치는 날짜만 덮어쓰면 두 기준이 한 시계열에 섞인다 (A 1-16).
+        그다음 티커별 메타데이터(최초·최종일, 행 수)를 갱신한다. 한 트랜잭션으로 돌리고,
+        실패하면 되돌린 뒤 예외를 다시 던진다 — 예전에는 로그만 남기고 삼켜서 호출자가 저장에
+        성공한 줄 알았다 (A 1-17).
+
+        값이 하나도 없는 티커(yfinance 는 티커별 실패를 예외 없이 NaN 열로 준다)는 기존 캐시를
+        건드리지 않고 경고를 남긴다.
 
         Args:
             df: DataFrame with dates as index and tickers as columns
-            tickers: List of ticker symbols (used for validation). 현재 본문에서는 쓰지 않는다.
+            tickers: 저장하려던 티커 목록. 이 중 `df` 에 값이 없는 티커를 경고로 알린다.
+
+        Raises:
+            duckdb.Error: 쓰기에 실패했을 때(트랜잭션은 되돌린다).
         """
         if df.empty:
+            if tickers:
+                logger.warning("save_data: 빈 표라 저장할 가격이 없다 — 티커 %s", sorted(tickers))
             return
 
+        # Convert to long format for database storage
+        df_long = df.reset_index()
+        df_long.columns = ["date"] + list(df.columns)
+        df_long = df_long.melt(id_vars=["date"], var_name="ticker", value_name="close")
+
+        # Remove any NaN values
+        df_long = df_long.dropna(subset=["close"])
+
+        # Convert date to proper format
+        df_long["date"] = pd.to_datetime(df_long["date"]).dt.date
+
+        saved_tickers = [str(t) for t in df_long["ticker"].unique()]
+        empty_tickers = sorted(set(tickers) - set(saved_tickers))
+        if empty_tickers:
+            logger.warning(
+                "save_data: 값이 하나도 없는 티커는 저장하지 않는다(기존 캐시 유지): %s",
+                empty_tickers,
+            )
+        if not saved_tickers:
+            return
+
+        placeholders = ", ".join(["?" for _ in saved_tickers])
+        self.conn.execute("BEGIN TRANSACTION")
         try:
-            # Convert to long format for database storage
-            df_long = df.reset_index()
-            df_long.columns = ["date"] + list(df.columns)
-            df_long = df_long.melt(id_vars=["date"], var_name="ticker", value_name="close")
-
-            # Remove any NaN values
-            df_long = df_long.dropna(subset=["close"])
-
-            # Convert date to proper format
-            df_long["date"] = pd.to_datetime(df_long["date"]).dt.date
-
-            # Insert or update data
+            # 티커 단위로 통째로 교체한다 — 조정 기준이 다른 옛 행을 남기지 않는다 (A 1-16)
+            self.conn.execute(
+                f"DELETE FROM price_data WHERE ticker IN ({placeholders})", saved_tickers
+            )
             self.conn.execute("""
                 INSERT OR REPLACE INTO price_data (ticker, date, close, last_updated)
                 SELECT ticker, date, close, CURRENT_TIMESTAMP
@@ -227,7 +267,7 @@ class DataCache:
             """)
 
             # Update metadata for each ticker
-            for ticker in df_long["ticker"].unique():
+            for ticker in saved_tickers:
                 self.conn.execute(
                     """
                     INSERT OR REPLACE INTO cache_metadata
@@ -244,11 +284,61 @@ class DataCache:
                     [ticker, ticker],
                 )
 
-            self.conn.commit()
-            logger.info("Cached %d price records", len(df_long))
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            logger.exception("Error saving to cache (rolled back): %s", saved_tickers)
+            raise
+        logger.info("Cached %d price records for %d tickers", len(df_long), len(saved_tickers))
 
-        except Exception as e:
-            logger.error("Error saving to cache: %s", e)
+    def _cached_bounds(self, ticker: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+        """메타데이터에 기록된 티커의 캐시 구간을 돌려준다.
+
+        Args:
+            ticker: Ticker symbol
+
+        Returns:
+            (최초일, 최종일). 메타데이터가 없으면 None.
+        """
+        meta = self.conn.execute(
+            "SELECT earliest_date, latest_date FROM cache_metadata WHERE ticker = ?",
+            [ticker],
+        ).df()
+        if meta.empty:
+            return None
+        return (
+            pd.Timestamp(meta["earliest_date"].iloc[0]),
+            pd.Timestamp(meta["latest_date"].iloc[0]),
+        )
+
+    def find_spliced_tickers(self, tickers: list[str]) -> list[str]:
+        """서로 다른 수집 시점의 행이 섞여 있는 티커를 찾는다 (A 1-16).
+
+        한 번의 `save_data` 는 한 트랜잭션이라 모든 행의 `last_updated` 가 같다. 그러니
+        `last_updated` 가 둘 이상인 티커는 이 수정 전 버전이 겹치는 날짜만 덮어쓴 캐시 —
+        조정 기준이 다른 가격이 이어 붙은 시계열이다.
+
+        Args:
+            tickers: 검사할 티커 목록.
+
+        Returns:
+            섞인 티커 목록(정렬). 없으면 빈 리스트.
+        """
+        if not tickers:
+            return []
+        placeholders = ", ".join(["?" for _ in tickers])
+        rows = self.conn.execute(
+            f"""
+            SELECT ticker
+            FROM price_data
+            WHERE ticker IN ({placeholders})
+            GROUP BY ticker
+            HAVING COUNT(DISTINCT last_updated) > 1
+            ORDER BY ticker
+        """,
+            tickers,
+        ).fetchall()
+        return [str(r[0]) for r in rows]
 
     def get_missing_date_ranges(
         self, ticker: str, start_date: str | datetime, end_date: str | datetime
@@ -312,7 +402,9 @@ class DataCache:
         - 이 메서드가 yfinance API 호출을 최소화하는 핵심
         - rate limit 문제 방지 및 응답 속도 개선
 
-        빠진 구간이 있는 티커는 요청 구간 전체를 다시 내려받는다(빠진 구간만이 아니다).
+        빠진 구간이 있는 티커(또는 수집 시점이 섞인 티커, `find_spliced_tickers`)는 요청
+        구간과 기존 캐시 구간을 합친 전체를 다시 받아 그 티커의 행을 통째로 교체한다 — 수정주가의
+        조정 기준을 한 시계열 안에서 하나로 유지한다 (A 1-16).
 
         Args:
             tickers: List of ticker symbols (단일 티커 문자열도 받는다).
@@ -320,8 +412,13 @@ class DataCache:
             end_date: Desired end date
 
         Returns:
-            Complete DataFrame with all requested data (종가, date × ticker). 다운로드가 실패하면
-            이미 캐시에 있던 데이터(없으면 빈 DataFrame).
+            Complete DataFrame with all requested data (종가, date × ticker). 요청한 티커가 모두
+            열로 들어 있다.
+
+        Raises:
+            RuntimeError: 다운로드가 (재시도 뒤에도) 실패했을 때. 예전에는 캐시에 있던 일부
+                데이터를 조용히 돌려줬다 (A 1-17).
+            MissingPriceDataError: 요청한 티커 중 요청 구간에 가격이 하나도 없는 티커가 있을 때.
         """
         if isinstance(tickers, str):
             tickers = [tickers]
@@ -329,44 +426,90 @@ class DataCache:
         start = pd.to_datetime(start_date)
         end = pd.to_datetime(end_date)
 
-        # Check what data we already have
-        cached_data = self.get_data(tickers, start, end)
-
         # Determine what's missing for each ticker
-        tickers_to_fetch = []
-        for ticker in tickers:
-            missing_ranges = self.get_missing_date_ranges(ticker, start, end)
-            if missing_ranges:
-                tickers_to_fetch.append(ticker)
+        tickers_to_fetch = [t for t in tickers if self.get_missing_date_ranges(t, start, end)]
+
+        spliced = [t for t in self.find_spliced_tickers(tickers) if t not in tickers_to_fetch]
+        if spliced:
+            logger.warning(
+                "수집 시점이 다른 수정주가가 섞인 캐시 — 전체 구간을 다시 받는다 (A 1-16): %s",
+                spliced,
+            )
+            tickers_to_fetch += spliced
 
         if not tickers_to_fetch:
             logger.info("Using cached data for %s", ", ".join(tickers))
-            return cached_data
+            return self._require_all_tickers(self.get_data(tickers, start, end), tickers)
 
-        # Fetch missing data
-        logger.info("Fetching data for: %s", ", ".join(tickers_to_fetch))
+        # 기존 캐시 구간까지 합쳐 받는다 — 티커 단위로 통째로 교체하므로 캐시가 줄지 않게 한다
+        fetch_start, fetch_end = start, end
+        for ticker in tickers_to_fetch:
+            bounds = self._cached_bounds(ticker)
+            if bounds is not None:
+                fetch_start = min(fetch_start, bounds[0])
+                fetch_end = max(fetch_end, bounds[1])
+
+        logger.info(
+            "Fetching data for: %s (%s ~ %s)",
+            ", ".join(tickers_to_fetch),
+            f"{fetch_start:%Y-%m-%d}",
+            f"{fetch_end:%Y-%m-%d}",
+        )
         try:
             new_data = self._download_with_retry(
                 tickers_to_fetch,
-                start=start,
-                end=end + timedelta(days=1),
+                start=fetch_start,
+                end=fetch_end + timedelta(days=1),
+            )
+        except Exception as e:
+            raise RuntimeError(
+                f"yfinance 다운로드 실패 — 티커 {tickers_to_fetch}, "
+                f"{fetch_start:%Y-%m-%d} ~ {fetch_end:%Y-%m-%d}"
+            ) from e
+
+        if "Close" in new_data.columns:
+            new_data = new_data["Close"]
+
+        if isinstance(new_data, pd.Series):
+            new_data = new_data.to_frame(name=tickers_to_fetch[0])
+
+        # Save new data to cache (실패하면 예외가 그대로 올라간다)
+        self.save_data(new_data, tickers_to_fetch)
+
+        # 받으려던 티커가 값 없이 왔으면 캐시가 요청 구간보다 짧다 — 받은 티커는 저장한 뒤 알린다.
+        # 합친 구간을 받으므로, 이미 캐시가 있는 티커가 빈 열로 오는 것도 정상이 아니다.
+        received = {str(c) for c in new_data.columns if new_data[c].notna().any()}
+        failed = sorted(set(tickers_to_fetch) - received)
+        if failed:
+            raise MissingPriceDataError(
+                f"다운로드에서 값을 못 받은 티커: {failed} "
+                f"({fetch_start:%Y-%m-%d} ~ {fetch_end:%Y-%m-%d})"
             )
 
-            if "Close" in new_data.columns:
-                new_data = new_data["Close"]
+        # Retrieve complete dataset from cache
+        return self._require_all_tickers(self.get_data(tickers, start, end), tickers)
 
-            if isinstance(new_data, pd.Series):
-                new_data = new_data.to_frame(name=tickers_to_fetch[0])
+    @staticmethod
+    def _require_all_tickers(data: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
+        """요청한 티커가 모두 값 있는 열로 들어 있는지 확인한다 (A 1-17, CLAUDE.md §1).
 
-            # Save new data to cache
-            self.save_data(new_data, tickers_to_fetch)
+        Args:
+            data: `get_data` 결과(date × ticker).
+            tickers: 요청한 티커 목록.
 
-            # Retrieve complete dataset from cache
-            return self.get_data(tickers, start, end)
+        Returns:
+            `data` 그대로.
 
-        except Exception as e:
-            logger.error("Error fetching data: %s", e)
-            return cached_data if not cached_data.empty else pd.DataFrame()
+        Raises:
+            MissingPriceDataError: 열이 없거나 값이 전부 NaN 인 티커가 있을 때.
+        """
+        present = {str(c) for c in data.columns if data[c].notna().any()}
+        missing = sorted(set(tickers) - present)
+        if missing:
+            raise MissingPriceDataError(
+                f"요청 티커 중 가격 데이터 없음: {missing} (받은 티커 {sorted(present)})"
+            )
+        return data
 
     def get_cache_stats(self) -> pd.DataFrame:
         """Get statistics about cached data.
@@ -510,7 +653,9 @@ class DataCache:
         """Download data from yfinance with exponential backoff retry.
 
         최대 3회 시도하고(대기 2~30초 지수 증가), 마지막 실패의 예외를 그대로 다시 던진다
-        (`reraise=True`).
+        (`reraise=True`). 요청마다 타임아웃 `YF_TIMEOUT_SECONDS` 를 명시한다 (A 3-4).
+        yfinance 는 티커별 실패를 예외 없이 NaN 열로 주므로, 빠진 티커는 호출자
+        (`get_incremental_data`)가 검사한다.
 
         Args:
             tickers: 내려받을 티커 목록.
@@ -526,6 +671,7 @@ class DataCache:
             end=end,
             auto_adjust=True,
             progress=False,
+            timeout=YF_TIMEOUT_SECONDS,
         )
         if "Close" in data.columns:
             data = data["Close"]

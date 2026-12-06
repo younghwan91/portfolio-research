@@ -5,12 +5,14 @@ Unit tests for PerformanceAnalyzer — rolling returns, statistics, and drawdown
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from opt_portfolio.analysis.performance import PerformanceAnalyzer
+from opt_portfolio.analysis.risk import RiskAnalyzer
 
 
 @pytest.fixture()
@@ -98,3 +100,21 @@ class TestAnalyzeByYear:
         result = perf.analyze_by_year(monthly_returns)
         years = set(result["Year"].astype(int))
         assert years == {2020, 2021, 2022, 2023}
+
+
+class TestPerformanceReport:
+    """MET-2: 보고서는 월 수익률이므로 Sharpe 를 연 12회로 연환산한다."""
+
+    def test_sharpe_uses_monthly_periods(
+        self, perf: PerformanceAnalyzer, monthly_returns: pd.Series, equity_curve: pd.Series
+    ) -> None:
+        with warnings.catch_warnings():
+            # 주기를 넘기지 않으면 RiskAnalyzer 가 FutureWarning 을 낸다 — 예전 호출부가 그랬다
+            warnings.simplefilter("error", FutureWarning)
+            report = perf.generate_performance_report(equity_curve, monthly_returns)
+
+        monthly = RiskAnalyzer().calculate_sharpe_ratio(monthly_returns, periods_per_year=12)
+        daily = RiskAnalyzer().calculate_sharpe_ratio(monthly_returns, periods_per_year=252)
+        assert f"Sharpe Ratio: {monthly:.2f}" in report
+        # 예전에는 일별 기본값 252 로 계산해 이 값이 찍혔다
+        assert f"{monthly:.2f}" != f"{daily:.2f}"
