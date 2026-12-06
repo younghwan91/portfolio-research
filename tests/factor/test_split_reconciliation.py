@@ -9,6 +9,9 @@
 경계에서 분할 배수만큼의 **가짜 수익률**이 하루 생긴다. 에러는 나지 않는다.
 겹치는 날짜의 비율을 보면 재조정 여부와 그 계수를 알 수 있으므로,
 비율이 1 이 아니면 재조정 이전 구간을 같은 계수로 맞춘다.
+
+계수를 믿으려면 겹침이 `MIN_ADJUSTMENT_OVERLAP`(5)일 이상이어야 하고(ST-1),
+믿지 못해 고치지 않을 때는 반드시 경고한다(ST-2).
 """
 
 from __future__ import annotations
@@ -16,7 +19,10 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from opt_portfolio.factor.data.store import PITStore
+from opt_portfolio.factor.data.store import MIN_ADJUSTMENT_OVERLAP, PITStore
+
+#: 7거래일. 앞 6일이 저장분, 뒤 6일(겹치는 5일 + 새 하루)이 증분분이다.
+DAYS = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2024-01-02", periods=7)]
 
 
 def _prices(ticker: str, dates: list[str], closes: list[float]) -> pd.DataFrame:
@@ -30,6 +36,23 @@ def _prices(ticker: str, dates: list[str], closes: list[float]) -> pd.DataFrame:
     )
 
 
+def _history(ticker: str) -> pd.DataFrame:
+    """저장분 — 하루 +2 씩 오르는 6거래일 (100, 102, …, 110)."""
+    return _prices(ticker, DAYS[:6], [100.0 + 2.0 * i for i in range(6)])
+
+
+def _incremental(ticker: str, factor: float) -> pd.DataFrame:
+    """증분분 — 겹치는 5일을 `factor` 배로 다시 계산해 주고 새 하루를 붙인다."""
+    return _prices(ticker, DAYS[1:], [(100.0 + 2.0 * i) * factor for i in range(1, 7)])
+
+
+def _closes(store: PITStore, ticker: str) -> list[float]:
+    rows = store.conn.execute(
+        "SELECT close FROM prices WHERE ticker = ? ORDER BY date", [ticker]
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
 @pytest.fixture
 def store():
     with PITStore(":memory:") as s:
@@ -37,6 +60,9 @@ def store():
 
 
 class TestDetectAdjustmentFactors:
+    def test_overlap_fixture_is_long_enough(self) -> None:
+        assert len(DAYS[1:6]) >= MIN_ADJUSTMENT_OVERLAP
+
     def test_no_split_gives_no_factor(self, store: PITStore) -> None:
         store.upsert_prices(_prices("AAPL", ["2024-01-02", "2024-01-03"], [100.0, 101.0]))
         incoming = _prices("AAPL", ["2024-01-03", "2024-01-04"], [101.0, 102.0])
@@ -45,22 +71,16 @@ class TestDetectAdjustmentFactors:
 
     def test_two_for_one_split_detected(self, store: PITStore) -> None:
         """분할 후 벤더는 과거 수정주가를 절반으로 다시 준다."""
-        store.upsert_prices(_prices("AAPL", ["2024-01-02", "2024-01-03"], [100.0, 200.0]))
-        incoming = _prices("AAPL", ["2024-01-03", "2024-01-04"], [100.0, 110.0])
+        store.upsert_prices(_history("AAPL"))
 
-        factors = store.detect_adjustment_factors(incoming)
+        factors = store.detect_adjustment_factors(_incremental("AAPL", 0.5))
 
         assert factors["AAPL"] == pytest.approx(0.5)
 
     def test_only_affected_tickers_reported(self, store: PITStore) -> None:
-        store.upsert_prices(_prices("AAPL", ["2024-01-02", "2024-01-03"], [100.0, 200.0]))
-        store.upsert_prices(_prices("MSFT", ["2024-01-02", "2024-01-03"], [50.0, 60.0]))
-        incoming = pd.concat(
-            [
-                _prices("AAPL", ["2024-01-03"], [100.0]),
-                _prices("MSFT", ["2024-01-03"], [60.0]),
-            ]
-        )
+        store.upsert_prices(_history("AAPL"))
+        store.upsert_prices(_history("MSFT"))
+        incoming = pd.concat([_incremental("AAPL", 0.5), _incremental("MSFT", 1.0)])
 
         assert set(store.detect_adjustment_factors(incoming)) == {"AAPL"}
 
@@ -71,6 +91,63 @@ class TestDetectAdjustmentFactors:
 
         assert store.detect_adjustment_factors(incoming) == {}
 
+    def test_single_row_correction_is_not_taken_for_a_split(self, store: PITStore, caplog) -> None:
+        """ST-1: 겹침이 1행이면 std=0 이라 어떤 비율이든 분할 계수로 받아들였다.
+
+        일간 증분(`lastupdated.gte`)이 정정된 과거 가격 한 행만 가져오면, 그 정정 비율로
+        티커 전체 이력을 재조정해 경계에 가짜 수익률을 만들었다. 이제는 경고만 하고
+        이력을 고치지 않는다 — 정정 행 하나만 업서트로 바뀐다.
+        """
+        store.upsert_prices(_history("AAPL"))
+        correction = _prices("AAPL", [DAYS[2]], [104.0 * 1.05])
+
+        with caplog.at_level("WARNING"):
+            factors = store.detect_adjustment_factors(correction)
+        store.rescale_prices(factors)
+        store.upsert_prices(correction)
+
+        assert factors == {}
+        assert "겹침이" in caplog.text
+        assert "AAPL" in caplog.text
+        expected = [100.0 + 2.0 * i for i in range(6)]
+        expected[2] = 104.0 * 1.05
+        assert _closes(store, "AAPL") == pytest.approx(expected)
+
+    def test_min_overlap_is_a_parameter(self, store: PITStore) -> None:
+        store.upsert_prices(_history("AAPL"))
+        correction = _prices("AAPL", [DAYS[2]], [104.0 * 1.05])
+
+        factors = store.detect_adjustment_factors(correction, min_overlap=1)
+
+        assert factors["AAPL"] == pytest.approx(1.05)
+
+    def test_inconsistent_ratios_are_reported(self, store: PITStore, caplog) -> None:
+        """ST-2: 비율이 날짜마다 다르면 아무 말 없이 건너뛰었다.
+
+        건너뛴 티커는 재조정 없이 업서트돼 이 메서드가 막으려던 경계 가짜 수익률이
+        조용히 남는다. 고치지 않는 것은 맞지만 알리지 않는 것은 틀렸다.
+        """
+        store.upsert_prices(_history("AAPL"))
+        incoming = _incremental("AAPL", 0.5)
+        incoming.loc[incoming.index[:2], "close"] *= 2  # 앞 이틀은 옛 계수 그대로
+
+        with caplog.at_level("WARNING"):
+            factors = store.detect_adjustment_factors(incoming)
+
+        assert factors == {}
+        assert "날짜마다 달라" in caplog.text
+        assert "AAPL" in caplog.text
+
+    def test_non_positive_factor_is_refused(self, store: PITStore, caplog) -> None:
+        """새 종가가 0 이면 계수 0 — 이력 전체를 0 으로 만들던 경로."""
+        store.upsert_prices(_history("AAPL"))
+
+        with caplog.at_level("WARNING"):
+            factors = store.detect_adjustment_factors(_incremental("AAPL", 0.0))
+
+        assert factors == {}
+        assert "양의 유한수" in caplog.text
+
 
 class TestRescalePrices:
     def test_rescale_applies_to_stored_history(self, store: PITStore) -> None:
@@ -78,10 +155,7 @@ class TestRescalePrices:
 
         store.rescale_prices({"AAPL": 0.5})
 
-        got = store.conn.execute(
-            "SELECT close FROM prices WHERE ticker='AAPL' ORDER BY date"
-        ).fetchall()
-        assert [r[0] for r in got] == [50.0, 100.0]
+        assert _closes(store, "AAPL") == [50.0, 100.0]
 
     def test_rescale_leaves_unadjusted_close_alone(self, store: PITStore) -> None:
         """closeunadj 는 원시값이라 재조정 대상이 아니다 (페니스톡 필터용)."""
@@ -101,6 +175,25 @@ class TestRescalePrices:
         got = store.conn.execute("SELECT close FROM prices WHERE ticker='MSFT'").fetchone()
         assert got[0] == 100.0
 
+    def test_many_tickers_in_one_statement(self, store: PITStore) -> None:
+        store.upsert_prices(_prices("AAPL", ["2024-01-02", "2024-01-03"], [100.0, 200.0]))
+        store.upsert_prices(_prices("MSFT", ["2024-01-02"], [50.0]))
+
+        assert store.rescale_prices({"AAPL": 0.5, "MSFT": 2.0}) == 3
+
+        assert _closes(store, "AAPL") == [50.0, 100.0]
+        assert _closes(store, "MSFT") == [100.0]
+
+    @pytest.mark.parametrize("factor", [0.0, -0.5, float("nan"), float("inf")])
+    def test_rejects_non_positive_or_non_finite(self, store: PITStore, factor: float) -> None:
+        """ST-18: 계수 검증이 없어 0·음수·NaN 이 이력 전체를 망가뜨릴 수 있었다."""
+        store.upsert_prices(_prices("AAPL", ["2024-01-02"], [100.0]))
+
+        with pytest.raises(ValueError, match="양의 유한수"):
+            store.rescale_prices({"AAPL": factor})
+
+        assert _closes(store, "AAPL") == [100.0]
+
 
 class TestEndToEnd:
     def test_incremental_update_after_split_has_no_fake_return(self, store: PITStore) -> None:
@@ -108,24 +201,16 @@ class TestEndToEnd:
         이 테스트가 이 기능의 존재 이유다.
 
         100 → 102 (실제 +2%) 로 움직이던 종목이 2:1 분할하면, 벤더는 과거를
-        50 → 51 로 다시 준다. 재조정 없이 최근 구간만 덮어쓰면 스토어는
-        100 → 51 이 되어 경계에 -50% 라는 가짜 수익률이 생긴다.
+        51 → 52 로 다시 준다. 재조정 없이 최근 구간만 덮어쓰면 스토어는
+        100 → 51 이 되어 경계에 -49% 라는 가짜 수익률이 생긴다.
         """
-        store.upsert_prices(_prices("AAPL", ["2024-01-02", "2024-01-03"], [100.0, 102.0]))
-        incoming = _prices("AAPL", ["2024-01-03", "2024-01-04"], [51.0, 51.5])
+        store.upsert_prices(_history("AAPL"))
+        incoming = _incremental("AAPL", 0.5)
 
         store.rescale_prices(store.detect_adjustment_factors(incoming))
         store.upsert_prices(incoming)
 
-        closes = pd.Series(
-            [
-                r[0]
-                for r in store.conn.execute(
-                    "SELECT close FROM prices WHERE ticker='AAPL' ORDER BY date"
-                ).fetchall()
-            ]
-        )
-        returns = closes.pct_change().dropna()
+        returns = pd.Series(_closes(store, "AAPL")).pct_change().dropna()
 
         assert (returns.abs() < 0.30).all(), f"경계에 가짜 수익률이 남았다: {list(returns)}"
 
