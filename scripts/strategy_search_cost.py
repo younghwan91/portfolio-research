@@ -64,6 +64,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from opt_portfolio.config import RISK_FREE_RATE
 from opt_portfolio.factor.research.overfitting import (
     deflated_sharpe_ratio,
     probability_of_backtest_overfitting,
@@ -108,8 +109,11 @@ def main() -> int:
 
     monthly = (1.0 + common).resample("ME").prod() - 1.0
     print(f"월별 집계: {len(monthly)}개월")
+    # DSR 은 팩터 엔진의 다른 Sharpe 와 같은 초과수익 기준이다 — 원시 수익률로 재면
+    # SR 이 rf/σ 만큼 부풀어 관문이 낙관 쪽으로 기운다 (CLAUDE.md §1-b).
+    print(f"DSR 은 초과수익 기준 (rf 연 {RISK_FREE_RATE:.0%}, 일별 /252 · 월별 /12)")
 
-    for freq, frame_at in (("일별", common), ("월별", monthly)):
+    for freq, frame_at, periods in (("일별", common, 252), ("월별", monthly, 12)):
         print(f"\n--- {freq} ---")
         # 블록 수를 하나만 쓰지 않는다. 하나만 쓰면 그 하나를 고른 것이
         # 곧 결론을 고른 것이 된다.
@@ -121,7 +125,11 @@ def main() -> int:
             if name not in frame_at.columns:
                 print(f"  DSR({label}): 산출물 없음 ({name})")
                 continue
-            dsr = deflated_sharpe_ratio(frame_at[name], n_trials=n_trials)
+            dsr = deflated_sharpe_ratio(
+                frame_at[name],
+                n_trials=n_trials,
+                risk_free_rate_per_period=RISK_FREE_RATE / periods,
+            )
             print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {'✓' if dsr >= 0.95 else '✗'}")
 
     _headline(monthly, n_trials)
@@ -142,7 +150,9 @@ def _headline(monthly: pd.DataFrame, n_trials: int) -> None:
     print(f"  PBO = {pbo:.3f}  {'통과' if pbo < 0.5 else '탈락'} (한도 0.5)")
     for label, name in VARIANTS.items():
         if name in monthly.columns:
-            dsr = deflated_sharpe_ratio(monthly[name], n_trials=n_trials)
+            dsr = deflated_sharpe_ratio(
+                monthly[name], n_trials=n_trials, risk_free_rate_per_period=RISK_FREE_RATE / 12
+            )
             print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {'✓' if dsr >= 0.95 else '✗'}")
     print(
         "\n  주기 선택 근거: Sharpe 의 IID-Normal 전제를 독립성·정규성 양쪽에서"

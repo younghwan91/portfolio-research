@@ -51,6 +51,8 @@ def deflated_sharpe_ratio(
     returns: pd.Series,
     n_trials: int,
     sr_var_across_trials: float | None = None,
+    *,
+    risk_free_rate_per_period: float = 0.0,
 ) -> float:
     """
     선택된 전략이 '진짜'일 확률 (0..1).
@@ -61,11 +63,16 @@ def deflated_sharpe_ratio(
         n_trials: 이 전략을 고르기까지 탐색한 총 조합 수
         sr_var_across_trials: 시도들 간 SR 분산. 미지정 시 보수적으로
             선택 전략 SR 분산의 추정치(1/T)를 사용
+        risk_free_rate_per_period: 수익률에서 뺄 기간당 무위험수익률
+            (일별이면 연 rf / 252). SR 을 초과수익 기준으로 잰다 — 팩터 엔진의
+            다른 Sharpe 는 모두 ``RISK_FREE_RATE`` 를 빼므로 그 규약과 맞추려면
+            넘겨야 한다. 왜도·첨도·표준편차는 평행이동에 불변이라 평균만 바뀐다.
+            기본 0 은 원시 수익률 SR(이전 동작)이다.
 
     Returns:
         DSR ∈ [0,1]. 0.95 이상이면 다중검정을 감안해도 유의.
     """
-    r = returns.dropna()
+    r = returns.dropna() - risk_free_rate_per_period
     t_obs = len(r)
     if t_obs < 10 or r.std(ddof=1) == 0:
         return np.nan

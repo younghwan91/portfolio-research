@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 
 import pandas as pd
@@ -33,6 +34,7 @@ from opt_portfolio.factor.backtest.timing import (
     volatility_target_exposure,
 )
 from opt_portfolio.factor.dsl.context import PanelContext
+from opt_portfolio.factor.dsl.expr import Given
 from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec
 from opt_portfolio.factor.optimize.search import Params
 from opt_portfolio.factor.optimize.walkforward import Evaluator
@@ -53,6 +55,9 @@ _BT_KEYS = frozenset(
         "view_confidence",
     }
 )
+
+#: 합성 스코어 LRU 크기. 프레임 하나가 신호일 × 종목(풀 폭 ≈60MB)이다.
+_SCORE_CACHE_SIZE = 4
 
 
 @dataclass(frozen=True)
@@ -113,6 +118,13 @@ class FactorPipeline:
         self._universe_cache: dict[UniverseConfig, pd.DataFrame] = {}
         self._regime_cache: dict[tuple, pd.DataFrame] = {}
         self._selection_cache: dict[tuple, list[str]] = {}
+        #: 합성 스코어 — 탐색 공간에 w_ 키가 없으면 모든 시도가 같은 프레임을 쓴다.
+        #: w_ 연속 파라미터면 시도마다 키가 달라지므로 작은 LRU 로 묶는다.
+        #: 돌려준 프레임을 호출자끼리 공유한다 — 소비자(run_backtest·holdings)는 읽기만 한다.
+        self._score_cache: OrderedDict[tuple, pd.DataFrame] = OrderedDict()
+        #: 신호일 그리드의 순방향 수익 — (signal_freq, horizon) 키. 폴드마다 다시 만들면
+        #: D×N 프레임 세 장을 할당했다가 신호일 행만 남긴다.
+        self._fwd_cache: dict[tuple[str, int], pd.DataFrame] = {}
 
     # ------------------------------------------------------------ 팩터 패널
     def factor_panel(self, spec: FactorSpec, signal_dates: pd.DatetimeIndex) -> pd.DataFrame:
@@ -123,10 +135,28 @@ class FactorPipeline:
         패널(종목 × 전 거래일)을 들고 있으면 메모리가 21배 커진다 —
         6,895종목 실적재에서 이 낭비가 OOM 을 두 번 냈다 (RSS 11.8GB).
         일별 원본은 계산 직후 버린다.
+
+        스코어링 꼬리(역수 → 윈저 → 중립화 → 부호, `FactorSpec.scoring_expr`)는 전부
+        행(날짜) 단위다 — 출력의 각 행은 같은 날짜의 행과 정적 데이터(섹터 라벨)만 읽는다
+        (중립화의 size·beta 통제변수도 같은 날짜 행을 reindex 로 읽는다). 그래서 기본
+        표현식이 일별 그리드이고 신호일이 그 인덱스에 전부 있으면, 신호일로 먼저 줄인 뒤
+        꼬리를 걸어도 값이 비트 단위로 같다. 일별 D행 대신 신호일 행만 계산하므로
+        중립화 더미를 D×N 으로 타일링하지 않는다.
+        - 신호일이 인덱스에 빠져 있으면(예: 전부 NaN 인 날을 버린 mcap 피벗) 지금처럼
+          전체에서 계산한 뒤 ffill 한다 — 그 날의 통제변수를 다른 날에서 읽지 않도록.
+        - 분기 그리드는 꼬리를 분기 그리드에서 건 뒤 승격한다. 순서를 바꾸면 윈저의
+          횡단면이 달라진다.
         """
         key = (spec.name, len(signal_dates), signal_dates[0], signal_dates[-1])
         if key not in self._panel_cache:
-            daily = self.ctx.eval_daily(spec.scoring_expr())
+            base = spec.expr.eval(self.ctx)
+            if base.grid == "daily" and bool(signal_dates.isin(base.data.index).all()):
+                base = base.with_data(base.data.reindex(signal_dates))
+            # 기본 표현식은 한 번만 평가하고, 꼬리는 Given 리프 위에 같은 정의로 다시 건다.
+            scoring = replace(spec, expr=Given(base)).scoring_expr()
+            del base
+            daily = self.ctx.eval_daily(scoring)
+            del scoring
             self._panel_cache[key] = daily.reindex(signal_dates, method="ffill")
             del daily
         return self._panel_cache[key]
@@ -141,11 +171,53 @@ class FactorPipeline:
         config: StrategyConfig,
         factor_weights: dict[str, float] | None = None,
     ) -> pd.DataFrame:
-        dates = self.signal_dates(config.signal_freq)
-        specs = config.resolved_factors()
-        panels = {s.name: self.factor_panel(s, dates) for s in specs}
         weights = factor_weights or config.factor_weights
-        return composite_score(panels, weights)
+        return self._composite(config.resolved_factors(), config.signal_freq, weights)
+
+    def _composite(
+        self,
+        specs: list[FactorSpec],
+        freq: str,
+        weights: dict[str, float] | None,
+    ) -> pd.DataFrame:
+        """
+        `composite_score(신호일 패널들, weights)` 를 LRU 로 캐시한다.
+
+        키는 팩터 순서와 가중치 순서를 **그대로** 담는다 — composite_score 는 dict 순서대로
+        패널을 더하고 가중치 합을 구하므로, 순서가 다르면 부동소수점 결과가 ulp 단위로
+        달라질 수 있다. 정렬해서 합치면 다른 계산을 같은 키로 돌려주게 된다.
+        패널 캐시는 지우지 않으므로 같은 키는 언제나 같은 입력이다.
+        """
+        key = (
+            tuple(s.name for s in specs),
+            freq,
+            None if weights is None else tuple(weights.items()),
+        )
+        cached = self._score_cache.get(key)
+        if cached is not None:
+            self._score_cache.move_to_end(key)
+            return cached
+        dates = self.signal_dates(freq)
+        panels = {s.name: self.factor_panel(s, dates) for s in specs}
+        out = composite_score(panels, weights)
+        self._score_cache[key] = out
+        while len(self._score_cache) > _SCORE_CACHE_SIZE:
+            self._score_cache.popitem(last=False)
+        return out
+
+    def _forward_returns(self, freq: str, horizon: int) -> pd.DataFrame:
+        """
+        신호일 그리드의 순방향 수익 — `forward_returns(close, horizon).reindex(dates)` 와 같다.
+
+        (freq, horizon) 으로 캐시한다. close 는 파이프라인 수명 내내 그대로다.
+        """
+        from opt_portfolio.factor.research.ic import forward_returns_at
+
+        key = (freq, horizon)
+        if key not in self._fwd_cache:
+            dates = self.signal_dates(freq)
+            self._fwd_cache[key] = forward_returns_at(self.close, dates, horizon)
+        return self._fwd_cache[key]
 
     def regime_scores(
         self,
@@ -166,7 +238,7 @@ class FactorPipeline:
         **균등 가중으로 후퇴한다.** 조건부 판단이 근거를 잃었을 때 돌아갈
         곳은 1/N 이다 (DeMiguel et al. 2009).
         """
-        from opt_portfolio.factor.research.ic import forward_returns, rank_ic
+        from opt_portfolio.factor.research.ic import rank_ic
         from opt_portfolio.factor.research.regime import classify
 
         # 레짐 가중은 탐색 파라미터(n_stocks 등)와 무관하다. 캐시하지 않으면
@@ -184,7 +256,7 @@ class FactorPipeline:
             raise ValueError(f"레짐 판정에 벤치마크 '{config.benchmark}' 가격이 필요합니다")
         regimes = classify(benchmark).reindex(dates, method="ffill")
 
-        fwd = forward_returns(self.close, horizon=horizon).reindex(dates)
+        fwd = self._forward_returns(config.signal_freq, horizon)
         ic = pd.DataFrame({name: rank_ic(panel, fwd) for name, panel in panels.items()})
 
         normalized = {name: rank_normalize(panel) for name, panel in panels.items()}
@@ -223,7 +295,6 @@ class FactorPipeline:
         선택 결과는 (팩터 조합, train_end) 로 캐시한다 — 같은 폴드의 여러
         시도가 같은 선택을 공유하므로 재계산할 이유가 없다.
         """
-        from opt_portfolio.factor.research.ic import forward_returns
         from opt_portfolio.factor.research.selection import SELECTORS
 
         key = (config.factors, config.select_top_k, config.select_method, pd.Timestamp(train_end))
@@ -233,7 +304,7 @@ class FactorPipeline:
             select = SELECTORS[config.select_method]
             dates = self.signal_dates(config.signal_freq)
             panels = {s.name: self.factor_panel(s, dates) for s in config.resolved_factors()}
-            fwd = forward_returns(self.close, horizon=horizon).reindex(dates)
+            fwd = self._forward_returns(config.signal_freq, horizon)
             names = select(panels, fwd, end=pd.Timestamp(train_end), k=config.select_top_k)
             self._selection_cache[key] = names
             logger.info(
@@ -243,17 +314,15 @@ class FactorPipeline:
                 names,
             )
 
-        dates = self.signal_dates(config.signal_freq)
-        chosen = {
-            s.name: self.factor_panel(s, dates)
-            for s in config.resolved_factors()
-            if s.name in names
-        }
-        return composite_score(chosen, None)
+        # 같은 폴드의 시도들은 같은 선택을 쓴다 — 합성도 (고른 팩터 순서, freq) 로 캐시한다.
+        chosen = [s for s in config.resolved_factors() if s.name in names]
+        return self._composite(chosen, config.signal_freq, None)
 
     def universe(self, config: UniverseConfig) -> pd.DataFrame:
         if config not in self._universe_cache:
             self._universe_cache[config] = build_universe(self.ctx, config)
+            # 마스크가 완성되면 거기 쓴 승격 프레임(Altman Z 등)은 다시 읽지 않는다.
+            self.ctx.clear_promote_cache()
         return self._universe_cache[config]
 
     def exposure(self, config: StrategyConfig) -> pd.Series | None:
@@ -298,6 +367,7 @@ class FactorPipeline:
     ) -> BacktestResult:
         """단일 백테스트. PO 가 아니라 확정 전략의 성과 확인용."""
         scores = self.regime_scores(config) if config.regime_conditional else self.scores(config)
+        self.ctx.clear_promote_cache()  # 패널을 다 만들었다 — 승격 프레임은 더 안 읽는다
         return run_backtest(
             self.close,
             scores,
@@ -318,6 +388,9 @@ class FactorPipeline:
         - _BT_KEYS 에 있는 키 → BacktestConfig 필드 교체
         - "w_<팩터명>" → 팩터 가중치 교체 (스코어 재합성 — 캐시된 패널 재사용)
         나머지 키는 에러 — 조용한 오타 무시는 PO 를 무의미하게 만든다.
+
+        만들 때 팩터 패널을 전부 미리 계산하고 승격 캐시를 비운다(`ctx` 상태를 바꾼다).
+        첫 evaluate 에서 하던 계산을 앞당길 뿐 같은 신호일·같은 키라 값은 같다.
         """
         universe_mask = self.universe(base.universe)
         exposure = self.exposure(base)
@@ -326,6 +399,14 @@ class FactorPipeline:
         # 호출되는데 그때마다 다시 만들면 500MB 짜리 프레임을 백 번 할당하고
         # 버린다 — 해제된 아레나가 OS 로 돌아가지 않아 RSS 가 계단식으로 올랐다.
         daily_returns = self.close.pct_change(fill_method=None)
+        # 승격 캐시는 패널을 **다 만든 뒤** 한 번 비운다. 패널마다 비우면 필드 리프
+        # (F.fcf 등)의 승격을 팩터끼리 나눠 쓰지 못한다. 비우지 않으면 일별 프레임 최대
+        # 4장(풀 폭 ≈5GB)이 폴드 루프 내내 남는다. select_top_k·regime 경로도
+        # resolved_factors() 전체 패널을 같은 신호일로 쓰므로 대상이 같다.
+        dates = self.signal_dates(base.signal_freq)
+        for spec in base.resolved_factors():
+            self.factor_panel(spec, dates)
+        self.ctx.clear_promote_cache()
 
         def evaluate(
             params: Params,

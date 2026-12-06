@@ -123,8 +123,20 @@ _DIRECT_CHUNK = {"SEP": 5, "DAILY": 5, "SF1": 30, "SF3A": 30, "SF2": 30, "TICKER
 _SF3A_RENAME = {"shrunits": "inst_shares", "shrholders": "inst_holders"}
 
 
+#: 벌크 CSV 를 읽는 청크 행수. 모듈 상수로 둔 건 테스트가 작게 바꿔서 청크
+#: 경계를 일부러 만들 수 있게 하기 위해서다 (내부자 분기 합계 경계 검증).
+_CSV_CHUNK_ROWS = 200_000
+
+
 class TransientAPIError(RuntimeError):
-    """재시도 대상 (429 / 5xx)."""
+    """재시도 대상 (429 / 5xx / 연결 오류·타임아웃 / 잘린 응답 본문).
+
+    메시지에는 쿼리스트링 없는 기본 URL 만 담는다 — api_key 가 로그에 남지 않게.
+    """
+
+
+class APIHTTPError(RuntimeError):
+    """재시도하지 않는 HTTP 오류 (429 를 뺀 4xx). 메시지에 api_key 를 담지 않는다."""
 
 
 class TruncatedDataError(RuntimeError):
@@ -251,12 +263,28 @@ class SharadarProvider:
         datekey = 분기말 + 3일 — 개별 신고는 분기 중에 도착하지만
         '분기 합계'는 분기가 끝나기 전엔 확정값이 아니다 (신고가 더 올 수 있음).
         Form 4 마감이 거래 후 2영업일이므로 +3일이면 전량 수집이 보장된다.
+
+        **페이지마다 집계하지 않는다.** (ticker, 분기)가 페이지 경계에 걸리면
+        페이지별 부분합이 나오고, 스토어는 최초 우선 업서트라 첫 부분합만 남긴다.
+        직판 마칭은 경계 날짜 행을 다시 받으므로 그 행이 두 번 더해지기도 한다.
+        그래서 티커 그룹(서로 겹치지 않음) 단위로 원시 페이지를 모아 중복 행을
+        지운 뒤 한 번 집계한다 (CLAUDE.md §1).
         """
         params: dict = {}
         if since:
             params["filingdate.gte"] = since
-        for chunk in self._paginate("SF2", params, tickers):
-            yield _aggregate_insiders(chunk)
+        groups = self._ticker_groups("SF2", tickers) if self.api == "direct" else [tickers]
+        for group in groups:
+            pages = list(self._paginate("SF2", params, group))
+            if not pages:
+                continue
+            raw = pd.concat(pages, ignore_index=True)
+            deduped = raw.drop_duplicates()
+            if len(deduped) < len(raw):
+                logger.info(
+                    "SF2 페이지 경계 중복 %d행 제거 (수신 %d행)", len(raw) - len(deduped), len(raw)
+                )
+            yield _aggregate_insiders(deduped)
 
     def actions(self, since: str | None = None) -> Iterator[pd.DataFrame]:
         """
@@ -330,6 +358,7 @@ class SharadarProvider:
             "fundamentals": lambda df: iter([_csv_fundamentals(df)]),
             "prices": lambda df: iter([normalize_columns(_drop_raw_close(df), "sharadar")]),
             "institutions": lambda df: iter([_csv_institutions(df)]),
+            # insiders 는 청크별로 내보내면 안 된다 — 아래 `_load_insiders_csv` 가 맡는다
             "insiders": lambda df: iter([_aggregate_insiders(df)]),
             # 이벤트 테이블은 벤더 컬럼명이 이미 표준형이라 그대로 통과시킨다
             "actions": lambda df: iter([df]),
@@ -339,7 +368,10 @@ class SharadarProvider:
         }
         if kind not in readers:
             raise ValueError(f"알 수 없는 CSV 종류 '{kind}'. 지원: {sorted(readers)}")
-        for chunk in pd.read_csv(path, chunksize=200_000):
+        if kind == "insiders":
+            yield from _load_insiders_csv(path)
+            return
+        for chunk in pd.read_csv(path, chunksize=_CSV_CHUNK_ROWS):
             yield from readers[kind](_restore_pit_column(chunk, kind))
 
     # ------------------------------------------------------------------ 내부
@@ -351,6 +383,14 @@ class SharadarProvider:
         else:
             yield from self._paginate_ndl(table, {**params, **_ticker_param(tickers)})
 
+    def _ticker_groups(self, table: str, tickers: list[str] | None) -> list[list[str] | None]:
+        """직판 요청의 티커 청크. 티커가 없으면 무필터 한 묶음([None])."""
+        if not tickers:
+            return [None]
+        # 벤더 하드 리밋을 넘는 값은 조용히 400 이 되므로 여기서 자른다
+        size = min(self.chunk_size or _DIRECT_CHUNK.get(table, 30), MAX_TICKERS_PER_REQUEST)
+        return [tickers[i : i + size] for i in range(0, len(tickers), size)]
+
     def _paginate_direct(
         self, table: str, params: dict, tickers: list[str] | None = None
     ) -> Iterator[pd.DataFrame]:
@@ -360,16 +400,7 @@ class SharadarProvider:
         date_col = _DIRECT_PAGE_COL.get(table)
         rename = _DIRECT_RENAME.get(table, {})
 
-        if tickers:
-            # 벤더 하드 리밋을 넘는 값은 조용히 400 이 되므로 여기서 자른다
-            size = min(self.chunk_size or _DIRECT_CHUNK.get(table, 30), MAX_TICKERS_PER_REQUEST)
-            groups: list[list[str] | None] = [
-                tickers[i : i + size] for i in range(0, len(tickers), size)
-            ]
-        else:
-            groups = [None]
-
-        for group in groups:
+        for group in self._ticker_groups(table, tickers):
             query = dict(params)
             if group:
                 query["ticker"] = ",".join(group)
@@ -483,13 +514,27 @@ def _parse_direct_payload(payload: dict | list) -> pd.DataFrame:
 
 
 def _default_get_json(url: str, params: dict) -> dict | list:
+    """HTTP GET → JSON. 오류 메시지에 쿼리스트링(api_key)을 절대 담지 않는다.
+
+    requests 의 HTTPError·ConnectionError·Timeout 문자열은 키가 든 전체 URL 을
+    담고, CLI 는 예외를 잡지 않아 트레이스백이 터미널·Airflow 로그에 그대로
+    남는다. 그래서 `url`(쿼리 없는 기본 URL)만 남기고 `from None` 으로 원인
+    체인을 끊는다. `resp.url` 도 키를 담으므로 쓰지 않는다.
+    """
     import requests
 
-    resp = requests.get(url, params=params, timeout=60)
+    try:
+        resp = requests.get(url, params=params, timeout=(10, 60))
+    except requests.RequestException as exc:
+        raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
     if resp.status_code == 429 or resp.status_code >= 500:
         raise TransientAPIError(f"HTTP {resp.status_code}: {url}")
-    resp.raise_for_status()
-    payload: dict | list = resp.json()
+    if resp.status_code >= 400:
+        raise APIHTTPError(f"HTTP {resp.status_code} {resp.reason}: {url}")
+    try:
+        payload: dict | list = resp.json()
+    except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
+        raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
     return payload
 
 
@@ -590,10 +635,23 @@ def _csv_institutions(df: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _aggregate_insiders(chunk: pd.DataFrame) -> pd.DataFrame:
-    """SF2 거래 단위 → (ticker, 분기) 순매수 주식수. datekey = 분기말 + 3일."""
+def _aggregate_insiders(chunk: pd.DataFrame, today: pd.Timestamp | None = None) -> pd.DataFrame:
+    """SF2 거래 단위 → (ticker, 분기) 순매수 주식수. datekey = 분기말 + 3일.
+
+    `chunk` 에는 그 (ticker, 분기)의 거래가 **전부** 들어 있어야 한다 — 일부만
+    넘기면 부분합이 나온다. 여러 조각으로 나눠 읽는 경로는
+    `_insider_partial_sums` 로 조각별 합을 낸 뒤 `_finalize_insiders` 로 합친다.
+    """
+    part, dropped = _insider_partial_sums(chunk)
+    return _finalize_insiders([part], dropped, today=today)
+
+
+def _insider_partial_sums(chunk: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """SF2 거래 단위 → (ticker, 분기) 부분합과, 분기를 정할 수 없어 빠진 행 수."""
     df = chunk.copy()
     df["filingdate"] = pd.to_datetime(df["filingdate"])
+    # groupby 는 키가 결측인 행을 조용히 버린다 — 버린 수를 세어 둔다 (CLAUDE.md §1)
+    dropped = int((df["filingdate"].isna() | df["ticker"].isna()).sum())
     df["calendardate"] = df["filingdate"] + pd.offsets.QuarterEnd(0)
     # transactionshares: 매수 양수 / 매도 음수 (Sharadar 규약).
     # 직판 JSON 은 숫자를 문자열로 주므로 합산 전 강제 변환한다.
@@ -603,6 +661,52 @@ def _aggregate_insiders(chunk: pd.DataFrame) -> pd.DataFrame:
         .agg(insider_net_shares=("transactionshares", "sum"))
         .reset_index()
     )
+    return grouped, dropped
+
+
+def _finalize_insiders(
+    parts: list[pd.DataFrame], dropped: int = 0, today: pd.Timestamp | None = None
+) -> pd.DataFrame:
+    """조각별 부분합을 (ticker, 분기)로 다시 합치고 datekey 를 붙인다.
+
+    아직 끝나지 않은 분기(datekey > 오늘)는 구조적으로 부분합이다. 스토어가
+    최초 우선 업서트라 지금 넣으면 그 부분합이 영구히 고정되므로 적재하지 않고
+    건수를 경고로 남긴다 — 분기가 끝난 뒤의 적재가 확정값을 넣는다.
+    """
+    if dropped:
+        logger.warning("SF2 %d행 제외 — filingdate/ticker 결측이라 분기를 정할 수 없음", dropped)
+    combined = pd.concat(parts, ignore_index=True)
+    grouped = (
+        combined.groupby(["ticker", "calendardate"])
+        .agg(insider_net_shares=("insider_net_shares", "sum"))
+        .reset_index()
+    )
     grouped["datekey"] = grouped["calendardate"] + pd.Timedelta(days=3)
+    cutoff = (pd.Timestamp.today() if today is None else today).normalize()
+    open_quarter = grouped["datekey"] > cutoff
+    if open_quarter.any():
+        logger.warning(
+            "SF2 진행 중 분기 %d개 (ticker, 분기) 제외 — datekey > %s 라 부분합이다",
+            int(open_quarter.sum()),
+            cutoff.date(),
+        )
+        grouped = grouped.loc[~open_quarter].reset_index(drop=True)
     validate_pit_frame(grouped)
     return grouped
+
+
+def _load_insiders_csv(path: str | Path) -> Iterator[pd.DataFrame]:
+    """SF2 벌크 CSV → 분기 집계. 청크별 부분합을 모아 **한 번만** 합쳐 낸다.
+
+    청크마다 집계해 내보내면 청크 경계에 걸린 (ticker, 분기)가 부분합 여러 개로
+    나뉘고, 스토어는 첫 부분합만 남긴다 (2026-12 감사 1-4). 원시 행은 청크째
+    버리고 작은 부분합만 들고 있으므로 메모리는 그대로 가볍다.
+    """
+    parts: list[pd.DataFrame] = []
+    dropped = 0
+    for chunk in pd.read_csv(path, chunksize=_CSV_CHUNK_ROWS):
+        part, missing = _insider_partial_sums(_restore_pit_column(chunk, "insiders"))
+        parts.append(part)
+        dropped += missing
+    if parts:
+        yield _finalize_insiders(parts, dropped)

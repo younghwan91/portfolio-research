@@ -126,9 +126,12 @@ def build_block(
     fmts = [".2%", ".1%", ".1%", ".3f", ".2f"]
     rows += [row(n, k, f) for n, k, f in zip(s["rows"], keys, fmts)]
     if trials:
+        from opt_portfolio.config import RISK_FREE_RATE
         from opt_portfolio.factor.research.overfitting import deflated_sharpe_ratio
 
-        dsr = deflated_sharpe_ratio(oos, trials)
+        # oos 는 일별 walk-forward 수익률(metrics 가 ann=252 로 연율화한다) — DSR 도
+        # 표의 Sharpe 와 같은 초과수익 기준으로 잰다.
+        dsr = deflated_sharpe_ratio(oos, trials, risk_free_rate_per_period=RISK_FREE_RATE / 252)
         cell = f"**{dsr:.3f}**" + (" ✓" if dsr >= 0.95 else "")
         name = s["dsr"].format(trials=trials)
         rows.append(f"| {name} | {cell} |" + (" — |" if bench is not None else ""))

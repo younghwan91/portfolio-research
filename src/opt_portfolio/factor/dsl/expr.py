@@ -200,6 +200,25 @@ class Const(Expr):
         return repr(self.value)
 
 
+@dataclass(frozen=True, eq=False)
+class Given(Expr):
+    """
+    이미 평가된 Panel 을 그대로 내놓는 리프.
+
+    기본 표현식을 한 번 평가해 둔 뒤 스코어링 꼬리(역수·윈저·중립화·부호)만 다시 거는
+    용도다 (pipeline.factor_panel). 프레임을 들고 있으므로 값 비교·해시는 하지 않는다
+    (eq=False — 객체 동일성).
+    """
+
+    panel: Panel
+
+    def eval(self, ctx: PanelContext) -> Panel:
+        return self.panel
+
+    def describe(self) -> str:
+        return "<given>"
+
+
 class _ConstOnly(Exception):
     """상수는 단독 평가되지 않는다 — BinOp 가 흡수한다."""
 

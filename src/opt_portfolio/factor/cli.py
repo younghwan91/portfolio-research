@@ -521,8 +521,15 @@ def cmd_optimize(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------ 엔트리
 
 
-def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+def _build_parser() -> argparse.ArgumentParser:
+    """
+    서브커맨드 파서 — main() 과 테스트가 같은 파서를 쓴다.
+
+    핸들러(와 `_pipeline` 같은 공용 헬퍼)가 읽는 `args.<속성>` 은 해당 서브파서가
+    전부 정의해야 한다. `report` 에 `--tickers-file` 이 빠져 `_pipeline` 이
+    AttributeError 로 죽던 일이 있었다 — `tests/factor/test_audit_fix_cli_search.py`
+    가 모든 서브커맨드에 대해 이를 검사한다.
+    """
     parser = argparse.ArgumentParser(prog="opt-factor", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -607,6 +614,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("report", help="HTML 티어시트 생성")
     p.add_argument("--store", required=True)
     p.add_argument("--config", required=True)
+    # _pipeline 이 args.tickers_file 을 읽는다 — 빠지면 report 가 항상 AttributeError
+    p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
     p.add_argument("--start", default=None)
     p.add_argument("--end", default=None)
     p.add_argument("--out", default="tearsheet.html")
@@ -617,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--store", required=True)
     p.add_argument("--config", required=True)
     p.add_argument("--space", required=True)
-    p.add_argument("--tickers-file", default=None)
+    p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
     p.add_argument("--start", default=None)
     p.add_argument("--end", default=None)
     p.add_argument("--grid-steps", type=int, default=4, help="연속 축을 몇 단계로 이산화하는가")
@@ -651,7 +660,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default=None)
     p.set_defaults(fn=cmd_optimize)
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    args = _build_parser().parse_args(argv)
     return int(args.fn(args))
 
 

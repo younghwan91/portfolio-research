@@ -162,6 +162,17 @@ class PanelContext:
             return panel.data
         return self.to_daily(panel.data, panel.avail)
 
+    def clear_promote_cache(self) -> None:
+        """
+        승격 LRU 를 비운다.
+
+        파이프라인이 승격 결과를 신호일 그리드로 줄인 뒤(유니버스 마스크 완성 후, 팩터
+        패널을 전부 만든 뒤) 부른다. 그 뒤로는 캐시를 다시 읽을 일이 없는데 일별 프레임
+        최대 PROMOTE_CACHE_SIZE 개(풀 폭에서 ≈5GB)가 walk-forward 끝까지 남아 있었다.
+        비운 뒤 같은 프레임을 다시 승격하면 같은 계산을 다시 할 뿐 값은 같다.
+        """
+        self._promote_cache.clear()
+
     @property
     def trading_calendar(self) -> pd.DatetimeIndex:
         if self.calendar is not None:
