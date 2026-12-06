@@ -317,7 +317,7 @@ class TestTransforms:
         assert {"inst_shares", "inst_holders"} <= set(frame.columns)
 
     def test_fundamentals_pit_violation_fails_on_api_path(self) -> None:
-        # 벌크 CSV 경로는 소수 위반을 버리지만, API 경로는 그대로 멈춘다
+        # 두 경로 모두 누적 1% 이하 위반만 버린다 (PV-3) — 1행 중 1행 위반(100%)이면 멈춘다
         payload = {
             "data": [
                 {

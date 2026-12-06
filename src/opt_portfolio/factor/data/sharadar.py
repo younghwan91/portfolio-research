@@ -19,7 +19,9 @@ marketcap/ev 는 백만 달러 단위 (달러로 환산).
 
 환경변수: SHARADAR_API_KEY (직판) / NASDAQ_DATA_LINK_API_KEY (폴백).
 `settings.Settings.from_env()` 가 읽는다.
-요청 한도·타임아웃·재시도 횟수는 `factor/data/limits.py`.
+요청 한도·타임아웃·재시도 횟수는 `factor/data/limits.py`. 예외(`TransientAPIError`·
+`APIHTTPError`·`TruncatedDataError` 등)는 FMP 어댑터와 함께 쓰도록
+`factor/data/provider.py` 에 있고, 예전 import 경로를 위해 이 모듈에서도 같은 이름으로 보인다.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from pathlib import Path
 
 import pandas as pd
 from tenacity import (
+    before_sleep_log,
     retry,
     retry_if_exception_type,
     stop_after_attempt,
@@ -38,14 +41,25 @@ from tenacity import (
 
 from opt_portfolio.factor.data.limits import (
     HTTP_TIMEOUT_S,
+    MAX_NDL_PAGES_PER_QUERY,
     MAX_PAGES_PER_QUERY,
     MAX_TICKERS_PER_REQUEST,
+    NDL_TICKER_PARAM_MAX_CHARS,
     RETRY_BACKOFF_MAX_S,
     RETRY_BACKOFF_MULTIPLIER,
     RETRY_MAX_ATTEMPTS,
     SHARADAR_PAGE_LIMIT,
 )
-from opt_portfolio.factor.data.provider import normalize_columns, validate_pit_frame
+from opt_portfolio.factor.data.provider import (
+    APIHTTPError,
+    APIRequestError,
+    PitViolationTally,
+    TransientAPIError,
+    TruncatedDataError,
+    drop_pit_violations,
+    normalize_columns,
+    validate_pit_frame,
+)
 from opt_portfolio.factor.data.schema import DEFAULT_DIMENSION, FILING_LAG_13F_DAYS
 from opt_portfolio.settings import Settings
 
@@ -141,31 +155,40 @@ _SF3A_RENAME = {"shrunits": "inst_shares", "shrholders": "inst_holders"}
 #: 경계를 일부러 만들 수 있게 하기 위해서다 (내부자 분기 합계 경계 검증).
 _CSV_CHUNK_ROWS = 200_000
 
+#: pandas 2.x `read_csv` 의 기본 결측 문자열 (`pandas._libs.parsers.STR_NA_VALUES`).
+#: 비공개 모듈을 import 하지 않으려고 옮겨 적었다. 티커 열에는 쓰지 않는다 —
+#: "NA"·"NULL" 은 실제 티커일 수 있다 (리뷰 SH-7, `_read_csv_chunks`).
+_DEFAULT_NA_STRINGS = (
+    "",
+    "#N/A",
+    "#N/A N/A",
+    "#NA",
+    "-1.#IND",
+    "-1.#QNAN",
+    "-NaN",
+    "-nan",
+    "1.#IND",
+    "1.#QNAN",
+    "<NA>",
+    "N/A",
+    "NA",
+    "NULL",
+    "NaN",
+    "None",
+    "n/a",
+    "nan",
+    "null",
+)
 
-class TransientAPIError(RuntimeError):
-    """재시도 대상 (429 / 5xx / 연결 오류·타임아웃 / 잘린 응답 본문).
-
-    메시지에는 쿼리스트링 없는 기본 URL 만 담는다 — api_key 가 로그에 남지 않게.
-    """
-
-
-class APIHTTPError(RuntimeError):
-    """재시도하지 않는 HTTP 오류 (429 를 뺀 4xx). 메시지에 api_key 를 담지 않는다."""
-
-
-class TruncatedDataError(RuntimeError):
-    """페이지네이션이 전 구간을 받지 못하고 끝났다 — 조용히 넘어가면 안 되는 상황.
-
-    이 저장소의 실데이터 버그는 전부 절단이 '성공' 로그와 함께 발생해서
-    한참 뒤에야 드러났다. 부분 데이터로 백테스트를 돌리면 수익률이 조용히
-    틀리므로, 잘린 것이 확실한 경로에서는 진행하지 않고 즉시 실패한다.
-    """
+#: 직판 SF2 페이지를 합칠 때 쓰는 임시 컬럼 — 같은 내용의 줄이 그 페이지에서 몇 번째인가.
+_OCCURRENCE_COL = "__occurrence"
 
 
 def _ticker_param(tickers: list[str] | None) -> dict[str, str]:
     """티커 목록을 NDL 쿼리 파라미터로 바꾼다.
 
-    NDL 경로 전용 — 직판은 청크 단위로 ticker 를 직접 세팅한다.
+    NDL 경로 전용 — 직판은 청크 단위로 ticker 를 직접 세팅한다. 길이 상한은
+    `_ndl_ticker_groups` 가 먼저 맞춘다.
 
     Args:
         tickers: 티커 목록. None 이거나 비었으면 필터 없음.
@@ -174,6 +197,57 @@ def _ticker_param(tickers: list[str] | None) -> dict[str, str]:
         `{"ticker": "A,B,..."}`, 티커가 없으면 빈 dict.
     """
     return {"ticker": ",".join(tickers)} if tickers else {}
+
+
+def _ndl_ticker_groups(tickers: list[str] | None) -> list[list[str] | None]:
+    """NDL 요청의 티커 묶음 — 쉼표로 이은 길이가 `NDL_TICKER_PARAM_MAX_CHARS` 를 넘지 않게.
+
+    NDL 은 티커 목록 전체를 쿼리 값 하나로 받는다. 유니버스 전체(수천 종목)를 한 값으로
+    보내면 URL 길이 상한을 넘어 요청 자체가 거부된다 (리뷰 SH-14).
+
+    Args:
+        tickers: 티커 목록. None 이거나 비었으면 무필터 한 묶음([None]).
+
+    Returns:
+        티커 묶음 목록. 각 묶음의 `",".join` 길이는 상한 이하다 (티커 하나가 상한보다
+        길면 그 티커만 담은 묶음이 된다).
+    """
+    if not tickers:
+        return [None]
+    groups: list[list[str] | None] = []
+    current: list[str] = []
+    length = 0
+    for ticker in tickers:
+        extra = len(ticker) + (1 if current else 0)
+        if current and length + extra > NDL_TICKER_PARAM_MAX_CHARS:
+            groups.append(current)
+            current, extra, length = [], len(ticker), 0
+        current.append(ticker)
+        length += extra
+    groups.append(current)
+    return groups
+
+
+def _read_csv_chunks(path: str | Path) -> Iterator[pd.DataFrame]:
+    """벌크 CSV 를 `_CSV_CHUNK_ROWS` 행씩 읽는다. 티커 열의 "NA"·"NULL" 을 결측으로 바꾸지 않는다.
+
+    `pd.read_csv` 는 기본값으로 "NA"·"NULL"·"None" 같은 문자열을 NaN 으로 읽는다. 티커가
+    그 문자열인 종목은 키 결측이 되어 스토어·집계에서 원인 없이 사라진다 (리뷰 SH-7).
+    헤더를 먼저 읽어 티커 열만 빈 칸을 결측으로 보고, 나머지 열은 pandas 기본값을 그대로 쓴다.
+
+    Args:
+        path: 벌크 CSV 경로 (zip/gz 가능 — pandas 가 확장자로 처리한다).
+
+    Yields:
+        CSV 청크.
+    """
+    header = pd.read_csv(path, nrows=0).columns
+    na_values: dict[str, list[str]] = {
+        col: list(_DEFAULT_NA_STRINGS) if col != "ticker" else [""] for col in header
+    }
+    yield from pd.read_csv(
+        path, chunksize=_CSV_CHUNK_ROWS, keep_default_na=False, na_values=na_values
+    )
 
 
 class SharadarProvider:
@@ -211,10 +285,18 @@ class SharadarProvider:
                 히스토리를 받으면 티커당 행수가 늘어 청크를 줄여야 한다.
 
         Raises:
-            ValueError: `api` 가 "direct"·"ndl" 이 아닐 때.
+            ValueError: `api` 가 "direct"·"ndl" 이 아니거나, `page_size` 가 1 미만이거나
+                벤더 상한(`SHARADAR_PAGE_LIMIT`)을 넘을 때.
         """
         if api not in ("direct", "ndl"):
             raise ValueError(f"api 는 'direct' 또는 'ndl' 이어야 합니다: {api!r}")
+        # 상한보다 큰 limit 를 보내도 응답은 상한까지만 온다. 그러면 모든 페이지가 '짧은
+        # 페이지'로 보여 첫 페이지 뒤에 조용히 끝나고, TICKERS 절단 검사도 꺼진다 (리뷰 SH-5).
+        if not 1 <= page_size <= SHARADAR_PAGE_LIMIT:
+            raise ValueError(
+                f"page_size 는 1 이상 {SHARADAR_PAGE_LIMIT} 이하여야 합니다: {page_size} — "
+                "벤더 상한보다 크면 응답이 한도를 채웠는지 판정할 수 없습니다"
+            )
         self.api = api
         self.api_key = api_key or Settings.from_env().sharadar_api_key.reveal()
         self._get_json = get_json or _default_get_json
@@ -227,18 +309,25 @@ class SharadarProvider:
     ) -> Iterator[pd.DataFrame]:
         """SF1 분기 재무 (as-reported `ARQ`) → 정규화 + PIT 검증.
 
+        PIT 위반 행은 벌크 CSV 경로와 같은 정책으로 다룬다 — 누적 1% 이하면 경고와 함께
+        버리고, 넘으면 멈춘다 (`drop_pit_violations`, 리뷰 PV-3·SH-11).
+
         Args:
             since: 이 날짜(YYYY-MM-DD) 이후 갱신(`lastupdated`)분만. None 이면 전량.
             tickers: 대상 티커. None 이면 무필터.
 
         Yields:
-            정규화되고 `validate_pit_frame` 을 통과한 분기 재무 청크.
+            정규화되고 PIT 위반 행이 빠진 뒤 `validate_pit_frame` 을 통과한 분기 재무 청크.
+
+        Raises:
+            ValueError: 누적 PIT 위반이 1% 를 넘을 때.
         """
         params: dict[str, str] = {"dimension": DEFAULT_DIMENSION}
         if since:
             params["lastupdated.gte"] = since
+        tally = PitViolationTally()
         for chunk in self._paginate("SF1", params, tickers):
-            frame = normalize_columns(chunk, "sharadar")
+            frame = drop_pit_violations(normalize_columns(chunk, "sharadar"), tally=tally)
             validate_pit_frame(frame)
             yield frame
 
@@ -325,31 +414,45 @@ class SharadarProvider:
         **페이지마다 집계하지 않는다.** (ticker, 분기)가 페이지 경계에 걸리면
         페이지별 부분합이 나오고, 스토어는 최초 우선 업서트라 첫 부분합만 남긴다.
         직판 마칭은 경계 날짜 행을 다시 받으므로 그 행이 두 번 더해지기도 한다.
-        그래서 티커 그룹(서로 겹치지 않음) 단위로 원시 페이지를 모아 중복 행을
-        지운 뒤 한 번 집계한다 (CLAUDE.md §1).
+        그래서 직판은 티커 그룹(서로 겹치지 않음) 단위로 원시 페이지를 모아 경계 중복을
+        지운 뒤(`_merge_overlapping_pages`) 한 번 집계한다 (CLAUDE.md §1). NDL 커서 페이지는
+        서로 겹치지 않으므로 페이지별 부분합을 모아 한 번 합친다 — 전 유니버스 원시
+        행을 메모리에 들고 있지 않는다 (리뷰 SH-9).
+
+        **`since` 는 그 분기의 첫날로 내린다** (리뷰 SH-4). 분기 중간부터 받으면 이미 끝난
+        분기를 `since` 이후 신고만으로 합산해 넣고, 최초 우선 업서트가 그 부분합을
+        영구히 고정한다.
 
         Args:
-            since: 이 공시일(`filingdate`, YYYY-MM-DD) 이후만. None 이면 전량.
+            since: 이 공시일(`filingdate`, YYYY-MM-DD) 이후만. 그 분기의 첫날로 내려서
+                요청한다. None 이면 전량.
             tickers: 대상 티커. None 이면 무필터.
 
         Yields:
-            티커 그룹 하나의 (ticker, calendardate, datekey, insider_net_shares) 집계.
+            티커 그룹 하나(NDL 은 전체 하나)의 (ticker, calendardate, datekey,
+            insider_net_shares) 집계.
         """
         params: dict[str, str] = {}
         if since:
-            params["filingdate.gte"] = since
-        groups = self._ticker_groups("SF2", tickers) if self.api == "direct" else [tickers]
-        for group in groups:
+            start = str(pd.Timestamp(since).to_period("Q").start_time.date())
+            if start != since:
+                logger.info("SF2 since %s → 분기 첫날 %s 로 내림 (분기 부분합 방지)", since, start)
+            params["filingdate.gte"] = start
+        if self.api == "ndl":
+            parts: list[pd.DataFrame] = []
+            dropped = 0
+            for page in self._paginate("SF2", params, tickers):
+                part, missing = _insider_partial_sums(page)
+                parts.append(part)
+                dropped += missing
+            if parts:
+                yield _finalize_insiders(parts, dropped)
+            return
+        for group in self._ticker_groups("SF2", tickers):
             pages = list(self._paginate("SF2", params, group))
             if not pages:
                 continue
-            raw = pd.concat(pages, ignore_index=True)
-            deduped = raw.drop_duplicates()
-            if len(deduped) < len(raw):
-                logger.info(
-                    "SF2 페이지 경계 중복 %d행 제거 (수신 %d행)", len(raw) - len(deduped), len(raw)
-                )
-            yield _aggregate_insiders(deduped)
+            yield _aggregate_insiders(_merge_overlapping_pages(pages))
 
     def actions(self, since: str | None = None) -> Iterator[pd.DataFrame]:
         """기업 액션 — split / dividend / listed / delisted / spinoff (2026-08-11 실측).
@@ -416,9 +519,21 @@ class SharadarProvider:
         목록으로 적재하면 폐지 종목을 돈 주고 받아놓고 버리게 된다.
         전체 유니버스는 TICKERS 벌크 CSV 로 확정하라.
 
+        직판 전용이다. NDL 에서 같은 조회(`datekey` 범위 필터)가 되는지는 실측 기록이
+        없어(CLAUDE.md §4) 흉내 내지 않고 거부한다 — 예전에는 `api="ndl"` 이어도 직판
+        URL 로 NDL 키를 보냈다 (리뷰 SH-14).
+
         Returns:
             정렬된 티커 목록. 최근 분기부터 최대 4개 분기를 거슬러 가며 처음 찾은 분기의 것.
+
+        Raises:
+            ValueError: `api` 가 "ndl" 일 때.
         """
+        if self.api != "direct":
+            raise ValueError(
+                "accessible_tickers 는 직판(api='direct') 전용입니다 — NDL 에서는 "
+                "--tickers 또는 --universe store 로 유니버스를 명시하세요"
+            )
         found: set[str] = set()
         for quarter_back in range(4):
             end = pd.Timestamp.today().normalize() - pd.DateOffset(months=3 * quarter_back)
@@ -447,10 +562,13 @@ class SharadarProvider:
             종류별로 정규화된 청크. insiders 는 파일 전체를 한 번에 집계해 하나만 낸다.
 
         Raises:
-            ValueError: 알 수 없는 `kind` 일 때.
+            ValueError: 알 수 없는 `kind` 일 때, fundamentals 의 PIT 위반이 파일 누적 1% 를
+                넘을 때.
         """
+        # PIT 위반 1% 판정은 청크가 아니라 파일 누적으로 한다 (리뷰 SH-11)
+        tally = PitViolationTally()
         readers: dict[str, Callable[[pd.DataFrame], Iterator[pd.DataFrame]]] = {
-            "fundamentals": lambda df: iter([_csv_fundamentals(df)]),
+            "fundamentals": lambda df: iter([_csv_fundamentals(df, tally=tally)]),
             "prices": lambda df: iter([normalize_columns(_drop_raw_close(df), "sharadar")]),
             "institutions": lambda df: iter([_csv_institutions(df)]),
             # insiders 는 청크별로 내보내면 안 된다 — 아래 `_load_insiders_csv` 가 맡는다
@@ -466,7 +584,7 @@ class SharadarProvider:
         if kind == "insiders":
             yield from _load_insiders_csv(path)
             return
-        for chunk in pd.read_csv(path, chunksize=_CSV_CHUNK_ROWS):
+        for chunk in _read_csv_chunks(path):
             yield from readers[kind](_restore_pit_column(chunk, kind))
 
     # ------------------------------------------------------------------ 내부
@@ -474,6 +592,8 @@ class SharadarProvider:
         self, table: str, params: dict, tickers: list[str] | None = None
     ) -> Iterator[pd.DataFrame]:
         """`self.api` 에 따라 직판 또는 NDL 페이지네이션으로 보낸다.
+
+        NDL 은 티커 목록을 URL 길이 상한 안의 묶음(`_ndl_ticker_groups`)으로 나눠 보낸다.
 
         Args:
             table: NDL 테이블 코드 (SF1·SEP·DAILY 등).
@@ -485,8 +605,9 @@ class SharadarProvider:
         """
         if self.api == "direct":
             yield from self._paginate_direct(table, params, tickers)
-        else:
-            yield from self._paginate_ndl(table, {**params, **_ticker_param(tickers)})
+            return
+        for group in _ndl_ticker_groups(tickers):
+            yield from self._paginate_ndl(table, {**params, **_ticker_param(group)})
 
     def _ticker_groups(self, table: str, tickers: list[str] | None) -> list[list[str] | None]:
         """직판 요청의 티커 청크. 티커가 없으면 무필터 한 묶음([None]).
@@ -517,6 +638,11 @@ class SharadarProvider:
 
         Yields:
             `_DIRECT_RENAME` 으로 PIT 컬럼명을 되돌린 페이지.
+
+        Raises:
+            ValueError: 날짜 커서가 있는 테이블을 티커 필터도 `from` 도 없이 요청할 때.
+                직판은 그 요청에 **가장 최근 N행**만 돌려주므로(04-data-contract §3) 이전
+                히스토리가 오류 없이 빠진다 (리뷰 SH-6). 예전에는 CLI 만 이 경로를 막았다.
         """
         slug = _DIRECT_TABLES.get(table, table.lower())
         url = _DIRECT_URL.format(table=slug)
@@ -527,6 +653,11 @@ class SharadarProvider:
             query = dict(params)
             if group:
                 query["ticker"] = ",".join(group)
+            elif date_col is not None and "from" not in query:
+                raise ValueError(
+                    f"{table}: 직판 무필터 요청은 `from` 없이는 가장 최근 "
+                    f"{self.page_size}행만 돌려줍니다 — 티커 목록을 넘기세요"
+                )
             for frame in self._march_forward(url, query, date_col, table):
                 yield frame.rename(columns=rename)
 
@@ -610,9 +741,13 @@ class SharadarProvider:
 
         Raises:
             ValueError: 응답이 dict(datatable 래퍼)가 아닐 때.
+            TruncatedDataError: 이미 받은 커서가 다시 오거나 페이지 상한
+                (`MAX_NDL_PAGES_PER_QUERY`)에 닿았을 때 (리뷰 A 3-3). 예전에는 상한 없는
+                `while True` 라 벤더 커서가 되풀이되면 끝나지 않았다.
         """
         cursor: str | None = None
-        while True:
+        seen: set[str] = set()
+        for _ in range(MAX_NDL_PAGES_PER_QUERY):
             query = {
                 **params,
                 "api_key": self.api_key,
@@ -631,11 +766,23 @@ class SharadarProvider:
             cursor = payload.get("meta", {}).get("next_cursor_id")
             if not cursor:
                 return
+            if cursor in seen:
+                raise TruncatedDataError(
+                    f"NDL {table}: 커서 {cursor!r} 가 다시 왔습니다 — 페이지네이션이 되풀이돼 "
+                    f"이후 구간을 받을 수 없습니다 (대상: {params.get('ticker', '<no ticker>')})"
+                )
+            seen.add(cursor)
+        raise TruncatedDataError(
+            f"NDL {table}: 페이지 상한({MAX_NDL_PAGES_PER_QUERY}) 도달 — 이후 구간이 "
+            "누락됐습니다. 티커를 나누거나 기간을 나눠 요청하세요"
+        )
 
     @retry(
         retry=retry_if_exception_type(TransientAPIError),
         wait=wait_exponential(multiplier=RETRY_BACKOFF_MULTIPLIER, max=RETRY_BACKOFF_MAX_S),
         stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
+        # 재시도가 일어났는지 로그로 남긴다 (리뷰 SH-15). 메시지에는 키 없는 예외 문자열만 실린다
+        before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
     def _fetch(self, url: str, params: dict) -> dict | list:
@@ -684,6 +831,13 @@ def _default_get_json(url: str, params: dict) -> dict | list:
     남는다. 그래서 `url`(쿼리 없는 기본 URL)만 남기고 `from None` 으로 원인
     체인을 끊는다. `resp.url` 도 키를 담으므로 쓰지 않는다.
 
+    키는 여전히 쿼리스트링으로 간다 (헤더 인증을 벤더가 받는지 실측 기록이 없다, CLAUDE.md §4).
+    루트 로깅을 DEBUG 로 내리면 `urllib3` 가 요청 경로(키 포함)를 DEBUG 로 남기므로, 요청 전에
+    `urllib3` 로거를 INFO 이상으로 묶는다 (`_cap_urllib3_logging`, 리뷰 SH-12).
+
+    잘못된 URL·스킴처럼 다시 보내도 같은 결과인 요청 오류는 재시도하지 않는다
+    (`APIRequestError`). 예전에는 `RequestException` 전부를 일시 오류로 보고 5회 재시도했다.
+
     Args:
         url: 쿼리스트링 없는 기본 URL. 오류 메시지에는 이것만 담는다.
         params: 쿼리 파라미터 (api_key 포함).
@@ -693,12 +847,23 @@ def _default_get_json(url: str, params: dict) -> dict | list:
 
     Raises:
         TransientAPIError: 연결 오류·타임아웃, HTTP 429/5xx, JSON 해석 실패 (재시도 대상).
+        APIRequestError: 잘못된 URL·스킴·헤더 (재시도하지 않는다).
         APIHTTPError: 429 를 뺀 HTTP 4xx.
     """
     import requests
 
+    _cap_urllib3_logging()
+    permanent = (
+        requests.exceptions.InvalidURL,
+        requests.exceptions.InvalidSchema,
+        requests.exceptions.MissingSchema,
+        requests.exceptions.InvalidHeader,
+        requests.exceptions.URLRequired,
+    )
     try:
         resp = requests.get(url, params=params, timeout=HTTP_TIMEOUT_S)
+    except permanent as exc:
+        raise APIRequestError(f"{type(exc).__name__}: {url}") from None
     except requests.RequestException as exc:
         raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
     if resp.status_code == 429 or resp.status_code >= 500:
@@ -710,6 +875,18 @@ def _default_get_json(url: str, params: dict) -> dict | list:
     except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
         raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
     return payload
+
+
+def _cap_urllib3_logging() -> None:
+    """`urllib3` 로거의 실효 레벨이 INFO 보다 낮으면 INFO 로 올린다.
+
+    `urllib3.connectionpool` 은 요청마다 쿼리스트링이 붙은 경로를 DEBUG 로 남긴다. 키가
+    쿼리스트링에 있으므로, 사용자가 루트 로깅을 DEBUG 로 내리면 키가 로그 파일·Airflow
+    로그로 샌다. 그 레코드만 막고 INFO 이상(경고·오류)은 그대로 둔다.
+    """
+    urllib3_logger = logging.getLogger("urllib3")
+    if urllib3_logger.getEffectiveLevel() < logging.INFO:
+        urllib3_logger.setLevel(logging.INFO)
 
 
 def _drop_raw_close(df: pd.DataFrame) -> pd.DataFrame:
@@ -729,49 +906,45 @@ def _drop_raw_close(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _csv_fundamentals(df: pd.DataFrame) -> pd.DataFrame:
+def _csv_fundamentals(df: pd.DataFrame, tally: PitViolationTally | None = None) -> pd.DataFrame:
     """SF1 벌크 CSV → 정규화 + PIT 검증.
 
     풀 히스토리 벌크에는 `datekey < reportperiod` 인 행이 극소수 섞여 있다
     (2026-08-11 실측: 수백만 행 중 4건). 이 위반은 look-ahead 를 부르므로
-    적재해선 안 되지만, 4행 때문에 전량을 버리는 것도 과하다.
+    적재해선 안 되지만, 4행 때문에 전량을 버리는 것도 과하다. 그래서 API 경로와
+    같은 공용 판정(`drop_pit_violations`)으로 버리고 건수를 남기며, 누적 1% 를 넘으면
+    멈춘다 (리뷰 PV-3·SH-11).
 
-    **버리는 방향이 안전한 방향이다** — 위반 행을 넣으면 없던 정보가
-    생기지만, 빼면 그 분기 하나가 없을 뿐이다. 그래서 제외하되 건수와
-    예시를 반드시 로그로 남긴다. 위반이 소수가 아니면(1% 초과) 벤더나
-    어댑터의 구조적 문제이므로 그때는 멈춘다.
+    `dimension` 열이 없으면 멈춘다 (리뷰 A 1-18). 예전에는 `df.get` 기본값 비교가 스칼라
+    `True` 가 되어 `KeyError: True` 로 죽었다. 차원을 모르는 파일을 ARQ 로 가정하면
+    재작성(MR*) 값이 섞여 look-ahead 가 된다.
 
     Args:
         df: SF1 벌크 CSV 청크 (벤더 컬럼명). `ARQ` 차원 행만 남긴다.
+        tally: 청크를 넘어 PIT 위반을 누적할 집계. None 이면 이 청크만으로 판정한다.
 
     Returns:
         정규화되고 PIT 위반 행이 빠진 분기 재무 프레임.
 
     Raises:
-        ValueError: `datekey < reportperiod` 위반이 1% 를 넘을 때.
+        ValueError: `dimension` 열이 없을 때, PIT 위반이 누적 1% 를 넘을 때.
     """
-    frame = df[df.get("dimension", DEFAULT_DIMENSION) == DEFAULT_DIMENSION]
-    frame = normalize_columns(frame, "sharadar")
-
-    if {"datekey", "reportperiod"} <= set(frame.columns):
-        datekey = pd.to_datetime(frame["datekey"], errors="coerce")
-        report = pd.to_datetime(frame["reportperiod"], errors="coerce")
-        bad = (datekey < report).fillna(False)
-        if bad.any():
-            share = bad.mean()
-            sample = frame.loc[bad, ["ticker", "datekey", "reportperiod"]].head(3)
-            if share > 0.01:
-                raise ValueError(
-                    f"PIT 위반이 {share:.1%} 로 과다합니다 — 벤더/어댑터 구조 문제입니다\n{sample}"
-                )
-            logger.warning(
-                "PIT 위반 %d행 제외 (수신 %d행) — datekey < reportperiod:\n%s",
-                int(bad.sum()),
-                len(frame),
-                sample.to_string(index=False),
-            )
-            frame = frame.loc[~bad]
-
+    if "dimension" not in df.columns:
+        raise ValueError(
+            f"SF1 벌크에 'dimension' 열이 없습니다 — {DEFAULT_DIMENSION}(as-reported) 행을 "
+            f"가를 수 없어 적재하지 않습니다. 열: {list(df.columns)[:10]}"
+        )
+    keep = df["dimension"] == DEFAULT_DIMENSION
+    if not keep.all():
+        # 벌크에는 ARQ·ARY·ART·MRQ… 가 함께 있어 줄어드는 것이 정상이다 — 그래도 수는 남긴다
+        logger.info(
+            "SF1 벌크: %s 외 차원 %d행 제외 (청크 %d행)",
+            DEFAULT_DIMENSION,
+            int((~keep).sum()),
+            len(df),
+        )
+    frame = normalize_columns(df[keep], "sharadar")
+    frame = drop_pit_violations(frame, tally=tally)
     validate_pit_frame(frame)
     return frame
 
@@ -825,11 +998,17 @@ def _csv_institutions(df: pd.DataFrame) -> pd.DataFrame:
     (`KeyError: 'calendardate'`, 2026-08-15 실측). 스토어의 `institutions` 가
     0행이었던 원인이다.
 
+    API 경로(`institutions`)와 같이 `validate_pit_frame` 을 거친다 (리뷰 SH-13). datekey 를
+    계산으로 만들어 위반은 날 수 없지만, 분기 날짜가 결측이면 datekey 도 결측이라 여기서 멈춘다.
+
     Args:
         df: SF3A 벌크 CSV 청크 (벤더 컬럼명).
 
     Returns:
         inst_shares·inst_holders·calendardate 와 datekey(분기말 + 45일)를 단 프레임.
+
+    Raises:
+        ValueError: 분기 날짜가 결측·해석 불가인 행이 있을 때 (PIT 계약 위반).
     """
     frame = df.rename(columns=_SF3A_RENAME)
     if "calendardate" not in frame.columns and "date" in frame.columns:
@@ -837,6 +1016,7 @@ def _csv_institutions(df: pd.DataFrame) -> pd.DataFrame:
     frame["datekey"] = pd.to_datetime(frame["calendardate"]) + pd.Timedelta(
         days=FILING_LAG_13F_DAYS
     )
+    validate_pit_frame(frame)
     return frame
 
 
@@ -858,8 +1038,43 @@ def _aggregate_insiders(chunk: pd.DataFrame, today: pd.Timestamp | None = None) 
     return _finalize_insiders([part], dropped, today=today)
 
 
+def _merge_overlapping_pages(pages: list[pd.DataFrame]) -> pd.DataFrame:
+    """직판 SF2 페이지들을 합친다 — 경계 날짜를 다시 받은 중복만 지우고 진짜 같은 줄은 둔다.
+
+    직판 마칭은 찬 페이지의 마지막 날짜부터 다음 페이지를 다시 받으므로 그 날짜의 줄이 두
+    페이지에 다 들어온다. 예전에는 전 열 `drop_duplicates()` 로 지웠는데, 한 신고 안에 내용이
+    같은 거래 줄이 둘이면 진짜 거래 하나까지 지웠다 (리뷰 SH-9).
+
+    다음 페이지는 경계 날짜의 줄을 **전부** 다시 담으므로, 같은 내용의 줄이 실제로 몇 번
+    있었는지는 어느 한 페이지 안에서 센 횟수의 최댓값이다. 페이지마다 '같은 내용 중 몇
+    번째인가'를 붙여 (내용, 순번)으로 중복을 지우면 그 최댓값만큼 남는다. 벤더의 신고 줄
+    식별자(실측 기록이 없다, CLAUDE.md §4)에 기대지 않는다.
+
+    Args:
+        pages: 한 티커 그룹의 직판 응답 페이지들 (받은 순서).
+
+    Returns:
+        경계 중복이 빠진 원시 거래 프레임.
+    """
+    tagged: list[pd.DataFrame] = []
+    for page in pages:
+        # 행 내용의 해시로 묶는다 — 결측(NaN)이 섞인 열에서도 같은 내용은 같은 해시다
+        row_hash = pd.util.hash_pandas_object(page, index=False)
+        occurrence = row_hash.groupby(row_hash).cumcount()
+        tagged.append(page.assign(**{_OCCURRENCE_COL: occurrence.to_numpy()}))
+    raw = pd.concat(tagged, ignore_index=True)
+    merged = raw.drop_duplicates().drop(columns=_OCCURRENCE_COL).reset_index(drop=True)
+    if len(merged) < len(raw):
+        logger.info("SF2 페이지 경계 중복 %d행 제거 (수신 %d행)", len(raw) - len(merged), len(raw))
+    return merged
+
+
 def _insider_partial_sums(chunk: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     """SF2 거래 단위 → (ticker, 분기) 부분합과, 분기를 정할 수 없어 빠진 행 수.
+
+    주식수를 해석할 수 없는 줄은 합에서 빠지므로 수를 세어 경고한다. 주식수가 전부
+    결측인 (ticker, 분기)는 0 이 아니라 결측으로 둔다 — '순매수 0' 과 '모름' 은 다르다
+    (`min_count=1`, 리뷰 SH-8).
 
     Args:
         chunk: SF2 거래 단위 프레임 (ticker·filingdate·transactionshares).
@@ -875,10 +1090,19 @@ def _insider_partial_sums(chunk: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     df["calendardate"] = df["filingdate"] + pd.offsets.QuarterEnd(0)
     # transactionshares: 매수 양수 / 매도 음수 (Sharadar 규약).
     # 직판 JSON 은 숫자를 문자열로 주므로 합산 전 강제 변환한다.
-    df["transactionshares"] = pd.to_numeric(df["transactionshares"], errors="coerce")
+    raw_shares = df["transactionshares"]
+    df["transactionshares"] = pd.to_numeric(raw_shares, errors="coerce")
+    unparsed = int((df["transactionshares"].isna() & raw_shares.notna()).sum())
+    if unparsed:
+        logger.warning(
+            "SF2 %d행의 transactionshares 를 숫자로 읽지 못해 합에서 뺐다 (수신 %d행)",
+            unparsed,
+            len(df),
+        )
     grouped = (
-        df.groupby(["ticker", "calendardate"])
-        .agg(insider_net_shares=("transactionshares", "sum"))
+        df.groupby(["ticker", "calendardate"])["transactionshares"]
+        .sum(min_count=1)
+        .rename("insider_net_shares")
         .reset_index()
     )
     return grouped, dropped
@@ -900,16 +1124,22 @@ def _finalize_insiders(
 
     Returns:
         (ticker, calendardate, insider_net_shares, datekey) 분기 집계.
-        datekey = 분기말 + 3일, 진행 중 분기는 빠진다.
+        datekey = 분기말 + 3일, 진행 중 분기는 빠진다. 주식수가 전부 결측인 분기는
+        `insider_net_shares` 가 결측이다.
     """
     if dropped:
         logger.warning("SF2 %d행 제외 — filingdate/ticker 결측이라 분기를 정할 수 없음", dropped)
     combined = pd.concat(parts, ignore_index=True)
     grouped = (
-        combined.groupby(["ticker", "calendardate"])
-        .agg(insider_net_shares=("insider_net_shares", "sum"))
+        combined.groupby(["ticker", "calendardate"])["insider_net_shares"]
+        .sum(min_count=1)
         .reset_index()
     )
+    unknown = int(grouped["insider_net_shares"].isna().sum())
+    if unknown:
+        logger.warning(
+            "SF2 %d개 (ticker, 분기)의 주식수가 전부 결측 — 0 이 아니라 결측으로 적재한다", unknown
+        )
     grouped["datekey"] = grouped["calendardate"] + pd.Timedelta(days=3)
     cutoff = (pd.Timestamp.today() if today is None else today).normalize()
     open_quarter = grouped["datekey"] > cutoff
@@ -939,7 +1169,7 @@ def _load_insiders_csv(path: str | Path) -> Iterator[pd.DataFrame]:
     """
     parts: list[pd.DataFrame] = []
     dropped = 0
-    for chunk in pd.read_csv(path, chunksize=_CSV_CHUNK_ROWS):
+    for chunk in _read_csv_chunks(path):
         part, missing = _insider_partial_sums(_restore_pit_column(chunk, "insiders"))
         parts.append(part)
         dropped += missing
