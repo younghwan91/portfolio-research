@@ -6,6 +6,8 @@ FMP 어댑터 — 보조 데이터 전용 (공매도 잔고, 애널리스트 추
 - 선행 EPS 성장률 (PEG_FWD 팩터) — 애널리스트 컨센서스
 
 환경변수: FMP_API_KEY (`settings.Settings.from_env()` 가 읽는다).
+예외(`TransientAPIError`·`APIHTTPError`)는 Sharadar 어댑터와 같은 클래스다 — 한 `except` 로
+두 어댑터를 잡는다 (`factor/data/provider.py`, 리뷰 SH-20·FMP-9).
 """
 
 from __future__ import annotations
@@ -27,22 +29,12 @@ from opt_portfolio.factor.data.limits import (
     RETRY_BACKOFF_MULTIPLIER,
     RETRY_MAX_ATTEMPTS,
 )
+from opt_portfolio.factor.data.provider import APIHTTPError, TransientAPIError
 from opt_portfolio.settings import Settings
 
 logger = logging.getLogger(__name__)
 
 _BASE = "https://financialmodelingprep.com"
-
-
-class TransientAPIError(RuntimeError):
-    """재시도 대상 (429 / 5xx / 연결 오류·타임아웃 / 잘린 응답 본문).
-
-    메시지에는 쿼리스트링 없는 기본 URL 만 담는다 — apikey 가 로그에 남지 않게.
-    """
-
-
-class APIHTTPError(RuntimeError):
-    """재시도하지 않는 HTTP 오류 (429 를 뺀 4xx). 메시지에 apikey 를 담지 않는다."""
 
 
 class FMPProvider:

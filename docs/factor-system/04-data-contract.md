@@ -75,7 +75,11 @@
 1. **`datekey >= reportperiod`** — 위반 행은 `validate_pit_frame()` 이 거부.
    ⚠️ `calendardate` 가 아니라 `reportperiod` 기준이다. `calendardate` 는
    표준화된 달력 분기말이라 비표준 결산월 기업(NKE 5월 결산)은
-   `datekey < calendardate` 가 정상이다.
+   `datekey < calendardate` 가 정상이다. `datekey` 가 결측·해석 불가인 행도 위반이다
+   (언제 공개됐는지 모른다). SF1 은 API·벌크 CSV 두 경로 모두 `drop_pit_violations()` 가
+   위반 행을 경고와 함께 버리고, **한 적재의 누적 위반이 1% 를 넘으면** 멈춘다
+   (2026-12-07 통일 — 그 전에는 API 는 한 행에 멈추고 CSV 는 20만 행 청크마다 1% 를 쟀다).
+   판정 규칙은 `factor/data/provider.py::_pit_violations` 하나다.
 2. **최초 공시 우선** — 같은 (ticker, 분기) 재공시(정정)는 무시된다.
    시장이 처음 본 숫자가 백테스트가 봐야 하는 숫자다.
 3. **소스별 공시일 분리** — SF1·SF3(+45일)·SF2(+3일)의 datekey 가 각각 관리되고,
@@ -117,17 +121,37 @@ https://api.sharadar.com/v1.0/data/{slug}?api_key=..&format=json&limit=..
 | 없음 | 페이지 내부 정렬만 | **가장 최근 N행** |
 
 → 어댑터는 **항상 티커 청크로 요청**(필터 있음 상태 강제)하고 `from` 을 올리며
-과거→최신으로 마칭한다. 무필터 대량조회 경로는 CLI 에서 제거했다.
+과거→최신으로 마칭한다. 무필터 대량조회 경로는 CLI 에서 제거했고, 어댑터도 날짜 커서가
+있는 테이블을 티커도 `from` 도 없이 요청하면 `ValueError` 로 거부한다
+(`_paginate_direct`, 2026-12-07). `page_size` 는 생성 시 1~10,000 으로 검증한다 — 상한보다
+크면 모든 페이지가 '짧은 페이지'로 보여 첫 페이지 뒤에 조용히 끝난다.
 
-청크 크기(`_DIRECT_CHUNK`): SEP·DAILY 5개, SF1·SF3A 100개, SF2 40개, TICKERS 200개.
+청크 크기(`_DIRECT_CHUNK`): SEP·DAILY 5개, SF1·SF3A·SF2·TICKERS 30개. 30 은 벤더 하드
+리밋(`MAX_TICKERS_PER_REQUEST`, 2026-08-11 실측)이고, `--chunk` 로 더 크게 줘도
+`_ticker_groups` 가 30 으로 자른다. (초판의 SF1·SF3A 100 / SF2 40 / TICKERS 200 은 전부
+400 "Too many tickers" 로 죽는 값이었다.)
+
+NDL 폴백(`--api ndl`)은 커서 페이지네이션이다. 티커 목록은 쿼리 값 하나로 가므로
+`NDL_TICKER_PARAM_MAX_CHARS`(2,000자)씩 나눠 보내고, 같은 커서가 다시 오거나 페이지 상한
+(`MAX_NDL_PAGES_PER_QUERY`)에 닿으면 `TruncatedDataError` 다. `accessible_tickers()` 는 직판
+전용이다 — NDL 에서는 `--tickers` 나 `--universe store` 로 유니버스를 명시한다.
+
+SF2(Form 4) 증분은 `--since` 를 **그 분기의 첫날로 내려** 요청한다. 분기 중간부터 받으면
+이미 끝난 분기를 일부 신고만으로 합산해 넣고, 최초 우선 업서트가 그 부분합을 고정한다.
+직판 페이지 경계에서 다시 받은 줄은 '페이지 안 같은 내용의 최대 개수'만 남겨 지운다 —
+한 신고 안에 내용이 같은 거래 줄이 둘이면 둘 다 남는다. 주식수가 전부 결측인
+(ticker, 분기)는 0 이 아니라 결측으로 적재한다.
+
+벌크 CSV 의 `ticker` 열은 빈 칸만 결측으로 읽는다. pandas 기본값은 "NA"·"NULL"·"None" 도
+결측으로 읽어, 그 문자열이 티커인 종목이 키 결측으로 사라졌다 (나머지 열은 기본값 그대로).
 
 ### 벤더 컬럼 함정
 
 | 컬럼 | 문제 | 대응 |
 |---|---|---|
 | `assetsavg` `equityavg` `invcapavg` | **ARQ 차원에서 전부 null** | `avg_balance()` 로 (전분기+당분기)/2 직접 계산 |
-| `debt`/`debtusd`, `cashneq`/`cashnequsd` | 원시·USD 공존 → 리네임 충돌 | USD 우선, 충돌 원시 컬럼 선제 제거 |
-| `close`/`closeadj` | 동일 | `closeadj` 우선 |
+| `debt`/`debtusd`, `cashneq`/`cashnequsd` | 원시·USD 공존 → 리네임 충돌 | USD 우선, 충돌 원시 컬럼 선제 제거. USD 변형 없이 원시만 오면 원시 컬럼을 버리고 경고한다 (`normalize_columns`) |
+| `close`/`closeadj` | 동일 | `closeadj` 우선. `closeadj` 없이 `close` 만 오면 버리고 경고한다 |
 
 ## 4. 구독 티어 실측
 

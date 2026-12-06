@@ -13,24 +13,30 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Literal
 
 FieldKind = Literal["stock", "flow", "price", "ratio", "meta"]
 FieldGrid = Literal["quarterly", "daily"]
-SourceTable = Literal["SF1", "SEP", "SF2", "SF3", "TICKERS", "ACTIONS", "FMP", "MACRO"]
+#: 원천 테이블. `DAILY` 는 Sharadar 일별 지표(marketcap·ev) — 가격(SEP)과 따로 적재된다.
+SourceTable = Literal["SF1", "SEP", "DAILY", "SF2", "SF3", "TICKERS", "ACTIONS", "FMP", "MACRO"]
 
 
 @dataclass(frozen=True)
 class FieldSpec:
     """표준 필드 하나의 메타데이터.
 
+    `vendor` 는 읽기 전용 매핑(`MappingProxyType`)이고 해시에서 빠진다. 예전에는 `dict` 라
+    frozen 인데도 `hash()` 가 `TypeError` 였고 매핑을 바깥에서 고칠 수 있었다 (리뷰 SC-6).
+
     Attributes:
         name: 표준 필드명 (팩터 표현식이 참조하는 이름).
         kind: 필드 성격. `flow` 는 TTM 에서 4분기 합, `stock` 은 최신값.
         grid: 평가 그리드 (`quarterly` 또는 `daily`).
-        source: 원천 테이블 (SF1·SEP·TICKERS·FMP 등).
-        vendor: 벤더명 → 벤더 쪽 필드명 매핑 (`{"sharadar": ..., "fmp": ...}`).
+        source: 원천 테이블 (SF1·SEP·DAILY·TICKERS·FMP 등).
+        vendor: 벤더명 → 벤더 쪽 필드명 읽기 전용 매핑 (`{"sharadar": ..., "fmp": ...}`).
         desc: 사람이 읽는 설명.
     """
 
@@ -38,7 +44,7 @@ class FieldSpec:
     kind: FieldKind
     grid: FieldGrid
     source: SourceTable
-    vendor: dict[str, str]
+    vendor: Mapping[str, str] = field(hash=False)
     desc: str
 
 
@@ -71,7 +77,14 @@ def _f(
         vendor["sharadar"] = sharadar
     if fmp:
         vendor["fmp"] = fmp
-    return FieldSpec(name=name, kind=kind, grid=grid, source=source, vendor=vendor, desc=desc)
+    return FieldSpec(
+        name=name,
+        kind=kind,
+        grid=grid,
+        source=source,
+        vendor=MappingProxyType(vendor),
+        desc=desc,
+    )
 
 
 # --------------------------------------------------------------- 손익계산서 (flow)
@@ -214,9 +227,32 @@ _BALANCE = [
     ),
     _f("tangibles", "stock", "quarterly", "SF1", "유형자산", sharadar="tangibles"),
     _f("invcap", "stock", "quarterly", "SF1", "투하자본", sharadar="invcap"),
-    _f("invcapavg", "stock", "quarterly", "SF1", "평균 투하자본", sharadar="invcapavg"),
-    _f("assetsavg", "stock", "quarterly", "SF1", "평균 총자산", sharadar="assetsavg"),
-    _f("equityavg", "stock", "quarterly", "SF1", "평균 자기자본", sharadar="equityavg"),
+    # *avg 세 필드는 ARQ 차원에서 전부 null 이다 (04-data-contract §3 실측). 쓰려 하면
+    # MissingDataError 로 막히니 avg_balance(F.assets) 처럼 직접 계산한다 (리뷰 SC-7).
+    _f(
+        "invcapavg",
+        "stock",
+        "quarterly",
+        "SF1",
+        "평균 투하자본 — ARQ 에서 전부 null, avg_balance(F.invcap) 를 쓴다",
+        sharadar="invcapavg",
+    ),
+    _f(
+        "assetsavg",
+        "stock",
+        "quarterly",
+        "SF1",
+        "평균 총자산 — ARQ 에서 전부 null, avg_balance(F.assets) 를 쓴다",
+        sharadar="assetsavg",
+    ),
+    _f(
+        "equityavg",
+        "stock",
+        "quarterly",
+        "SF1",
+        "평균 자기자본 — ARQ 에서 전부 null, avg_balance(F.equity) 를 쓴다",
+        sharadar="equityavg",
+    ),
     _f(
         "retearn",
         "stock",
@@ -282,8 +318,10 @@ _PRICE = [
     _f("high", "price", "daily", "SEP", "고가", sharadar="high", fmp="high"),
     _f("low", "price", "daily", "SEP", "저가", sharadar="low", fmp="low"),
     _f("volume", "price", "daily", "SEP", "거래량", sharadar="volume", fmp="volume"),
-    _f("mcap", "price", "daily", "SEP", "시가총액 (일별)", sharadar="marketcap", fmp="marketCap"),
-    _f("ev", "price", "daily", "SEP", "기업가치", sharadar="ev", fmp="enterpriseValue"),
+    # mcap·ev 의 원천은 SEP 가 아니라 DAILY 다 (`SharadarProvider.daily_metrics`, 백만 달러 →
+    # 달러 환산). DAILY 를 적재하지 않으면 이 두 필드만 통째로 빈다 (리뷰 SC-4).
+    _f("mcap", "price", "daily", "DAILY", "시가총액 (일별)", sharadar="marketcap", fmp="marketCap"),
+    _f("ev", "price", "daily", "DAILY", "기업가치", sharadar="ev", fmp="enterpriseValue"),
     _f("dividends", "price", "daily", "SEP", "배당락 배당금", sharadar="dividends"),
 ]
 
@@ -359,10 +397,33 @@ _META = [
     _f("secfilings", "meta", "daily", "TICKERS", "SEC EDGAR URL (CIK 포함)", sharadar="secfilings"),
 ]
 
-FIELDS: dict[str, FieldSpec] = {
-    spec.name: spec
-    for spec in (*_INCOME, *_BALANCE, *_CASHFLOW, *_PRICE, *_FLOW_PROXY, *_ESTIMATES, *_META)
-}
+
+def _index_fields(specs: Iterable[FieldSpec]) -> dict[str, FieldSpec]:
+    """`FieldSpec` 들을 이름으로 색인한다. 같은 이름이 두 번 나오면 멈춘다.
+
+    딕셔너리 컴프리헨션으로 조립하면 중복 정의가 뒤의 것으로 조용히 덮인다 — 어느 정의가
+    살아남았는지 아무도 모른다 (리뷰 SC-5, `FactorRegistry` 의 중복 검사와 같은 규칙).
+
+    Args:
+        specs: 색인할 필드 정의들 (정의 순서).
+
+    Returns:
+        표준 필드명 → `FieldSpec`.
+
+    Raises:
+        ValueError: 같은 표준 필드명이 두 번 이상 정의됐을 때.
+    """
+    index: dict[str, FieldSpec] = {}
+    for spec in specs:
+        if spec.name in index:
+            raise ValueError(f"표준 필드 '{spec.name}' 가 중복 정의됐습니다")
+        index[spec.name] = spec
+    return index
+
+
+FIELDS: dict[str, FieldSpec] = _index_fields(
+    (*_INCOME, *_BALANCE, *_CASHFLOW, *_PRICE, *_FLOW_PROXY, *_ESTIMATES, *_META)
+)
 
 
 def get_field(name: str) -> FieldSpec:
