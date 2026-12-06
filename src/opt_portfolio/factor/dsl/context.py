@@ -22,9 +22,12 @@ import numpy as np
 import pandas as pd
 
 from opt_portfolio.factor.data.schema import FieldKind, get_field
-from opt_portfolio.factor.dsl.expr import Panel
+from opt_portfolio.factor.dsl.expr import GridError, Panel
 
 logger = logging.getLogger(__name__)
+
+#: 일별 프레임에서 읽는 연속 통제변수 (`PanelContext.design_matrix`).
+_CONTINUOUS_CONTROLS = frozenset({"size", "beta"})
 
 #: 승격 캐시에 남길 프레임 수. 풀 히스토리에서 승격 프레임 하나가 362MB 다
 #: (9,000 거래일 × 6,895종목). 무제한이면 팩터 20개를 평가하는 것만으로
@@ -34,6 +37,15 @@ logger = logging.getLogger(__name__)
 #: 결과를 신호일 그리드로 줄인 직후 버리므로 호출 사이에 다시 쓰지 않는다.
 #: 그래서 작은 LRU 로 충분하다.
 PROMOTE_CACHE_SIZE = 4
+
+#: `availability`(기본 공시일 프레임)가 대표하는 소스. 이 소스만 `availability_by_source`
+#: 에 없을 때 기본 프레임으로 대신한다 — 다른 소스(13F 는 +45일)를 SF1 datekey 로
+#: 승격하면 그만큼 일찍 노출된다(리뷰 CTX-5).
+DEFAULT_AVAIL_SOURCE = "SF1"
+
+#: `calendar` 가 없을 때 거래일 캘린더를 빌려 올 일별 필드. 첫 프레임(삽입 순서)을 쓰면
+#: 날짜를 버린 피벗(mcap 등)이 먼저일 때 캘린더가 조용히 짧아진다(리뷰 CTX-7).
+CALENDAR_FIELD = "close"
 
 
 @dataclass
@@ -48,10 +60,11 @@ class PanelContext:
             분기 데이터를 일별로 승격할 때의 기본 기준.
         availability_by_source: {소스명("SF1"/"SF3"/…): 공시일 프레임}.
             소스마다 공시 지연이 다를 때 (13F 는 +45일) 필드별로 올바른
-            공시일을 쓰기 위한 오버라이드. 없는 소스는 기본값으로 폴백.
+            공시일을 쓰기 위한 오버라이드. `DEFAULT_AVAIL_SOURCE`(SF1)만 없을 때
+            `availability` 로 대신하고, 다른 소스가 없으면 `MissingDataError` 다.
         daily: {필드명: (거래일 × ticker) 프레임}
         meta: {필드명: (ticker → 값) 시리즈}. 섹터·소재지 등 저빈도 속성.
-        calendar: 일별 평가 캘린더 (거래일). 미지정 시 daily 프레임에서 추론.
+        calendar: 일별 평가 캘린더 (거래일). 미지정 시 daily `close` 의 인덱스.
     """
 
     quarterly: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
@@ -117,15 +130,31 @@ class PanelContext:
         return get_field(name).kind
 
     def _avail_for(self, source: str) -> pd.DataFrame | None:
-        """소스별 공시일 프레임 — 오버라이드 없으면 기본값.
+        """소스별 공시일 프레임.
+
+        기본 프레임 `availability` 는 SF1 datekey 다. 그래서 오버라이드가 없을 때 기본
+        프레임으로 대신하는 것은 SF1 뿐이다. 다른 소스를 SF1 datekey 로 승격하면 13F
+        필드가 최대 45일 일찍 노출된다(look-ahead, CLAUDE.md §3, 리뷰 CTX-5).
 
         Args:
             source: 필드의 데이터 소스명 ("SF1"/"SF3"/…).
 
         Returns:
-            `availability_by_source[source]`, 없으면 `availability`(None 일 수 있음).
+            `availability_by_source[source]`. SF1 이고 오버라이드가 없으면
+            `availability`(None 일 수 있음 — 승격 시점에 `MissingDataError`).
+
+        Raises:
+            MissingDataError: SF1 이 아닌 소스의 공시일 프레임이 없을 때.
         """
-        return self.availability_by_source.get(source, self.availability)
+        if source in self.availability_by_source:
+            return self.availability_by_source[source]
+        if source == DEFAULT_AVAIL_SOURCE:
+            return self.availability
+        raise MissingDataError(
+            f"소스 '{source}' 의 공시일 프레임이 availability_by_source 에 없습니다. "
+            f"{DEFAULT_AVAIL_SOURCE} datekey 로 대신하면 공시 지연이 다른 소스(13F 는 +45일)가 "
+            f"일찍 노출됩니다(look-ahead). 보유 소스: {sorted(self.availability_by_source)}"
+        )
 
     # -------------------------------------------------------------- PIT 승격
     def to_daily(self, quarterly: pd.DataFrame, avail: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -238,17 +267,24 @@ class PanelContext:
     def trading_calendar(self) -> pd.DatetimeIndex:
         """일별 평가 캘린더.
 
+        예전에는 `calendar` 가 없으면 daily dict 의 첫 프레임 인덱스를 썼다. 삽입 순서에
+        기대므로, 날짜를 버린 피벗(mcap 등)이 먼저 들어오면 캘린더가 조용히 짧아졌다
+        (리뷰 CTX-7). 지금은 가격 필드(`CALENDAR_FIELD`)로 정해 둔다.
+
         Returns:
-            `calendar` 가 있으면 그것, 없으면 첫 daily 프레임의 인덱스.
+            `calendar` 가 있으면 그것, 없으면 daily `close` 프레임의 인덱스.
 
         Raises:
-            MissingDataError: calendar 도 daily 데이터도 없을 때.
+            MissingDataError: calendar 도 daily `close` 도 없을 때.
         """
         if self.calendar is not None:
             return self.calendar
-        for frame in self.daily.values():
-            return pd.DatetimeIndex(frame.index)
-        raise MissingDataError("평가 캘린더를 결정할 수 없습니다 (daily 데이터 없음).")
+        if CALENDAR_FIELD in self.daily:
+            return pd.DatetimeIndex(self.daily[CALENDAR_FIELD].index)
+        raise MissingDataError(
+            f"평가 캘린더를 결정할 수 없습니다 — calendar 도 daily '{CALENDAR_FIELD}' 도 "
+            f"없습니다. 보유 daily 필드: {sorted(self.daily)}"
+        )
 
     # ------------------------------------------------------- 그룹 / 중립화 지원
     def groups(self, key: str, panel: Panel) -> pd.DataFrame:
@@ -289,9 +325,20 @@ class PanelContext:
 
         Raises:
             MissingDataError: 범주형 키가 meta 에 없을 때.
+            GridError: 분기 그리드 panel 에 연속 통제변수("size"/"beta")를 요청할 때.
+                일별 프레임을 calendardate(분기말, 흔히 비거래일)로 reindex 하면 행 전체가
+                NaN 이 되어 팩터가 조용히 사라진다(리뷰 CTX-4). `Neutralize` 는 분기 자식을
+                먼저 일별로 승격하므로 이 경로에 오지 않는다.
         """
         design: dict[str, pd.DataFrame] = {}
         index, columns = panel.data.index, panel.data.columns
+
+        continuous = [k for k in keys if k in _CONTINUOUS_CONTROLS]
+        if continuous and panel.grid != "daily":
+            raise GridError(
+                f"연속 통제변수 {continuous} 는 일별 그리드에서만 정의됩니다 "
+                f"(받은 그리드: {panel.grid}). 분기 패널은 공시일로 먼저 승격하세요."
+            )
 
         for key in keys:
             if key == "size":
@@ -358,6 +405,11 @@ def _promote_frame(
     각 (날짜 d, 종목 t) 에 `공시일 <= d` 인 가장 최근 분기값을 넣는다. 날짜마다 독립적으로
     고르므로 결과의 한 행은 그 날짜와 공시일만으로 정해진다.
 
+    값과 공시일을 처음에 한 번씩 numpy 배열로 바꾸고, 종목별 결과는 numpy 버퍼의 열에
+    쓴 뒤 마지막에 한 번 프레임으로 감싼다. 예전에는 종목마다 `out[ticker] =` 로 열을
+    교체해 블록이 쪼개지고 반복마다 `pd.to_datetime` 시리즈를 만들었다(감사 B-7). 값은
+    비트 단위로 같다(`tests/factor/test_dsl_findings.py::TestPromoteFrameBuffer`).
+
     Args:
         quarterly: (calendardate × ticker) 분기 값 프레임.
         avail: 셀별 공시일 프레임. quarterly 모양으로 reindex 한다.
@@ -367,14 +419,15 @@ def _promote_frame(
         (dates × ticker) float64 프레임. 첫 공시 전 날짜는 NaN.
     """
     avail_aligned = avail.reindex(index=quarterly.index, columns=quarterly.columns)
-    out = pd.DataFrame(np.nan, index=dates, columns=quarterly.columns, dtype="float64")
+    all_values = quarterly.to_numpy(dtype="float64")
+    all_keys = _datetime_matrix(avail_aligned)
     date_values = dates.to_numpy(dtype="datetime64[ns]")
+    buffer = np.full((len(dates), quarterly.shape[1]), np.nan, dtype="float64")
 
-    for ticker in quarterly.columns:
-        values = quarterly[ticker].to_numpy(dtype="float64")
-        keys = pd.to_datetime(avail_aligned[ticker]).to_numpy(dtype="datetime64[ns]")
+    for j in range(quarterly.shape[1]):
+        keys, values = all_keys[:, j], all_values[:, j]
 
-        valid = ~pd.isna(keys)
+        valid = ~np.isnat(keys)
         if not valid.any():
             continue
         keys, values = keys[valid], values[valid]
@@ -384,8 +437,28 @@ def _promote_frame(
 
         # searchsorted(side="right") - 1  ⇒  datekey <= d 인 마지막 인덱스
         pos = np.searchsorted(keys, date_values, side="right") - 1
-        picked = np.where(pos >= 0, values[np.clip(pos, 0, None)], np.nan)
-        out[ticker] = picked
+        buffer[:, j] = np.where(pos >= 0, values[np.clip(pos, 0, None)], np.nan)
+    return pd.DataFrame(buffer, index=dates, columns=quarterly.columns)
+
+
+def _datetime_matrix(frame: pd.DataFrame) -> np.ndarray:
+    """공시일 프레임을 (행 × 열) datetime64[ns] 배열로 한 번에 바꾼다.
+
+    열이 전부 tz 없는 datetime64 면(스토어 경로) 프레임째 한 번에 변환한다. 아니면(문자열·
+    object·tz 포함) 열마다 `pd.to_datetime` 을 거친다 — 예전 종목별 루프와 같은 변환이다.
+
+    Args:
+        frame: 공시일 프레임. 결측은 NaT/None/NaN.
+
+    Returns:
+        frame 과 같은 모양의 datetime64[ns] 배열. 결측은 NaT.
+    """
+    if all(pd.api.types.is_datetime64_dtype(dtype) for dtype in frame.dtypes):
+        whole: np.ndarray = frame.to_numpy(dtype="datetime64[ns]")
+        return whole
+    out = np.empty(frame.shape, dtype="datetime64[ns]")
+    for j in range(frame.shape[1]):
+        out[:, j] = pd.to_datetime(frame.iloc[:, j]).to_numpy(dtype="datetime64[ns]")
     return out
 
 

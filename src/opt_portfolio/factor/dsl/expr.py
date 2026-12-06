@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import logging
 import operator
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -30,11 +31,19 @@ import pandas as pd
 if TYPE_CHECKING:
     from opt_portfolio.factor.dsl.context import PanelContext
 
+logger = logging.getLogger(__name__)
+
 Grid = Literal["quarterly", "daily"]
 
-# 성장률 분모 가드: 분모 절대값이 이 비율(매출 대비) 미만이면 NaN.
-# 0 근처 분모에서 성장률이 폭발하는 것을 막는다.
-_GROWTH_DENOM_FLOOR = 1e-9
+#: 0 나눗셈 가드 (`_safe_div`): 분모 절대값이 이 값 이하면 NaN. 달러 단위에서는 사실상
+#: "정확히 0" 검사다 — 0 근처 분모의 폭발은 막지 못한다. 성장률의 폭발은
+#: `_GROWTH_DENOM_REL` 이 따로 막는다(리뷰 EXP-7·GR-2).
+_DENOM_ZERO_FLOOR = 1e-9
+
+#: 성장률 상대 분모 가드 (`Growth.scale`): 분모 절대값이 규모 기준(보통 매출)의 이 비율
+#: 미만이면 NaN. `01-factor-spec.md` §5 의 "매출액의 0.1%". 전년 순이익이 우연히 0 에
+#: 가까운 종목이 성장률 상단을 채우는 것을 막는다.
+_GROWTH_DENOM_REL = 1e-3
 
 
 @dataclass(frozen=True)
@@ -81,11 +90,12 @@ def _merge_avail(a: pd.DataFrame | None, b: pd.DataFrame | None) -> pd.DataFrame
         b: 오른쪽 피연산자의 공시일 프레임. None 이면 a 를 그대로 돌려준다.
 
     Returns:
-        outer join 으로 맞춘 셀별 늦은 공시일(datetime64[ns]). 둘 다 None 이면 None.
+        outer join 으로 맞춘 셀별 늦은 공시일(datetime64[ns]). 둘 다 None 이면 None,
+        같은 프레임 객체면 그 객체 그대로(자기 자신과의 max 는 자기 자신이다).
     """
     if a is None:
         return b
-    if b is None:
+    if b is None or a is b:
         return a
     a, b = a.align(b, join="outer")
     av = a.to_numpy(dtype="datetime64[ns]")
@@ -236,27 +246,35 @@ class Expr(ABC):
         """
         return TTM(self)
 
-    def qoq(self) -> Expr:
+    def qoq(self, scale: Expr | None = None) -> Expr:
         """전분기 대비 증감률.
+
+        Args:
+            scale: 상대 분모 가드의 규모 기준(같은 단위의 분기 표현식, 보통 매출).
+                None 이면 0 나눗셈 가드만 건다. `Growth` 참조.
 
         Returns:
             periods=1 `Growth` 노드.
         """
-        return Growth(self, periods=1, label="qoq")
+        return Growth(self, periods=1, label="qoq", scale=scale)
 
-    def yoy(self) -> Expr:
+    def yoy(self, scale: Expr | None = None) -> Expr:
         """전년동기 대비 증감률.
+
+        Args:
+            scale: 상대 분모 가드의 규모 기준(같은 단위의 분기 표현식, 보통 매출).
+                None 이면 0 나눗셈 가드만 건다. `Growth` 참조.
 
         Returns:
             periods=4 `Growth` 노드.
         """
-        return Growth(self, periods=4, label="yoy")
+        return Growth(self, periods=4, label="yoy", scale=scale)
 
     def accel(self, periods: int = 4) -> Expr:
         """성장률의 차분 = 2차 미분. 성장률 팩터 위에만 의미가 있다.
 
         Args:
-            periods: 차분 간격(행 수). 기본 4.
+            periods: 차분 간격(행 수, 0 이상). 분기 성장률 위면 분기 수다. 기본 4.
 
         Returns:
             `Diff` 노드.
@@ -267,10 +285,13 @@ class Expr(ABC):
         """값을 periods 행 뒤로 민다 (그리드의 행 단위 — 분기면 분기, 일별이면 거래일).
 
         Args:
-            periods: 미는 행 수.
+            periods: 미는 행 수 (0 이상 — 음수는 미래 행을 당겨 온다).
 
         Returns:
             `Shift` 노드.
+
+        Raises:
+            ValueError: periods 가 음수일 때.
         """
         return Shift(self, periods)
 
@@ -281,11 +302,14 @@ class Expr(ABC):
         정통 12-1 모멘텀은 mom(252, skip=21).
 
         Args:
-            days: 시작점까지의 거리(영업일).
-            skip: 끝점을 최근에서 뒤로 미는 영업일 수. 0 이면 당일까지.
+            days: 시작점까지의 거리(영업일, 0 이상).
+            skip: 끝점을 최근에서 뒤로 미는 영업일 수(0 이상). 0 이면 당일까지.
 
         Returns:
             `Momentum` 노드.
+
+        Raises:
+            ValueError: days 나 skip 이 음수일 때 (미래 행을 당겨 온다).
         """
         return Momentum(self, days=days, skip=skip)
 
@@ -312,10 +336,10 @@ class Expr(ABC):
         return Rolling(self, days=days, how="std")
 
     def pct_change(self, days: int = 1) -> Expr:
-        """days 행 전 대비 변화율.
+        """days 거래일 전 대비 변화율 (일별 그리드 전용).
 
         Args:
-            days: 비교 간격(행 수). 기본 1.
+            days: 비교 간격(거래일, 0 이상). 기본 1.
 
         Returns:
             `PctChange` 노드.
@@ -418,6 +442,9 @@ class Const(Expr):
     def eval(self, ctx: PanelContext) -> Panel:
         """상수는 단독 평가를 거부한다.
 
+        `BinOp` 의 한쪽 상수는 `_eval_pair` 가 흡수하므로, 여기까지 오는 것은 상수만으로 된
+        표현식(`Const(1.0)`, `-Const(2.0)` 등)이다.
+
         Args:
             ctx: 평가 컨텍스트 (쓰지 않는다).
 
@@ -425,9 +452,9 @@ class Const(Expr):
             반환하지 않는다 — 항상 예외를 던진다.
 
         Raises:
-            _ConstOnly: 항상. 상수만으로 된 표현식은 팩터가 아니다.
+            ConstantExpressionError: 항상. 상수만으로 된 표현식은 팩터가 아니다.
         """
-        raise _ConstOnly(self.value)
+        raise ConstantExpressionError(self.value)
 
     def describe(self) -> str:
         """상수 값의 repr.
@@ -472,16 +499,24 @@ class Given(Expr):
         return "<given>"
 
 
-class _ConstOnly(Exception):
-    """상수는 단독 평가되지 않는다 — BinOp 가 흡수한다."""
+class ConstantExpressionError(ValueError):
+    """상수만으로 된 표현식을 평가하려 했을 때.
 
-    def __init__(self, value: float) -> None:
-        """예외 메시지와 상수 값을 남긴다.
+    예전에는 내부 예외 `_ConstOnly("bare constant 1.0")` 가 그대로 올라와 무엇이 잘못됐는지
+    알 수 없었다(리뷰 EXP-8).
+    """
+
+    def __init__(self, value: float | None = None) -> None:
+        """사용자가 읽을 메시지와 상수 값을 남긴다.
 
         Args:
-            value: 단독 평가하려던 상수 값.
+            value: 단독 평가하려던 상수 값. 두 피연산자가 모두 상수면 None.
         """
-        super().__init__(f"bare constant {value}")
+        what = "두 피연산자가 모두 상수인 표현식" if value is None else f"상수 {value!r} 단독"
+        super().__init__(
+            f"{what}은(는) 팩터가 아닙니다 — 종목·날짜별 값이 없습니다. "
+            f"표현식에 필드(F.revenue 등)를 하나 이상 넣으세요."
+        )
         self.value = value
 
 
@@ -497,18 +532,56 @@ def _lift(x: Expr | float) -> Expr:
     return x if isinstance(x, Expr) else Const(float(x))
 
 
+def _check_non_negative(node: str, **steps: int) -> None:
+    """행 이동 간격이 음수가 아닌지 확인한다.
+
+    `shift(-1)` 은 다음 행을, 즉 미래 값을 현재 행으로 당겨 온다. 한 줄 오타로 look-ahead
+    가 생기므로 노드를 만들 때 막는다(CLAUDE.md §3, 리뷰 EXP-4).
+
+    Args:
+        node: 오류 메시지에 쓸 노드 이름.
+        **steps: {인자명: 간격}.
+
+    Raises:
+        ValueError: 간격 하나라도 음수일 때.
+    """
+    for name, value in steps.items():
+        if value < 0:
+            raise ValueError(
+                f"{node} 의 {name}={value} 는 음수입니다 — 음수 이동은 미래 행을 당겨 와 "
+                f"look-ahead 가 됩니다. 0 이상을 쓰세요."
+            )
+
+
 def _safe_div(a: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
     """0 나눗셈을 inf 가 아니라 NaN 으로 — inf 는 랭킹을 오염시킨다.
 
     Args:
         a: 분자 프레임.
-        b: 분모 프레임. |b| <= `_GROWTH_DENOM_FLOOR` 인 칸은 NaN 으로 본다.
+        b: 분모 프레임. |b| <= `_DENOM_ZERO_FLOOR` 인 칸은 NaN 으로 본다.
 
     Returns:
-        a / b. 분모가 0 근처이거나 결과가 ±inf 인 칸은 NaN.
+        a / b. 분모가 0 이거나 결과가 ±inf 인 칸은 NaN.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
-        out = a / b.where(b.abs() > _GROWTH_DENOM_FLOOR)
+        out = a / b.where(b.abs() > _DENOM_ZERO_FLOOR)
+    return out.replace([np.inf, -np.inf], np.nan)
+
+
+def _safe_inverse(b: pd.DataFrame) -> pd.DataFrame:
+    """`_safe_div(1.0 로 채운 프레임, b)` 와 같은 값을 1.0 프레임 없이 낸다.
+
+    IEEE 나눗셈 `1.0 / x` 는 분자가 배열이든 스칼라든 같은 값이다. 일별 전체 그리드에서
+    역수를 취할 때 D×N 짜리 1.0 프레임을 만들지 않으려는 것뿐이다.
+
+    Args:
+        b: 분모 프레임. |b| <= `_DENOM_ZERO_FLOOR` 인 칸은 NaN 으로 본다.
+
+    Returns:
+        1 / b. 분모가 0 이거나 결과가 ±inf 인 칸은 NaN.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = 1.0 / b.where(b.abs() > _DENOM_ZERO_FLOOR)
     return out.replace([np.inf, -np.inf], np.nan)
 
 
@@ -541,8 +614,7 @@ class BinOp(Expr):
             연산 결과 Panel. 같은 분기 그리드면 공시일은 셀별 max,
             일별로 승격됐으면 avail 은 None.
         """
-        lhs, rhs = _eval_pair(self.left, self.right, ctx)
-        aligned_l, aligned_r, grid, avail = _align(lhs, rhs, ctx)
+        aligned_l, aligned_r, grid, avail = _eval_aligned(self.left, self.right, ctx)
         return Panel(self.fn(aligned_l, aligned_r), grid, avail)
 
     def describe(self) -> str:
@@ -589,6 +661,87 @@ class UnaryOp(Expr):
         return f"{self.label}({self.child.describe()})"
 
 
+@dataclass(frozen=True)
+class Reciprocal(Expr):
+    """역수 노드 `1 / child` — 배수형 팩터(`FactorSpec.invert`)를 수익률형으로 바꾼다.
+
+    child 가 나눗셈 `num / den`(예: `mcap / netinc`)이면, `den == 0` 칸의 비율은 NaN 이지만
+    역수 `den / num` 은 0 이다(순이익 0 → 이익수익률 0). 예전 `1.0 / (mcap / netinc)` 는 첫
+    나눗셈에서 NaN 이 되어 그 종목을 점수에서 뺐다(리뷰 VP-4). 이 노드는 그 칸만
+    `den / num` 으로 채우고 나머지 칸은 예전 식 `1.0 / (num / den)` 과 비트 단위로 같게
+    둔다 — 모든 칸을 `den / num` 으로 다시 계산하면 반올림이 달라져 배수형 팩터 전부의
+    값이 ulp 단위로 바뀐다.
+
+    Attributes:
+        child: 역수를 취할 표현식.
+    """
+
+    child: Expr
+
+    def eval(self, ctx: PanelContext) -> Panel:
+        """1 / child 를 계산한다.
+
+        Args:
+            ctx: 평가 컨텍스트.
+
+        Returns:
+            child 와 같은 그리드의 Panel. 0 이나 결측의 역수는 NaN, 단 child 가 나눗셈이고
+            분모가 0(|den| <= `_DENOM_ZERO_FLOOR`)이며 분자가 0 이 아닌 유한값이면
+            `den / num`(0 또는 그 근처).
+        """
+        child = self.child
+        if not (isinstance(child, BinOp) and child.fn is _safe_div):
+            panel = child.eval(ctx)
+            return panel.with_data(_safe_inverse(panel.data))
+
+        num, den, grid, avail = _eval_aligned(child.left, child.right, ctx)
+        out = _safe_inverse(_safe_div(num, den))
+        num_ok = np.isfinite(num) & (num.abs() > _DENOM_ZERO_FLOOR)
+        zero_den = den.notna() & ~(den.abs() > _DENOM_ZERO_FLOOR)
+        fill = num_ok & zero_den
+        if bool(fill.to_numpy().any()):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                out = out.mask(fill, den / num)
+        return Panel(out, grid, avail)
+
+    def describe(self) -> str:
+        """예전 `1.0 / expr` 와 같은 표기.
+
+        Returns:
+            "(1.0 / child)".
+        """
+        return f"(1.0 / {self.child.describe()})"
+
+
+def reciprocal(expr: Expr) -> Expr:
+    """역수 표현식 `Reciprocal(expr)` 을 만든다 (`FactorSpec.scoring_expr` 의 invert).
+
+    Args:
+        expr: 역수를 취할 표현식.
+
+    Returns:
+        `Reciprocal` 노드.
+    """
+    return Reciprocal(expr)
+
+
+def _eval_aligned(
+    left: Expr, right: Expr, ctx: PanelContext
+) -> tuple[pd.DataFrame, pd.DataFrame, Grid, pd.DataFrame | None]:
+    """두 피연산자를 평가하고(상수는 브로드캐스트) 같은 그리드로 맞춘다.
+
+    Args:
+        left: 왼쪽 피연산자.
+        right: 오른쪽 피연산자.
+        ctx: 평가 컨텍스트.
+
+    Returns:
+        `_align` 과 같은 (왼쪽 프레임, 오른쪽 프레임, 결과 그리드, 결과 공시일).
+    """
+    lhs, rhs = _eval_pair(left, right, ctx)
+    return _align(lhs, rhs, ctx)
+
+
 def _eval_pair(left: Expr, right: Expr, ctx: PanelContext) -> tuple[Panel, Panel]:
     """한쪽이 상수면 다른 쪽 모양에 맞춰 브로드캐스트한다.
 
@@ -601,10 +754,10 @@ def _eval_pair(left: Expr, right: Expr, ctx: PanelContext) -> tuple[Panel, Panel
         (왼쪽 Panel, 오른쪽 Panel). 상수 쪽은 상대의 grid·avail 을 물려받는다.
 
     Raises:
-        ValueError: 두 피연산자가 모두 상수일 때.
+        ConstantExpressionError: 두 피연산자가 모두 상수일 때 (`ValueError` 의 하위 클래스).
     """
     if isinstance(left, Const) and isinstance(right, Const):
-        raise ValueError("두 피연산자가 모두 상수인 표현식은 팩터가 아닙니다")
+        raise ConstantExpressionError()
     if isinstance(left, Const):
         rhs = right.eval(ctx)
         return Panel(_broadcast(left.value, rhs.data), rhs.grid, rhs.avail), rhs
@@ -706,15 +859,33 @@ class Growth(Expr):
     분모에 abs() 를 쓰는 이유: 적자 축소(-100 → -50)를 성장으로 잡기 위함.
     abs() 없이 계산하면 부호가 뒤집혀 개선을 악화로 읽는다.
 
+    분모가 0 근처면 성장률이 폭발한다. 0 나눗셈 가드(`_DENOM_ZERO_FLOOR`)는 달러 단위에서
+    사실상 정확한 0 만 거르므로, `scale` 이 있으면 상대 가드를 더 건다(`01-factor-spec.md`
+    §5, 리뷰 EXP-7·GR-2): 분모 `|x_{t-n}|` 가 규모 기준 `max(|s_t|, |s_{t-n}|)` 의
+    `_GROWTH_DENOM_REL`(0.1%) 미만이면 NaN. 두 시점 중 큰 쪽을 쓰므로 매출 자체의
+    성장률도 1,000배 이상 폭증한 칸은 NaN 이 된다. 규모 기준이 결측인 칸은 0 나눗셈 가드만
+    받는다. 단위가 다른 항목(비율·주당 값)에는 scale 을 주지 않는다.
+
     Attributes:
         child: 분기 그리드 표현식.
-        periods: 비교 간격(분기). qoq=1, yoy=4.
+        periods: 비교 간격(분기, 0 이상). qoq=1, yoy=4.
         label: describe 에 쓰는 이름.
+        scale: 상대 분모 가드의 규모 기준 — child 와 같은 단위의 분기 그리드 표현식(보통
+            매출). None 이면 상대 가드를 걸지 않는다.
     """
 
     child: Expr
     periods: int
     label: str
+    scale: Expr | None = None
+
+    def __post_init__(self) -> None:
+        """음수 간격을 거부한다.
+
+        Raises:
+            ValueError: periods 가 음수일 때.
+        """
+        _check_non_negative(f"{self.label}()", periods=self.periods)
 
     def eval(self, ctx: PanelContext) -> Panel:
         """periods 분기 전 대비 성장률을 계산한다.
@@ -723,36 +894,68 @@ class Growth(Expr):
             ctx: 평가 컨텍스트.
 
         Returns:
-            분기 그리드 Panel. 분모가 0 근처면 NaN.
+            분기 그리드 Panel. 분모가 0 이거나 규모 기준 대비 너무 작으면 NaN. scale 이
+            있으면 공시일은 child 와 scale 의 셀별 max.
+
+        Raises:
+            GridError: child 나 scale 이 분기 그리드가 아닐 때.
         """
         panel = _require_quarterly(self.child, ctx, f"{self.label}()")
         cur = panel.data
         prev = cur.shift(self.periods)
         denom = prev.abs()
-        return panel.with_data(_safe_div(cur - prev, denom))
+        if self.scale is None:
+            return panel.with_data(_safe_div(cur - prev, denom))
+
+        scale = _require_quarterly(self.scale, ctx, f"{self.label}() scale")
+        size = scale.data.reindex(index=cur.index, columns=cur.columns).abs()
+        reference = np.fmax(
+            size.to_numpy(dtype="float64"),
+            size.shift(self.periods).to_numpy(dtype="float64"),
+        )
+        with np.errstate(invalid="ignore"):
+            tiny = denom.to_numpy(dtype="float64") < _GROWTH_DENOM_REL * reference
+        denom = denom.mask(tiny)
+        return Panel(
+            _safe_div(cur - prev, denom), "quarterly", _merge_avail(panel.avail, scale.avail)
+        )
 
     def describe(self) -> str:
         """함수 호출 표기.
 
         Returns:
-            "label(child)".
+            "label(child)", scale 이 있으면 "label(child, scale=s)".
         """
-        return f"{self.label}({self.child.describe()})"
+        tail = f", scale={self.scale.describe()}" if self.scale is not None else ""
+        return f"{self.label}({self.child.describe()}{tail})"
 
 
 @dataclass(frozen=True)
 class Diff(Expr):
     """n기 차분. 성장률 위에 걸면 '가속'이 된다.
 
+    간격은 **그리드의 행 단위**다 — 분기 그리드면 분기, 일별 그리드면 거래일이다. 같은
+    `periods=4` 가 분기 자식에서는 1년, 일별 자식에서는 4거래일이다(리뷰 EXP-5). 횡단면
+    연산(winsor·zscore·neutralize)은 결과를 일별로 바꾸므로 그 위에 걸면 단위가 바뀐다 —
+    `tests/factor/test_pit_tail.py` 의 등록 팩터 가드가 그런 조합을 막는다.
+
     Attributes:
         child: 차분할 표현식 (그리드 무관).
-        periods: 차분 간격(행 수).
+        periods: 차분 간격(행 수, 0 이상).
         label: describe 에 쓰는 이름.
     """
 
     child: Expr
     periods: int
     label: str
+
+    def __post_init__(self) -> None:
+        """음수 간격을 거부한다.
+
+        Raises:
+            ValueError: periods 가 음수일 때 (x_t − x_{t+n} 은 미래 값이다).
+        """
+        _check_non_negative(f"{self.label}()", periods=self.periods)
 
     def eval(self, ctx: PanelContext) -> Panel:
         """x_t − x_{t−periods} 를 계산한다.
@@ -779,13 +982,23 @@ class Diff(Expr):
 class Shift(Expr):
     """값을 periods 행 뒤로 미는 노드 (`Expr.lag`).
 
+    간격은 그리드의 행 단위다 — 분기 그리드면 분기, 일별 그리드면 거래일(`Diff` 참조).
+
     Attributes:
         child: 밀 표현식.
-        periods: 미는 행 수.
+        periods: 미는 행 수 (0 이상).
     """
 
     child: Expr
     periods: int
+
+    def __post_init__(self) -> None:
+        """음수 간격을 거부한다.
+
+        Raises:
+            ValueError: periods 가 음수일 때 (`lag(-1)` 은 다음 행, 즉 미래 값이다).
+        """
+        _check_non_negative("lag()", periods=self.periods)
 
     def eval(self, ctx: PanelContext) -> Panel:
         """자식 값을 periods 행 민다.
@@ -817,13 +1030,21 @@ class Momentum(Expr):
 
     Attributes:
         child: 일별 그리드 표현식 (보통 가격).
-        days: 시작점까지의 거리(영업일).
-        skip: 끝점까지의 거리(영업일).
+        days: 시작점까지의 거리(영업일, 0 이상).
+        skip: 끝점까지의 거리(영업일, 0 이상).
     """
 
     child: Expr
     days: int
     skip: int
+
+    def __post_init__(self) -> None:
+        """음수 거리를 거부한다.
+
+        Raises:
+            ValueError: days 나 skip 이 음수일 때 (미래 가격을 당겨 온다).
+        """
+        _check_non_negative("mom()", days=self.days, skip=self.skip)
 
     def eval(self, ctx: PanelContext) -> Panel:
         """모멘텀을 계산한다.
@@ -887,27 +1108,51 @@ class Rolling(Expr):
 
 @dataclass(frozen=True)
 class PctChange(Expr):
-    """days 행 전 대비 변화율 노드 (그리드 검사 없음).
+    """days 거래일 전 대비 변화율 노드 — 일별 그리드 전용.
+
+    분기 그리드에서는 거부한다(리뷰 EXP-5). 같은 `days` 가 분기에서는 분기 수가 되고,
+    분모도 `Growth` 와 달리 부호가 있어 적자 축소를 악화로 읽는다 — 분기 성장률은
+    `qoq()`/`yoy()` 를 쓴다.
+
+    공백 규약(리뷰 EXP-6·PR-4·QL-4): 첫 관측과 마지막 관측 **사이**의 결측(거래정지 등)은
+    마지막 관측값으로 이어 재개일에 누적 변화를 반영하고, 마지막 관측 뒤(상장폐지)는 NaN
+    으로 둔다 — 엔진 수익률의 감사 1-13 규약과 같다. 예전에는 pandas 기본
+    `fill_method="pad"`(폐기 예정)에 기대 마지막 관측 뒤에도 0 변화가 끝없이 이어졌고,
+    pandas 가 기본값을 바꾸면 변동성·베타 팩터가 경고 없이 바뀔 수 있었다. 관측 구간
+    안의 값은 예전과 비트 단위로 같다.
 
     Attributes:
-        child: 대상 표현식.
-        days: 비교 간격(행 수).
+        child: 일별 그리드 대상 표현식.
+        days: 비교 간격(거래일, 0 이상).
     """
 
     child: Expr
     days: int
 
+    def __post_init__(self) -> None:
+        """음수 간격을 거부한다.
+
+        Raises:
+            ValueError: days 가 음수일 때 (미래 값 대비 변화율이 된다).
+        """
+        _check_non_negative("pct_change()", days=self.days)
+
     def eval(self, ctx: PanelContext) -> Panel:
-        """`DataFrame.pct_change(days)` 를 적용한다.
+        """관측 구간 안의 공백만 앞값으로 이은 뒤 `pct_change(days, fill_method=None)`.
 
         Args:
             ctx: 평가 컨텍스트.
 
         Returns:
-            자식과 같은 그리드의 Panel.
+            일별 그리드 Panel. 첫 관측 전과 마지막 관측 뒤는 NaN.
+
+        Raises:
+            GridError: 자식이 일별 그리드가 아닐 때.
         """
-        panel = self.child.eval(ctx)
-        return panel.with_data(panel.data.pct_change(self.days))
+        panel = _require_daily(self.child, ctx, "pct_change()")
+        data = panel.data
+        inside = data.ffill().where(data.bfill().notna())
+        return panel.with_data(inside.pct_change(self.days, fill_method=None))
 
     def describe(self) -> str:
         """함수 호출 표기.
@@ -1160,6 +1405,10 @@ def _residualize(data: pd.DataFrame, design: dict[str, pd.DataFrame]) -> pd.Data
     design 은 {통제변수명: (date × ticker) 프레임}. 범주형은 상위에서
     이미 원-핫 프레임들로 펼쳐져 들어온다.
 
+    값이 있는데 통제변수가 결측이라 빠진 셀과, 관측이 모자라 통째로 빠진 날짜의 수를 로그로
+    남긴다(CLAUDE.md §1, 리뷰 EXP-9). 날짜 탈락은 경고다 — 분기 그리드에 size 를 거는 식의
+    전량 탈락이 조용히 NaN 팩터가 되던 경로다.
+
     Args:
         data: (date × ticker) 피설명 프레임.
         design: {통제변수명: (date × ticker) 프레임}. 절편은 여기서 더한다.
@@ -1173,6 +1422,8 @@ def _residualize(data: pd.DataFrame, design: dict[str, pd.DataFrame]) -> pd.Data
 
     out = pd.DataFrame(np.nan, index=data.index, columns=data.columns)
     controls = list(design.values())
+    dropped_cells = 0
+    dropped_dates = 0
 
     for date in data.index:
         y = data.loc[date]
@@ -1183,12 +1434,36 @@ def _residualize(data: pd.DataFrame, design: dict[str, pd.DataFrame]) -> pd.Data
         frame = pd.concat(
             [y.rename("__y__"), *[c.rename(f"x{i}") for i, c in enumerate(cols)]], axis=1
         ).dropna()
+        observed = int(y.notna().sum())
         if len(frame) < len(controls) + 2:
+            if observed:
+                dropped_dates += 1
+                dropped_cells += observed
             continue
+        dropped_cells += observed - len(frame)
         x = np.column_stack([np.ones(len(frame)), frame.iloc[:, 1:].to_numpy(dtype=float)])
         y_vec = frame["__y__"].to_numpy(dtype=float)
         beta, *_ = np.linalg.lstsq(x, y_vec, rcond=None)
         out.loc[date, frame.index] = y_vec - x @ beta
+
+    keys = ", ".join(sorted({name.split("=")[0] for name in design}))
+    if dropped_dates:
+        logger.warning(
+            "중립화(%s): 관측이 %d개 미만인 날짜 %d/%d 개를 통째로 NaN 처리했습니다 "
+            "(값이 있던 셀 총 %d 개 탈락)",
+            keys,
+            len(controls) + 2,
+            dropped_dates,
+            len(data.index),
+            dropped_cells,
+        )
+    elif dropped_cells:
+        logger.info(
+            "중립화(%s): 통제변수 결측으로 값이 있던 셀 %d 개를 NaN 처리했습니다 (%d 개 날짜)",
+            keys,
+            dropped_cells,
+            len(data.index),
+        )
     return out
 
 
