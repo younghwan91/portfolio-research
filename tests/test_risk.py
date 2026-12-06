@@ -4,6 +4,8 @@ Unit tests for RiskAnalyzer — comprehensive risk metric calculations.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -61,18 +63,20 @@ class TestCalculateSharpeRatio:
     def test_positive_drift_positive_sharpe(
         self, analyzer: RiskAnalyzer, positive_returns: pd.Series
     ) -> None:
-        result = analyzer.calculate_sharpe_ratio(positive_returns)
+        result = analyzer.calculate_sharpe_ratio(positive_returns, periods_per_year=12)
         assert result > 0
 
     def test_negative_drift_negative_sharpe(
         self, analyzer: RiskAnalyzer, negative_returns: pd.Series
     ) -> None:
-        result = analyzer.calculate_sharpe_ratio(negative_returns)
+        result = analyzer.calculate_sharpe_ratio(negative_returns, periods_per_year=12)
         assert result < 0
 
-    def test_zero_std_returns_zero(self, analyzer: RiskAnalyzer) -> None:
-        result = analyzer.calculate_sharpe_ratio(pd.Series([0.0] * 12))
-        assert result == 0.0
+    def test_zero_std_is_nan(self, analyzer: RiskAnalyzer) -> None:
+        # 변동성 0 이면 Sharpe 가 정의되지 않는다 — 예전의 0.0 은 실제 값과 구분되지
+        # 않았다 (`analysis/metrics.py::calculate_sharpe_ratio` 와 같은 규약, MET-3).
+        result = analyzer.calculate_sharpe_ratio(pd.Series([0.0] * 12), periods_per_year=12)
+        assert math.isnan(result)
 
 
 class TestCalculateMaxDrawdown:
