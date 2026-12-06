@@ -14,28 +14,43 @@ UX 원칙: **이 리포트의 임무는 자기기만 방지다.**
 
 from __future__ import annotations
 
+import html
 import json
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 
 from opt_portfolio.factor.backtest.engine import BacktestResult
+from opt_portfolio.factor.optimize.search import ParamSpace, ParamSpec
 from opt_portfolio.factor.optimize.walkforward import WalkForwardResult
+from opt_portfolio.factor.research.overfitting import DSR_GATE_THRESHOLD, PBO_GATE_THRESHOLD
+
+#: 관문 ① — OOS (초과수익) Sharpe 가 이 값을 넘어야 한다 (`05-math-spec.md` 판정 절차).
+OOS_SHARPE_GATE = 0.5
+
+#: 관문 ③ — 폴드 간 흔들림이 탐색 공간의 이 비율 이내여야 한다.
+STABILITY_GATE = 1 / 3
+
+#: 관문 ⑤ — 비용 2배에서도 Sharpe 가 이 값을 넘어야 한다.
+COST_STRESS_SHARPE_GATE = 0.3
 
 # ------------------------------------------------------------------ 팔레트
-# dataviz 레퍼런스 팔레트 (검증 완료: CVD ΔE·대비 게이트 통과)
+# dataviz 레퍼런스 팔레트. 글자에 쓰는 색은 배경 대비 WCAG 4.5:1 이상이다 (리뷰 RP-9):
+# 라이트 --muted #6b6a65 ≈ 5.2:1, --serious-text #a4461f ≈ 5.8:1, 판정 글자는 --good-text.
+# 다크는 상태 글자색(--critical·--serious-text)을 따로 둔다 (라이트 값은 다크 배경에서 3.6:1).
 
 _CSS = """
 :root {
   color-scheme: light;
   --surface: #fcfcfb; --page: #f9f9f7;
-  --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+  --ink: #0b0b0b; --ink-2: #52514e; --muted: #6b6a65;
   --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
   --s1: #2a78d6; --neg: #d03b3b;
   --good: #0ca30c; --warn: #fab219; --serious: #ec835a; --critical: #d03b3b;
-  --good-text: #006300;
+  --good-text: #006300; --serious-text: #a4461f;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
@@ -43,8 +58,8 @@ _CSS = """
     --surface: #1a1a19; --page: #0d0d0d;
     --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
     --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
-    --s1: #3987e5; --neg: #e66767;
-    --good-text: #0ca30c;
+    --s1: #3987e5; --neg: #e66767; --critical: #e66767;
+    --good-text: #0ca30c; --serious-text: #ec835a;
   }
 }
 :root[data-theme="dark"] {
@@ -52,8 +67,8 @@ _CSS = """
   --surface: #1a1a19; --page: #0d0d0d;
   --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
   --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
-  --s1: #3987e5; --neg: #e66767;
-  --good-text: #0ca30c;
+  --s1: #3987e5; --neg: #e66767; --critical: #e66767;
+  --good-text: #0ca30c; --serious-text: #ec835a;
 }
 * { box-sizing: border-box; }
 body {
@@ -68,7 +83,7 @@ h2 { font-size: 15px; margin: 28px 0 10px; color: var(--ink-2); }
 .badge { display: inline-block; padding: 2px 10px; border-radius: 99px;
   font-size: 12px; font-weight: 600; vertical-align: middle; margin-left: 10px; }
 .badge.ref { background: var(--warn); color: #0b0b0b; }
-.badge.official { background: var(--good); color: #fff; }
+.badge.official { background: #006300; color: #fff; }
 .card { background: var(--surface); border: 1px solid var(--ring);
   border-radius: 10px; padding: 16px; }
 .row { display: grid; gap: 10px; }
@@ -79,8 +94,9 @@ h2 { font-size: 15px; margin: 28px 0 10px; color: var(--ink-2); }
 .gate .detail { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 .tile .label { font-size: 12px; color: var(--ink-2); }
 .tile .value { font-size: 22px; font-weight: 650; margin-top: 2px; }
-.tile .value.pos { color: var(--good-text); }
-.tile .value.negv { color: var(--neg); }
+.pos { color: var(--good-text); }
+.negv { color: var(--neg); }
+.warning { color: var(--serious-text); font-weight: 600; }
 svg text { font-family: inherit; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th { text-align: right; color: var(--ink-2); font-weight: 600;
@@ -149,7 +165,7 @@ class Gate:
         name: 게이트 이름 (예: "① OOS Sharpe > 0.5").
         verdict: "통과" | "실패" | "미실행".
         detail: 판정 근거 한 줄 (측정값 또는 미실행 사유).
-        color: CSS 색 변수 이름 — good | critical | muted.
+        color: 판정 색 — good | critical | muted (`_VERDICT_COLOR` 가 CSS 로 바꾼다).
     """
 
     name: str
@@ -158,64 +174,147 @@ class Gate:
     color: str  # good | critical | muted
 
 
-def _judgment_gates(wf: WalkForwardResult | None) -> list[Gate]:
-    """walk-forward 결과로 판정 게이트 5개를 매긴다.
+#: 판정 글자색 — 글자에는 대비 4.5:1 을 넘는 `--good-text` 를 쓴다 (`--good` 은 3.3:1).
+_VERDICT_COLOR = {
+    "good": "var(--good-text)",
+    "critical": "var(--critical)",
+    "muted": "var(--muted)",
+}
 
-    ①~③ 만 여기서 판정한다. ③ 안정성은 수치형 파라미터의 폴드 간
-    IQR / 전체 범위의 최댓값이 1/3 이하인지 본다. ④ PBO·⑤ 비용 민감도는
-    별도 실행이 필요해 언제나 '미실행'이다.
+
+def _pass_fail(name: str, passed: bool, detail: str) -> Gate:
+    """통과/실패 게이트를 만든다.
 
     Args:
-        wf: walk-forward 결과. None 이면 다섯 게이트 모두 '미실행'.
+        name: 게이트 이름.
+        passed: 통과 여부.
+        detail: 판정 근거.
+
+    Returns:
+        색까지 정해진 `Gate`.
+    """
+    return Gate(name, "통과" if passed else "실패", detail, "good" if passed else "critical")
+
+
+def _axis_instability(values: pd.Series, spec: ParamSpec) -> float | None:
+    """한 탐색 축의 폴드 간 흔들림을 공간 대비 비율로 잰다.
+
+    - 수치 축(`int`·`float`): 폴드 값의 IQR / 탐색 구간 폭(hi − lo).
+    - 범주 축(`cat`): 최빈값 밖 폴드의 비율 (모든 폴드가 같은 값이면 0).
+
+    Args:
+        values: 폴드별 선택값.
+        spec: 탐색 공간의 축 정의 (예: `("int", 10, 50)`).
+
+    Returns:
+        0 이상 비율. 폭이 0 인 고정 축·모르는 유형·값이 없으면 None (판정에서 뺀다).
+    """
+    kind = spec[0]
+    if kind in ("int", "float"):
+        lo, hi = float(spec[1]), float(spec[2])
+        numeric = pd.to_numeric(values, errors="coerce").dropna()
+        if hi <= lo or numeric.empty:
+            return None
+        return float(numeric.quantile(0.75) - numeric.quantile(0.25)) / (hi - lo)
+    if kind == "cat":
+        counts = values.dropna().astype(str).value_counts(normalize=True)
+        return None if counts.empty else 1.0 - float(counts.iloc[0])
+    return None
+
+
+def _stability_gate(wf: WalkForwardResult, space: ParamSpace | None) -> Gate:
+    """관문 ③ — 폴드 간 선택 파라미터의 흔들림이 탐색 공간의 1/3 이내인가.
+
+    분모는 관측된 폴드 값의 범위가 아니라 **탐색 공간**이다 (리뷰 RP-1). 관측 범위로
+    나누면 값이 둘만 달라도 IQR/범위 ≈ 0.5 라 거의 항상 실패하고, 모두 같으면
+    통과하는 이진 판정이 된다. 범주 축도 본다. 폴드가 하나면 흔들림을 잴 수 없어
+    '미실행'이다.
+
+    Args:
+        wf: walk-forward 결과.
+        space: 탐색 공간. None 이면 분모가 없어 '미실행'.
+
+    Returns:
+        관문 ③ 게이트.
+    """
+    name = "③ 파라미터 안정성"
+    params = wf.param_stability()
+    if len(params) < 2:
+        return Gate(name, "미실행", f"폴드 {len(params)}개 — 폴드 간 흔들림을 잴 수 없다", "muted")
+    if not space:
+        return Gate(name, "미실행", "탐색 공간 필요 — 흔들림을 공간 폭과 비교한다", "muted")
+    ratios: dict[str, float] = {}
+    for key, spec in space.items():
+        if key not in params.columns:
+            continue
+        ratio = _axis_instability(params[key], spec)
+        if ratio is not None:
+            ratios[key] = ratio
+    if not ratios:
+        return Gate(name, "통과", "흔들릴 수 있는 탐색 축 없음", "good")
+    worst = max(ratios, key=ratios.__getitem__)
+    detail = f"최대 흔들림 {worst} {ratios[worst]:.2f} (공간 대비, 문턱 1/3)"
+    return _pass_fail(name, ratios[worst] <= STABILITY_GATE, detail)
+
+
+def _judgment_gates(
+    wf: WalkForwardResult | None,
+    *,
+    space: ParamSpace | None = None,
+    pbo: float | None = None,
+    cost_stress_sharpe: float | None = None,
+) -> list[Gate]:
+    """판정 게이트 5개를 매긴다 — 문턱은 `05-math-spec.md` 판정 절차와 같은 상수다.
+
+    ①~③ 은 walk-forward 결과로, ④ 는 `opt-factor pbo` 결과로, ⑤ 는 비용 2배
+    재실행의 OOS Sharpe 로 판정한다 (리뷰 RP-7). 입력이 없는 관문은 '미실행'이다.
+
+    Args:
+        wf: walk-forward 결과. None 이면 ①~③ 이 '미실행'.
+        space: 탐색 공간 — 관문 ③ 의 분모.
+        pbo: PBO 값 (`opt-factor pbo --out`). None 이면 ④ '미실행'.
+        cost_stress_sharpe: 비용 2배 walk-forward 의 OOS Sharpe. None 이면 ⑤ '미실행'.
 
     Returns:
         ①~⑤ 순서의 게이트 5개.
     """
+    names = (
+        f"① OOS Sharpe > {OOS_SHARPE_GATE:g}",
+        f"② Deflated Sharpe ≥ {DSR_GATE_THRESHOLD:g}",
+        "③ 파라미터 안정성",
+        f"④ PBO < {PBO_GATE_THRESHOLD:g}",
+        f"⑤ 비용 2배 Sharpe > {COST_STRESS_SHARPE_GATE:g}",
+    )
+    skip = "walk-forward(optimize) 실행 필요"
     if wf is None:
-        skip = "walk-forward(optimize) 실행 필요"
-        return [
-            Gate("① OOS Sharpe > 0.5", "미실행", skip, "muted"),
-            Gate("② Deflated Sharpe > 0.95", "미실행", skip, "muted"),
-            Gate("③ 파라미터 안정성", "미실행", skip, "muted"),
-            Gate("④ PBO < 0.3", "미실행", skip, "muted"),
-            Gate("⑤ 비용 2배 민감도", "미실행", skip, "muted"),
-        ]
-    oos_sharpe = wf.sharpe()
-    dsr = wf.deflated_sharpe()
-    stability = wf.param_stability()
-    # 안정성: 수치형 파라미터의 폴드 간 IQR / 전체 범위 ≤ 1/3
-    numeric = stability.select_dtypes("number")
-    if len(numeric.columns) and len(numeric) > 1:
-        spread = (
-            (numeric.quantile(0.75) - numeric.quantile(0.25))
-            / (numeric.max() - numeric.min()).replace(0, np.nan)
-        ).max()
-        stable = bool(spread <= 1 / 3) if np.isfinite(spread) else True
-        stab_detail = f"최대 IQR 비율 {spread:.2f}" if np.isfinite(spread) else "단일값"
+        gates = [Gate(n, "미실행", skip, "muted") for n in names[:3]]
     else:
-        stable, stab_detail = True, "수치 파라미터 없음"
-    return [
-        Gate(
-            "① OOS Sharpe > 0.5",
-            "통과" if oos_sharpe > 0.5 else "실패",
-            f"OOS Sharpe {oos_sharpe:.2f}",
-            "good" if oos_sharpe > 0.5 else "critical",
-        ),
-        Gate(
-            "② Deflated Sharpe > 0.95",
-            "통과" if dsr > 0.95 else "실패",
-            f"DSR {dsr:.3f} (시도 {wf.n_trials_total}회 반영)",
-            "good" if dsr > 0.95 else "critical",
-        ),
-        Gate(
-            "③ 파라미터 안정성",
-            "통과" if stable else "실패",
-            stab_detail,
-            "good" if stable else "critical",
-        ),
-        Gate("④ PBO < 0.3", "미실행", "시도 로그로 별도 계산", "muted"),
-        Gate("⑤ 비용 2배 민감도", "미실행", "비용 2배 재실행으로 확인", "muted"),
-    ]
+        oos_sharpe = wf.sharpe()
+        dsr = wf.deflated_sharpe()
+        gates = [
+            _pass_fail(names[0], oos_sharpe > OOS_SHARPE_GATE, f"OOS Sharpe {oos_sharpe:.2f}"),
+            _pass_fail(
+                names[1],
+                dsr >= DSR_GATE_THRESHOLD,
+                f"DSR {dsr:.3f} (시도 {wf.n_trials_total}회 반영)",
+            ),
+            _stability_gate(wf, space),
+        ]
+    if pbo is None:
+        gates.append(Gate(names[3], "미실행", "opt-factor pbo --out 결과 필요", "muted"))
+    else:
+        gates.append(_pass_fail(names[3], pbo < PBO_GATE_THRESHOLD, f"PBO {pbo:.3f}"))
+    if cost_stress_sharpe is None:
+        gates.append(Gate(names[4], "미실행", "비용 2배 walk-forward 재실행 필요", "muted"))
+    else:
+        gates.append(
+            _pass_fail(
+                names[4],
+                cost_stress_sharpe > COST_STRESS_SHARPE_GATE,
+                f"비용 2배 OOS Sharpe {cost_stress_sharpe:.2f}",
+            )
+        )
+    return gates
 
 
 # ------------------------------------------------------------------ SVG 조각
@@ -239,22 +338,82 @@ def _scale(v: float, lo: float, hi: float, a: float, b: float) -> float:
     return a + (v - lo) / (hi - lo) * (b - a)
 
 
+#: 에쿼티 눈금 가수 — 촘촘한 것부터 시도해 눈금이 `_MAX_TICKS` 개 이하인 첫 묶음을 쓴다.
+_TICK_MANTISSAS: tuple[tuple[float, ...], ...] = (
+    (1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 7.5),
+    (1.0, 2.0, 3.0, 5.0),
+    (1.0, 2.0, 5.0),
+    (1.0, 3.0),
+    (1.0,),
+)
+_MAX_TICKS = 7
+
+
+def _equity_ticks(lo: float, hi: float, max_ticks: int = _MAX_TICKS) -> list[float]:
+    """에쿼티 배수 범위 [lo, hi] 안의 '보기 좋은' 눈금 (리뷰 RP-13).
+
+    옛 구현은 1~5배 고정이라 손실 구간(1 미만)과 5배 초과에 눈금이 없었다.
+    10의 거듭제곱 × 가수(1·2·5 등)에서 범위 안의 값을 고른다.
+
+    Args:
+        lo: 범위 하한 배수 (양수).
+        hi: 범위 상한 배수.
+        max_ticks: 눈금 최대 개수.
+
+    Returns:
+        오름차순 배수 목록. 가장 성긴 묶음도 많으면 고르게 솎는다.
+    """
+    ticks: list[float] = []
+    for mantissas in _TICK_MANTISSAS:
+        ticks = [
+            m * 10.0**k
+            for k in range(-4, 7)
+            for m in mantissas
+            if lo * (1 - 1e-9) <= m * 10.0**k <= hi * (1 + 1e-9)
+        ]
+        if len(ticks) <= max_ticks:
+            return ticks
+    step = -(-len(ticks) // max_ticks)
+    return ticks[::step]
+
+
+def _no_data(text: str = "데이터 없음") -> str:
+    """차트 자리에 넣는 안내 문단.
+
+    Args:
+        text: 안내 문구.
+
+    Returns:
+        `<p class='sub'>` HTML.
+    """
+    return f"<p class='sub'>{html.escape(text)}</p>"
+
+
 def _equity_svg(equity: pd.Series, width: int = 1040, height: int = 260) -> str:
     """로그 스케일 에쿼티 곡선 + 크로스헤어 툴팁.
 
-    배수 수준선(1×·1.25×·1.5×·2×·3×·5× 중 범위 안)과 연초마다 연도 눈금을
-    그린다. 툴팁 데이터는 `len // 400` 간격(최소 1)으로 솎는다.
+    범위에 맞춘 배수 수준선(`_equity_ticks`)과 연초마다 연도 눈금을 그린다.
+    툴팁 데이터는 `len // 400` 간격(최소 1)으로 솎는다. 자산이 0 이하가 되면
+    (전손) 로그 축에 그릴 수 없으므로 그 앞까지만 그리고 알린다 — 좌표에
+    `nan`·`-inf` 가 들어가면 브라우저가 선 전체를 버린다 (리뷰 RP-13).
 
     Args:
-        equity: 날짜 인덱스 에쿼티 곡선 (배수, 양수). NaN 은 버린다.
+        equity: 날짜 인덱스 에쿼티 곡선 (배수). NaN·비유한값은 버린다.
         width: SVG viewBox 너비 (px).
         height: SVG viewBox 높이 (px).
 
     Returns:
-        `svg.hoverline` 요소 HTML 문자열.
+        `svg.hoverline` 요소 HTML 문자열. 그릴 점이 없으면 안내 문단.
     """
-    eq = equity.dropna()
-    log_eq = np.log(eq.to_numpy())
+    eq = equity[np.isfinite(equity.to_numpy(dtype=float))]
+    dead = np.flatnonzero(eq.to_numpy(dtype=float) <= 0)
+    note = ""
+    if dead.size:
+        eq = eq.iloc[: int(dead[0])]
+        note = _no_data("자산이 0 이하로 떨어진 뒤(전손)는 로그 축에 그릴 수 없어 생략했다.")
+    if eq.empty:
+        return _no_data("그릴 자산 곡선이 없다") + note
+    log_eq = np.log(eq.to_numpy(dtype=float))
     lo, hi = float(log_eq.min()), float(log_eq.max())
     pad_l, pad_r, pad_t, pad_b = 46, 14, 10, 22
 
@@ -262,18 +421,16 @@ def _equity_svg(equity: pd.Series, width: int = 1040, height: int = 260) -> str:
     ys = np.array([_scale(v, lo, hi, height - pad_b, pad_t) for v in log_eq])
     line = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys, strict=True))
 
-    # 그리드: 25/50/100% 수익 수준선
+    # 그리드: 범위에 맞춘 배수 수준선
     grid_rows = []
-    for mult in (1.0, 1.25, 1.5, 2.0, 3.0, 5.0):
-        lv = np.log(mult)
-        if lo - 1e-9 <= lv <= hi + 1e-9:
-            y = _scale(lv, lo, hi, height - pad_b, pad_t)
-            grid_rows.append(
-                f'<line x1="{pad_l}" y1="{y:.1f}" x2="{width - pad_r}" y2="{y:.1f}"'
-                f' stroke="var(--grid)" stroke-width="1"/>'
-                f'<text x="{pad_l - 6}" y="{y + 4:.1f}" text-anchor="end"'
-                f' fill="var(--muted)" font-size="11">{mult:.2g}×</text>'
-            )
+    for mult in _equity_ticks(math.exp(lo), math.exp(hi)):
+        y = _scale(math.log(mult), lo, hi, height - pad_b, pad_t)
+        grid_rows.append(
+            f'<line x1="{pad_l}" y1="{y:.1f}" x2="{width - pad_r}" y2="{y:.1f}"'
+            f' stroke="var(--grid)" stroke-width="1"/>'
+            f'<text x="{pad_l - 6}" y="{y + 4:.1f}" text-anchor="end"'
+            f' fill="var(--muted)" font-size="11">{mult:.3g}×</text>'
+        )
     # x축: 연도 눈금
     years = pd.Series(range(len(eq)), index=eq.index).resample("YS").first().dropna()
     for pos_idx in years:
@@ -289,8 +446,10 @@ def _equity_svg(equity: pd.Series, width: int = 1040, height: int = 260) -> str:
         for x, y, d, v in zip(xs, ys, eq.index, eq.to_numpy(), strict=True)
     ]
     step = max(1, len(points) // 400)  # 툴팁 데이터 경량화
+    # 속성값은 이스케이프한다 — 툴팁 JS 가 이 문자열을 innerHTML 로 넣는다 (A 3-7)
+    data_points = html.escape(json.dumps(points[::step]))
     return f"""
-<svg class="hoverline" viewBox="0 0 {width} {height}" data-points='{json.dumps(points[::step])}'
+<svg class="hoverline" viewBox="0 0 {width} {height}" data-points="{data_points}"
      style="width:100%;height:auto;display:block">
   {"".join(grid_rows)}
   <line x1="{pad_l}" y1="{height - pad_b}" x2="{width - pad_r}" y2="{height - pad_b}"
@@ -302,11 +461,34 @@ def _equity_svg(equity: pd.Series, width: int = 1040, height: int = 260) -> str:
           stroke-dasharray="3,3"/>
     <circle r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/>
   </g>
-</svg>"""
+</svg>{note}"""
+
+
+def _drawdowns(equity: pd.Series) -> np.ndarray:
+    """원금 시점 E₀ = 1 을 앞에 붙인 낙폭 경로 (`05-math-spec.md` 지표 규약, RP-14).
+
+    엔진 에쿼티는 `cumprod(1 + r)` 라 첫 값이 1 + r₀ 이다. 그대로 쓰면 첫날 손실이
+    자기 자신의 고점이 되어 낙폭에서 빠진다. 자산이 0 이하가 되면 그 뒤는 전손
+    (낙폭 −1)이다 — −100% 아래 낙폭을 만들지 않는다.
+
+    Args:
+        equity: 에쿼티 곡선 (배수). NaN 은 버린다.
+
+    Returns:
+        길이 `len(equity) + 1` 의 낙폭 배열 (첫 값은 원금 시점의 0). 0 이하, −1 이상.
+    """
+    values = np.concatenate(([1.0], equity.dropna().to_numpy(dtype=float)))
+    dead = np.flatnonzero(values <= 0)
+    if dead.size:
+        values[int(dead[0]) :] = 0.0
+    dd: np.ndarray = values / np.maximum.accumulate(values) - 1.0
+    return dd
 
 
 def _drawdown_svg(equity: pd.Series, width: int = 1040, height: int = 130) -> str:
     """에쿼티 곡선의 고점 대비 낙폭을 0 기준선 아래 면적으로 그린다.
+
+    낙폭은 원금 시점 1.0 부터 잰다 (`_drawdowns` — 성과 타일의 최대 낙폭과 같은 규약).
 
     Args:
         equity: 날짜 인덱스 에쿼티 곡선. NaN 은 버린다.
@@ -314,10 +496,11 @@ def _drawdown_svg(equity: pd.Series, width: int = 1040, height: int = 130) -> st
         height: SVG viewBox 높이 (px).
 
     Returns:
-        최대 낙폭 라벨이 붙은 SVG HTML 문자열.
+        최대 낙폭 라벨이 붙은 SVG HTML 문자열. 에쿼티가 비면 안내 문단.
     """
-    eq = equity.dropna()
-    dd = (eq / eq.cummax() - 1.0).to_numpy()
+    if equity.dropna().empty:
+        return _no_data()
+    dd = _drawdowns(equity)
     lo = float(dd.min())
     pad_l, pad_r, pad_t, pad_b = 46, 14, 6, 8
 
@@ -336,7 +519,7 @@ def _drawdown_svg(equity: pd.Series, width: int = 1040, height: int = 130) -> st
         stroke="var(--axis)" stroke-width="1"/>
   <path d="{area}" fill="var(--neg)" opacity="0.28"/>
   <text x="{pad_l - 6}" y="{label_y + 4:.1f}" text-anchor="end" fill="var(--muted)"
-        font-size="11">{lo:.0%}</text>
+        font-size="11">{lo:.1%}</text>
 </svg>"""
 
 
@@ -385,11 +568,14 @@ def _holding_freq_svg(holdings: pd.DataFrame, width: int = 1040) -> str:
     for i, (ticker, share) in enumerate(freq.items()):
         y = pad_t + i * (row_h + gap)
         x1 = pad_l + (x_max - pad_l) * float(share)
-        tip = f"{ticker}<br><b>{share:.0%}</b> 기간 보유"
+        name = html.escape(str(ticker))
+        # 툴팁 문자열은 innerHTML 로 들어가는 HTML 이고, 그 HTML 을 다시 속성값으로
+        # 이스케이프한다 — 티커의 특수문자가 마크업이 되지 않는다 (A 3-7).
+        tip = html.escape(f"{name}<br><b>{share:.0%}</b> 기간 보유")
         rows.append(
             f'<g data-tip="{tip}">'
             f'<text x="{pad_l - 8}" y="{y + row_h - 3:.1f}" text-anchor="end"'
-            f' fill="var(--ink-2)" font-size="12">{ticker}</text>'
+            f' fill="var(--ink-2)" font-size="12">{name}</text>'
             f'<rect x="{pad_l}" y="{y:.1f}" width="{x_max - pad_l:.1f}"'
             f' height="{row_h}" fill="var(--grid)" opacity="0.5"/>'
             f'<path d="{_hbar_path(pad_l, x1, y, row_h)}" fill="var(--s1)"/>'
@@ -402,13 +588,22 @@ def _holding_freq_svg(holdings: pd.DataFrame, width: int = 1040) -> str:
     )
 
 
-def _holdings_section(holdings: pd.DataFrame, n_target: int, universe_avg: float | None) -> str:
+def _holdings_section(
+    holdings: pd.DataFrame,
+    n_target: int | None,
+    universe_avg: float | None,
+    n_candidates: int | None = None,
+    note: str = "",
+) -> str:
     """'포트폴리오 구성' 섹션 — 깔때기, 최근 보유 칩, 보유 기간 비중 막대.
 
     Args:
-        holdings: 비중 패널 (date × ticker). 열 수를 후보 수로 쓴다.
-        n_target: 매 리밸런싱 목표 보유 종목 수.
+        holdings: 비중 패널 (date × ticker).
+        n_target: 매 리밸런싱 목표 보유 종목 수. None 이면 실제 최대 보유 수.
         universe_avg: 필터 통과 종목 수의 일평균. None 이나 0 이면 깔때기에서 뺀다.
+        n_candidates: 후보(패널) 종목 수. None 이면 깔때기에서 뺀다 — 옛 구현은
+            보유 패널의 열 수(= 전 기간 등장 수)를 "후보"로 적었다 (리뷰 RP-6).
+        note: 섹션 아래에 붙일 안내 문구 (일반 텍스트).
 
     Returns:
         섹션 HTML 문자열. `holdings` 가 비면 빈 문자열.
@@ -418,24 +613,27 @@ def _holdings_section(holdings: pd.DataFrame, n_target: int, universe_avg: float
     latest = holdings.iloc[-1]
     latest = latest[latest > 0].sort_values(ascending=False)
     n_unique = int((holdings != 0).any().sum())
+    if n_target is None:
+        n_target = int((holdings != 0).sum(axis=1).max())
 
     chips = "".join(
-        f'<span class="chip"><b>{t}</b><span class="w">{w:.1%}</span></span>'
+        f'<span class="chip"><b>{html.escape(str(t))}</b><span class="w">{w:.1%}</span></span>'
         for t, w in latest.items()
     )
-    funnel = [f"<b>{holdings.shape[1]}</b> 후보"]
+    funnel: list[str] = []
+    if n_candidates:
+        funnel += [f"<b>{n_candidates}</b> 후보", '<span class="arrow">→</span>']
     if universe_avg:
-        funnel.append('<span class="arrow">→</span>')
-        funnel.append(f"필터 통과 평균 <b>{universe_avg:.0f}</b>")
+        funnel += [f"필터 통과 평균 <b>{universe_avg:.0f}</b>", '<span class="arrow">→</span>']
     funnel += [
-        '<span class="arrow">→</span>',
         f"매 리밸런싱 <b>{n_target}</b>종목 보유",
         '<span class="arrow">·</span>',
         f"전 기간 등장 <b>{n_unique}</b>종목",
     ]
+    note_html = f"<p class='sub'>{html.escape(note)}</p>" if note else ""
     return f"""
   <h2>포트폴리오 구성</h2>
-  <div class="card">
+  <div class="card">{note_html}
     <p class="funnel">{" ".join(funnel)}</p>
     <div style="font-size:12px;color:var(--ink-2)">최근 리밸런싱 보유
       ({holdings.index[-1].date()})</div>
@@ -447,7 +645,7 @@ def _holdings_section(holdings: pd.DataFrame, n_target: int, universe_avg: float
   </div>"""
 
 
-def _diverging_color(v: float, vmax: float) -> str:
+def _diverging_rgb(v: float, vmax: float) -> tuple[int, int, int] | None:
     """월수익 → blue(+) / red(−), 회색 중립점. 팔레트 diverging 규약.
 
     Args:
@@ -455,17 +653,75 @@ def _diverging_color(v: float, vmax: float) -> str:
         vmax: 색이 끝까지 진해지는 절댓값. 이 이상은 같은 색.
 
     Returns:
-        CSS 색. `v` 가 유한하지 않거나 `vmax <= 0` 이면 `var(--grid)`.
+        (r, g, b). `v` 가 유한하지 않거나 `vmax <= 0` 이면 None.
     """
     if not np.isfinite(v) or vmax <= 0:
-        return "var(--grid)"
+        return None
     t = min(abs(v) / vmax, 1.0)
     # 중립 #f0efec ↔ 파랑 #2a78d6 / 빨강 #d03b3b 선형 보간 (라이트 기준 —
     # 다크에서도 판독 가능하도록 알파 없이 고정 헥스 사용)
     neutral = (240, 239, 236)
     pole = (42, 120, 214) if v >= 0 else (208, 59, 59)
-    rgb = tuple(round(n + (p - n) * t) for n, p in zip(neutral, pole, strict=True))
-    return f"rgb({rgb[0]},{rgb[1]},{rgb[2]})"
+    r, g, b = (round(n + (p - n) * t) for n, p in zip(neutral, pole, strict=True))
+    return r, g, b
+
+
+def _diverging_color(v: float, vmax: float) -> str:
+    """월수익 → CSS 배경색 (`_diverging_rgb`).
+
+    Args:
+        v: 월수익률 (소수).
+        vmax: 색이 끝까지 진해지는 절댓값.
+
+    Returns:
+        `rgb(...)` 문자열. 색이 없으면 `var(--grid)`.
+    """
+    rgb = _diverging_rgb(v, vmax)
+    return "var(--grid)" if rgb is None else f"rgb({rgb[0]},{rgb[1]},{rgb[2]})"
+
+
+def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+    """sRGB 색의 상대 휘도 (WCAG 2.x).
+
+    Args:
+        rgb: (r, g, b) 0..255.
+
+    Returns:
+        0(검정)..1(흰색).
+    """
+
+    def channel(c: int) -> float:
+        """감마를 푼 선형 채널값.
+
+        Args:
+            c: 0..255 채널값.
+
+        Returns:
+            0..1 선형값.
+        """
+        s = c / 255.0
+        return s / 12.92 if s <= 0.04045 else float(((s + 0.055) / 1.055) ** 2.4)
+
+    r, g, b = (channel(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _text_on(rgb: tuple[int, int, int]) -> str:
+    """배경색 위에서 대비가 더 큰 글자색 — 검정 또는 흰색 (리뷰 RP-9).
+
+    검정(#000)과 흰색 중 나은 쪽은 어떤 배경에서도 4.5:1 이상이다 (최악 ≈ 4.58:1).
+    옛 구현은 #0b0b0b 고정이라 가장 진한 빨강 셀에서 약 4.1:1 이었다.
+
+    Args:
+        rgb: 배경 (r, g, b).
+
+    Returns:
+        "#000" 또는 "#fff".
+    """
+    lum = _relative_luminance(rgb)
+    on_black = (lum + 0.05) / 0.05
+    on_white = 1.05 / (lum + 0.05)
+    return "#000" if on_black >= on_white else "#fff"
 
 
 def _monthly_heatmap(returns: pd.Series) -> str:
@@ -493,11 +749,13 @@ def _monthly_heatmap(returns: pd.Series) -> str:
         cells = []
         for m in range(1, 13):
             v = row.get(m, np.nan)
-            if np.isfinite(v):
+            rgb = _diverging_rgb(v, vmax)
+            if rgb is not None:
+                tip = html.escape(f"{year}-{m:02d}<br><b>{v:+.2%}</b>")
                 cells.append(
-                    f'<td data-tip="{year}-{m:02d}<br><b>{v:+.2%}</b>"'
+                    f'<td data-tip="{tip}"'
                     f' style="background:{_diverging_color(v, vmax)};'
-                    f'color:#0b0b0b">{v * 100:+.1f}</td>'
+                    f'color:{_text_on(rgb)}">{v * 100:+.1f}</td>'
                 )
             else:
                 cells.append("<td></td>")
@@ -541,13 +799,22 @@ def render_tearsheet(
     config_summary: dict[str, str],
     ic_table: pd.DataFrame | None = None,
     walk_forward: WalkForwardResult | None = None,
+    space: ParamSpace | None = None,
     coverage: pd.DataFrame | None = None,
     universe_avg: float | None = None,
+    n_target: int | None = None,
+    n_candidates: int | None = None,
+    pbo: float | None = None,
+    cost_stress_sharpe: float | None = None,
 ) -> str:
     """티어시트 HTML 문자열을 만든다 — 파일 저장은 호출 측.
 
-    `walk_forward` 가 없으면 '참고용' 배지와 경고 문단이 붙고 게이트는
-    '미실행'으로 남는다.
+    `walk_forward` 가 없으면 '참고용' 배지와 경고 문단이 붙고 ①~③ 게이트는
+    '미실행'으로 남는다. 있으면 '공식' 배지와 함께 성과 타일·차트·히트맵을
+    **walk-forward OOS 수익률**로 만든다 — 배지는 공식인데 숫자는 단일 백테스트인
+    화면을 만들지 않는다 (리뷰 RP-2). 보유 구성 섹션만 단일 백테스트 기준이다.
+    사용자 입력 문자열(제목·설정·IC 표·커버리지·티커)은 모두 HTML 이스케이프한다
+    (A 3-7).
 
     Args:
         result: 백테스트 결과 (수익률·에쿼티·보유·통계).
@@ -555,29 +822,50 @@ def render_tearsheet(
         config_summary: 부제에 `키 값` 으로 이어 붙일 설정 요약.
         ic_table: 팩터별 IC 표. None 이거나 비면 IC 섹션을 뺀다.
         walk_forward: walk-forward 결과. 있으면 '공식' 배지와 게이트 판정.
+        space: walk-forward 탐색 공간 — 관문 ③ 의 분모.
         coverage: 스토어 커버리지 (`table`·`rows` 열). 푸터에 행 수로 보인다.
         universe_avg: 필터 통과 종목 수의 일평균 (포트폴리오 구성 깔때기).
+        n_target: 매 리밸런싱 목표 보유 종목 수. None 이면 실제 최대 보유 수.
+        n_candidates: 후보(패널) 종목 수 (깔때기 첫 칸).
+        pbo: `opt-factor pbo` 의 PBO — 관문 ④.
+        cost_stress_sharpe: 비용 2배 walk-forward 의 OOS Sharpe — 관문 ⑤.
 
     Returns:
-        외부 의존성 없는 자기완결 HTML 문자열.
+        외부 의존성 없는 자기완결 HTML 문서 문자열 (`<!DOCTYPE html>` 로 시작).
     """
-    stats = result.stats()
     official = walk_forward is not None
+    perf = result
+    if walk_forward is not None:
+        oos = walk_forward.oos_returns
+        perf = replace(
+            result,
+            returns=oos,
+            equity=(1.0 + oos.fillna(0.0)).cumprod(),
+            turnover=pd.Series(dtype=float),
+            exposure=pd.Series(dtype=float),
+        )
+    stats = perf.stats()
     badge = (
         '<span class="badge official">공식 — walk-forward OOS</span>'
         if official
         else '<span class="badge ref">참고용 — 단일 백테스트</span>'
     )
 
+    gates = _judgment_gates(
+        walk_forward, space=space, pbo=pbo, cost_stress_sharpe=cost_stress_sharpe
+    )
     gates_html = "".join(
         f"""<div class="card gate">
-  <div class="name">{g.name}</div>
-  <div class="verdict" style="color:var(--{g.color})">{g.verdict}</div>
-  <div class="detail">{g.detail}</div>
+  <div class="name">{html.escape(g.name)}</div>
+  <div class="verdict" style="color:{_VERDICT_COLOR[g.color]}">{html.escape(g.verdict)}</div>
+  <div class="detail">{html.escape(g.detail)}</div>
 </div>"""
-        for g in _judgment_gates(walk_forward)
+        for g in gates
     )
 
+    if official:
+        # 회전율·리밸런싱 수는 폴드마다 다른 파라미터의 이어 붙인 OOS 에는 정의되지 않는다
+        stats = {**stats, "avg_turnover": np.nan, "n_rebalances": np.nan}
     tile_defs = [
         ("CAGR", stats.get("cagr", np.nan), "pct"),
         ("Sharpe", stats.get("sharpe", np.nan), "ratio"),
@@ -593,15 +881,15 @@ def render_tearsheet(
         for label, v, kind in tile_defs
     )
 
-    config_html = " · ".join(f"{k} {v}" for k, v in config_summary.items())
+    config_html = html.escape(" · ".join(f"{k} {v}" for k, v in config_summary.items()))
 
     ic_html = ""
     if ic_table is not None and not ic_table.empty:
         rows = "".join(
-            "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>"
+            "<tr>" + "".join(f"<td>{html.escape(str(c))}</td>" for c in row) + "</tr>"
             for row in ic_table.itertuples(index=False)
         )
-        heads = "".join(f"<th>{c}</th>" for c in ic_table.columns)
+        heads = "".join(f"<th>{html.escape(str(c))}</th>" for c in ic_table.columns)
         ic_html = (
             "<h2>팩터 예측력 (Rank IC, 월간)</h2><div class='card'>"
             f"<table><thead><tr>{heads}</tr></thead><tbody>{rows}</tbody></table>"
@@ -611,26 +899,39 @@ def render_tearsheet(
     coverage_html = ""
     if coverage is not None:
         coverage_html = " · ".join(
-            f"{r.table} {r.rows:,}행" for r in coverage.itertuples() if r.rows
+            f"{html.escape(str(r.table))} {r.rows:,}행" for r in coverage.itertuples() if r.rows
         )
 
     warning = (
         ""
         if official
-        else """<p class="sub" style="color:var(--serious);font-weight:600">
+        else """<p class="sub warning">
 ⚠️ 이 결과는 파라미터 선택 과정을 검증하지 않았다. 전략 승인 판단에 사용 금지 —
 공식 성과는 opt-factor optimize (walk-forward + DSR) 로만 만든다.</p>"""
     )
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    span = f"{result.returns.index[0].date()} ~ {result.returns.index[-1].date()}"
+    returns = perf.returns.dropna()
+    span = f"{returns.index[0].date()} ~ {returns.index[-1].date()}" if len(returns) else "—"
+    holdings_note = ""
+    if official:
+        holdings_note = "보유 구성은 단일 백테스트 기준이다 (폴드마다 파라미터가 다르다)."
+    holdings_html = _holdings_section(
+        result.holdings, n_target, universe_avg, n_candidates, note=holdings_note
+    )
+    safe_title = html.escape(title)
 
-    return f"""<meta charset="utf-8">
+    return f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
+<title>{safe_title}</title>
 <style>{_CSS}</style>
+</head>
+<body>
 <main>
-  <h1>{title}{badge}</h1>
+  <h1>{safe_title}{badge}</h1>
   <div class="sub">{span} · {config_html}</div>
   {warning}
 
@@ -640,23 +941,16 @@ def render_tearsheet(
   <h2>성과 요약</h2>
   <div class="row tiles">{tiles_html}</div>
 
-  {
-        _holdings_section(
-            result.holdings,
-            int(stats.get("n_stocks_target", 0))
-            or int((result.holdings != 0).sum(axis=1).max() or 0),
-            universe_avg,
-        )
-    }
+  {holdings_html}
 
   <h2>누적 수익 (로그 스케일)</h2>
-  <div class="card">{_equity_svg(result.equity)}</div>
+  <div class="card">{_equity_svg(perf.equity)}</div>
 
   <h2>드로다운</h2>
-  <div class="card">{_drawdown_svg(result.equity)}</div>
+  <div class="card">{_drawdown_svg(perf.equity)}</div>
 
   <h2>월별 수익률</h2>
-  <div class="card" style="overflow-x:auto">{_monthly_heatmap(result.returns)}</div>
+  <div class="card" style="overflow-x:auto">{_monthly_heatmap(perf.returns)}</div>
 
   {ic_html}
 
@@ -667,4 +961,6 @@ def render_tearsheet(
 </main>
 <div id="tip"></div>
 <script>{_TOOLTIP_JS}</script>
+</body>
+</html>
 """

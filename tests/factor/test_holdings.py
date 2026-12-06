@@ -3,7 +3,8 @@
 
 가장 중요한 성질은 **백테스트와 같은 규칙으로 뽑히는가**다. 실전 목록이
 다른 경로로 계산되면 그동안의 검증이 전부 무의미해진다. 그래서 엔진의
-`_select` 와 `compute_weights` 를 그대로 재사용한다.
+`_select`·`select_with_band`·`_weights_for` 를 그대로 재사용하고, 엔진의 마지막
+리밸런싱 행과 대조한다 (`TestEngineParity`, AUDIT A 1-7).
 """
 
 from __future__ import annotations
@@ -12,7 +13,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from opt_portfolio.factor.holdings import current_holdings, rebalance_plan
+from opt_portfolio.factor.backtest.engine import BacktestConfig
+from opt_portfolio.factor.holdings import (
+    current_holdings,
+    exposure_at,
+    rebalance_plan,
+    resolve_signal_date,
+    validate_target_weights,
+)
+from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
+from opt_portfolio.factor.universe.filters import UniverseConfig
+from tests.factor.conftest import BENCH
 
 
 @pytest.fixture
@@ -85,6 +96,159 @@ class TestRebalancePlan:
         plan = rebalance_plan(pd.Series({"A": 0.6, "B": 0.4}), pd.Series(dtype=float))
 
         assert set(plan["action"]) == {"매수"}
+
+    def test_zero_to_zero_row_is_dropped(self) -> None:
+        """HD-7: 목표·현재 모두 0 인 종목은 '매도'가 아니라 계획에서 빠진다."""
+        plan = rebalance_plan(pd.Series({"A": 1.0, "Z": 0.0}), pd.Series({"A": 1.0, "Z": 0.0}))
+
+        assert "Z" not in plan.index
+        assert plan.loc["A", "action"] == "유지"
+
+    def test_negative_weight_is_rejected(self) -> None:
+        """HD-7: 음수 비중이 '매수'로 찍히던 결함 — 공매도는 지원하지 않는다."""
+        with pytest.raises(ValueError, match="음수"):
+            rebalance_plan(pd.Series({"A": 1.0}), pd.Series({"A": 1.2, "B": -0.2}))
+
+    def test_current_over_one_is_rejected(self) -> None:
+        """HD-7: 현재 비중 합이 1 을 넘으면 회전율이 엔진 규약과 다른 뜻이 된다."""
+        with pytest.raises(ValueError, match="합이 1 을 넘는다"):
+            rebalance_plan(pd.Series({"A": 1.0}), pd.Series({"A": 0.8, "B": 0.4}))
+
+    def test_cash_in_target_is_allowed(self) -> None:
+        """노출 50% 를 곱한 목표(합 0.5)는 정상 입력이다 — 나머지는 현금."""
+        plan = rebalance_plan(pd.Series({"A": 0.5}), pd.Series({"A": 1.0}))
+
+        assert plan.loc["A", "diff"] == pytest.approx(-0.5)
+
+
+class TestSignalDate:
+    def test_as_of_before_data_raises(self, scores_and_prices) -> None:
+        """A 1-8: 데이터 이전 as_of 가 최신 신호일로 감겨 오늘 목록을 내던 결함."""
+        scores, close = scores_and_prices
+
+        with pytest.raises(ValueError, match="이르다"):
+            current_holdings(scores, close, n_stocks=3, as_of="1990-01-01")
+
+    def test_resolve_picks_latest_signal_on_or_before(self) -> None:
+        dates = pd.DatetimeIndex(["2024-01-31", "2024-02-29", "2024-03-29"])
+
+        assert resolve_signal_date(dates, "2024-03-15") == pd.Timestamp("2024-02-29")
+        assert resolve_signal_date(dates, None) == pd.Timestamp("2024-03-29")
+
+    def test_mid_month_as_of_uses_signal_date_universe(self, scores_and_prices) -> None:
+        """HD-5: 월중 as_of 에 스코어는 지난 월말, 유니버스는 as_of 를 쓰던 결함.
+
+        T09 는 4월 말 신호일에는 편입, 5월 중순에는 제외된다. 기준일은 4월 말 신호일
+        하나이므로 T09 가 담겨야 한다.
+        """
+        scores, close = scores_and_prices
+        scores.loc[pd.Timestamp("2024-04-30")] = np.arange(scores.shape[1], dtype=float)
+        mask = pd.DataFrame(True, index=close.index, columns=close.columns)
+        mask.loc[mask.index > pd.Timestamp("2024-04-30"), "T09"] = False
+
+        held = current_holdings(scores, close, n_stocks=3, universe=mask, as_of="2024-05-15")
+
+        assert list(held.index) == ["T09", "T08", "T07"]
+
+
+class TestGuards:
+    def test_universe_without_row_before_signal_raises(self, scores_and_prices) -> None:
+        """HD-3: 유니버스 행이 없으면 필터 없이 고르지 않는다."""
+        scores, close = scores_and_prices
+        late = pd.DataFrame(True, index=[pd.Timestamp("2030-01-01")], columns=scores.columns)
+
+        with pytest.raises(ValueError, match="HD-3"):
+            current_holdings(scores, close, n_stocks=3, universe=late)
+
+    def test_empty_universe_raises(self, scores_and_prices) -> None:
+        scores, close = scores_and_prices
+
+        with pytest.raises(ValueError, match="HD-3"):
+            current_holdings(scores, close, n_stocks=3, universe=pd.DataFrame())
+
+    def test_price_is_unadjusted_close_when_given(self, scores_and_prices) -> None:
+        """HD-4: 주문 수량에 쓰는 price 는 수정 전 종가다."""
+        scores, close = scores_and_prices
+        unadj = close * 3.0
+
+        held = current_holdings(scores, close, n_stocks=3, close_unadj=unadj)
+
+        assert (held["price"] == 300.0).all()
+
+    @pytest.mark.parametrize(
+        "weights", [pd.Series({"A": np.nan, "B": 1.0}), pd.Series({"A": 0.5, "B": 0.4})]
+    )
+    def test_target_weights_must_be_finite_and_sum_to_one(self, weights) -> None:
+        """HD-6: NaN·합 ≠ 1 비중이 CSV 로 나가지 않는다."""
+        with pytest.raises(ValueError):
+            validate_target_weights(weights)
+
+
+class TestExposureAt:
+    def test_engine_convention(self) -> None:
+        """엔진처럼 판정일 이하 마지막 유효값, 없으면 1.0(전액 투자)."""
+        idx = pd.bdate_range("2024-01-01", periods=5)
+        exposure = pd.Series([np.nan, 1.0, 0.0, np.nan, 0.5], index=idx)
+
+        assert exposure_at(None, idx[2]) == 1.0
+        assert exposure_at(exposure, idx[0]) == 1.0
+        assert exposure_at(exposure, idx[3]) == 0.0
+        assert exposure_at(exposure, idx[4]) == 0.5
+
+
+@pytest.fixture(scope="module")
+def synth_pipeline(synth_ctx) -> FactorPipeline:
+    import opt_portfolio.factor.library  # noqa: F401
+
+    return FactorPipeline(synth_ctx)
+
+
+class TestEngineParity:
+    """A 1-7: holdings 가 엔진의 한 리밸런싱과 같은 종목·비중을 내는가.
+
+    옛 holdings 는 밴드·섹터 상한·MVO/BL 파라미터를 빼고, 관측 수를 pad·how="all" 로
+    셌고, CLI 는 BL/value 시총으로 마지막 행(과거 as_of 에는 미래)을 넘겼다.
+    """
+
+    @pytest.mark.parametrize("weighting", ["inverse_vol", "value"])
+    @pytest.mark.parametrize("hold_multiple", [1.0, 1.6])
+    def test_matches_last_engine_rebalance(
+        self, synth_pipeline: FactorPipeline, weighting: str, hold_multiple: float
+    ) -> None:
+        strategy = StrategyConfig(
+            factors=("PER_TTM", "GP_A", "MOM_12_1"),
+            universe=UniverseConfig(min_adv_usd=0.0, exclude_distressed=False),
+            backtest=BacktestConfig(
+                n_stocks=5,
+                rebalance="ME",
+                weighting=weighting,
+                max_weight=0.4,
+                hold_multiple=hold_multiple,
+            ),
+            benchmark=BENCH,
+        )
+        engine = synth_pipeline.run(strategy, start="2019-06-01").holdings
+        last_date = engine.index[-1]
+        previous = engine.iloc[-2]
+
+        held = current_holdings(
+            synth_pipeline.scores(strategy),
+            synth_pipeline.close,
+            config=strategy.backtest,
+            universe=synth_pipeline.universe(strategy.universe),
+            market_caps=synth_pipeline.ctx.daily.get("mcap"),
+            sectors=synth_pipeline.ctx.meta.get("sector"),
+            held=list(previous.index[previous != 0]),
+            as_of=last_date,
+        )
+
+        expected = engine.loc[last_date]
+        expected = expected[expected != 0].sort_index()
+        pd.testing.assert_series_equal(
+            held["weight"].sort_index(), expected, check_names=False, rtol=1e-10
+        )
+        # 과거 as_of 다 — 마지막 시총 행을 쓰면 value 비중이 달라진다 (A 1-7(e))
+        assert last_date < synth_pipeline.close.index[-1]
 
 
 class TestPriceFieldSelection:
