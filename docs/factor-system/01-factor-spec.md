@@ -3,9 +3,15 @@
 소스 필드명은 **Sharadar SF1/SEP/SF2/SF3** 기준.
 `schema.py` 의 정규화 레이어를 거치므로 다른 벤더로 바꿔도 팩터 정의는 불변.
 
-> **이 문서는 설계 스펙이다.** 착수 시점의 계획 135개를 적었고, 실제 레지스트리는
-> 실험 과정에서 늘어 **158개**다 (§7 참조). 현재 목록의 진실은 코드이며
-> `opt-factor factors [--category quality]` 로 확인한다.
+> **이 문서는 설계 스펙이다.** 착수 시점의 계획 135개를 적었고, 실험 과정에서 늘고
+> 줄어 실제 레지스트리는 **155개**다 (§7 참조). 현재 목록의 진실은 코드이며
+> `opt-factor factors [--category quality]` 로 확인한다. 아래 식은 코드와 맞춰 두었다
+> (2026-12-07, 이슈 #96) — 어긋나면 코드를 기준으로 이 문서를 고친다.
+
+> **음수 분모 가드**: 0 이하가 될 수 있는 분모(자기자본·투하자본·이익·EV)는 0 이하인
+> 칸을 NaN 으로 둔다(코드의 `positive()`). 음수 분모는 비율의 부호를 뒤집어 자본잠식
+> 기업을 차입금비율 최상위로, 순현금 기업을 EV 배수 최하위로 보냈다(리뷰 QL-2·EV-1).
+> 총자산·무형자산·차입금·매출처럼 음수가 될 수 없는 분모에는 걸지 않는다.
 
 ## 표기 규약
 
@@ -13,7 +19,8 @@
 |---|---|
 | `mcap` | 시가총액 (`marketcap`, 일별 = `close × sharesbas × sharefactor`) |
 | `⟨x⟩ₜₜₘ` | 직전 4개 분기 합 (플로우) |
-| `⟨x⟩ₐᵥg` | 기초·기말 평균 (스톡, ROE/ROA 분모용) |
+| `⟨x⟩ₐᵥg` | 직전 분기·당분기 평균 `(x_{t−1} + x_t) / 2` (스톡, 한 분기 플로우 비율의 분모) |
+| `⟨x⟩ₐₙₙ` | 연초·연말 평균 `(x_{t−4} + x_t) / 2` (스톡, TTM 플로우 비율의 분모 — 리뷰 QL-5) |
 | `AC` | 발생액 = `netinc − ncfo` |
 | `IC` | 투하자본 (`invcap`) |
 | `IT` | 무형자산 (`intangibles`) |
@@ -32,7 +39,7 @@
 | # | 팩터 | 계산식 | 소스 필드 | 비고 |
 |---|---|---|---|---|
 | 1 | 시가총액 | `mcap` | `marketcap` | 사이즈 팩터 |
-| 2 | PER | `mcap / netinc` | `netinc` | 분기 연율화 |
+| 2 | PER | `mcap / netinc` | `netinc` | 한 분기 순이익 그대로 — 연율화 안 함(×4 는 순위 불변) |
 | 3 | PER (TTM) | `mcap / ⟨netinc⟩ₜₜₘ` | | **[auto]** |
 | 4 | PBR | `mcap / equity` | `equity` | 스톡 |
 | 5 | PSR | `mcap / revenue` | `revenue` | |
@@ -47,19 +54,29 @@
 | 14 | PGPR (TTM) | `mcap / ⟨gp⟩ₜₜₘ` | | **[auto]** |
 | 15 | PEG | `PER_TTM / EPS성장률` | `epsdil` | 아래 참조 |
 | 16 | PAR | `mcap / assets` | `assets` | **[?]** |
-| 17 | PACR | `mcap / AC` | `netinc`,`ncfo` | **[?]** 부호 불안정 |
+| 17 | PACR | `mcap / AC` | `netinc`,`ncfo` | **[?]** 부호 불안정. 방향 주의 ↓ |
 | 18 | PITR | `mcap / intangibles` | `intangibles` | **[?]** 무형자산 0 다수 |
 | 19 | NCAV | `(assetsc − liabilities) / mcap` | `assetsc`,`liabilities` | 그레이엄 순유동자산 |
-| 20 | 배당수익률 | `dps_ttm / close` | `dps`, `divyield` | |
+| 20 | 배당수익률 | `⟨−ncfdiv⟩ₜₜₘ / mcap` | `ncfdiv` | 현금유출이라 음수로 기록 → 부호 반전 |
 | 21 | 주주수익률 | `(배당 + 자사주매입) / mcap` | `−ncfdiv`, `−ncfcommon` | 아래 참조 |
-| 22 | 종가 (수정 전) | `closeunadj` | SEP `closeunadj` | 팩터 아님, 필터용 |
+| 22 | ~~종가 (수정 전)~~ | — | SEP `closeunadj` | 팩터로 등록하지 않는다 — 최소 주가 필터가 컨텍스트에서 직접 읽는다(리뷰 PR-8) |
+
+> **PACR·EV/AC 의 방향**: 배수형 규약(역수 → 클수록 좋음)을 물려받아 `발생액 / 시총` 이
+> 클수록 좋다고 본다. 발생액 팩터(`AC_A`, Sloan 1996, 낮을수록 좋음)와 정반대 가설이고 근거가
+> 없다. 2026-08 IC 스캔(PACR IC −0.003·t −0.14, EV_AC IC −0.006·t −0.29)을 본 뒤라 부호를
+> 바꾸지 않는다 — 바꾸면 사후 선택이다(리뷰 VP-2·EV-2). 쓰려면 방향을 미리 정하고 새 시도로 센다.
 
 ### PEG 두 정의
 ```
-PEG_FWD = PER_TTM / (선행 EPS 성장률 × 100)     # FMP 추정치 필요
-PEG_TTM = PER_TTM / (3년 EPS CAGR × 100)        # Sharadar 단독 가능
+PEG_FWD = PER_TTM / (선행 EPS 성장률 × 100)          # FMP 추정치 필요
+PEG_TTM = PER_TTM / (1년 EPS(TTM) 성장률 × 100)       # Sharadar 단독 가능
+  PER_TTM          = mcap / ⟨netinc⟩ₜₜₘ
+  1년 EPS 성장률   = (⟨epsdil⟩ₜₜₘ,t − ⟨epsdil⟩ₜₜₘ,t−4) / |⟨epsdil⟩ₜₜₘ,t−4|
 ```
-성장률 ≤ 0 이면 NaN. 두 팩터를 **별도 등록**하고 소스 없으면 자동 skip.
+`PER_TTM ≤ 0` 이거나 성장률 ≤ 0 이면 NaN — 둘 중 하나라도 음수면 PEG 가 음수가 되어
+"낮을수록 좋음"에서 최상위로 간다(리뷰 VP-1). 성장률은 3년 CAGR 이 아니라 1년이다 — 3년은
+12분기 EPS 이력을 요구해 표본이 줄고, 코드가 처음부터 1년이었다. 두 팩터를 **별도 등록**하고
+소스 없으면 자동 skip.
 
 ### 주주수익률
 ```
@@ -74,15 +91,15 @@ shareholder_yield = (dividends_paid + net_buyback) / mcap
 
 ## 2. 가치 팩터 — EV 관련 (9)
 
-`EV = mcap + 총차입금 + 소수주주지분 − 현금성자산`
-Sharadar 는 `ev` 를 직접 제공하나, 정합성을 위해 자체 계산도 지원한다.
 ```
-EV = marketcap + debtusd − cashnequsd
+EV = mcap + debt − cashneq          # Sharadar: marketcap + debtusd − cashnequsd
 ```
+교과서 식의 **소수주주지분은 빠진다** — 스키마에 필드가 없다(리뷰 EV-3). Sharadar 는 `ev` 를
+직접 제공하나 벤더 간 정의 차이를 흡수하려고 위 식으로 자체 계산한다(`value_ev.EV_EXPR`).
 
 | # | 팩터 | 계산식 | 소스 필드 |
 |---|---|---|---|
-| 23 | EV | `ev` | `ev` |
+| 23 | EV | `EV` (위 식) | `marketcap`,`debtusd`,`cashnequsd` |
 | 24 | EV/Net | `ev / netinc` | `netinc` |
 | 25 | EV/Sales | `ev / revenue` | `revenue` |
 | 26 | EV/EBITDA | `ev / ebitda` | `evebitda` (사전계산 존재) |
@@ -90,10 +107,11 @@ EV = marketcap + debtusd − cashnequsd
 | 28 | EV/GP | `ev / gp` | `gp` |
 | 29 | EV/R&D | `ev / rnd` | `rnd` |
 | 30 | EV/CF | `ev / ncfo` | `ncfo` |
-| 31 | EV/AC | `ev / AC` | `netinc`,`ncfo` |
+| 31 | EV/AC | `ev / AC` | `netinc`,`ncfo` (방향 주의 — §1 PACR 참조) |
 
 > EV 배수는 자본구조 중립이라 **금융주 제외 유니버스에서 PER/PBR 보다 안정적**이다.
-> 다만 순현금 기업은 EV 가 음수가 되어 배수 부호가 뒤집힌다 → `EV ≤ 0` 은 NaN 처리.
+> 다만 순현금 기업은 EV 가 음수가 되어 배수 부호가 뒤집힌다 → `EV ≤ 0` 은 NaN 처리
+> (`EV` 자체와 8개 배수 모두). 2026-12-07 전에는 문서에만 있고 구현이 없었다(리뷰 EV-1).
 
 ---
 
@@ -105,9 +123,9 @@ EV = marketcap + debtusd − cashnequsd
 |---|---|---|---|
 | 32 | ROE | `netinc / ⟨equity⟩ₐᵥg` | `roe` |
 | 33 | ROA | `netinc / ⟨assets⟩ₐᵥg` | `roa` |
-| 34 | ROE (TTM) | `⟨netinc⟩ₜₜₘ / ⟨equity⟩ₐᵥg` | **[auto]** |
-| 35 | ROA (TTM) | `⟨netinc⟩ₜₜₘ / ⟨assets⟩ₐᵥg` | **[auto]** |
-| 36 | ROIC | `NOPAT / ⟨invcap⟩ₐᵥg` | `roic` |
+| 34 | ROE (TTM) | `⟨netinc⟩ₜₜₘ / ⟨equity⟩ₐₙₙ` | **[auto]** |
+| 35 | ROA (TTM) | `⟨netinc⟩ₜₜₘ / ⟨assets⟩ₐₙₙ` | **[auto]** |
+| 36 | ROIC | `(ebit − taxexp) / ⟨invcap⟩ₐᵥg` | `roic`. NOPAT 근사 ↓ |
 | 37 | GPIC | `gp / ⟨invcap⟩ₐᵥg` | `gp`,`invcapavg` **[?]** |
 | 38 | RIC | `rnd / ⟨invcap⟩ₐᵥg` | `rnd`,`invcapavg` **[?]** |
 | 39 | GP/E | `gp / equity` | `gp`,`equity` |
@@ -120,6 +138,15 @@ EV = marketcap + debtusd − cashnequsd
 
 > **GP/A 는 미장에서 가장 잘 검증된 퀄리티 팩터다** (Novy-Marx 2013).
 > 순이익은 회계 재량이 많이 개입되지만 매출총이익은 상대적으로 조작이 어렵다.
+> 한 분기 GP 라 계절성(4분기에 오르는 소매업 등)이 횡단면에 섞인다 — 계절성 없는 판은
+> GP/A (TTM)(리뷰 QL-7).
+
+> **ROIC 의 NOPAT** 은 `ebit − taxexp` 근사다. 법인세비용 전체를 빼므로 영업외 손익·이연법인세
+> 몫이 섞이고, 세금 환급 분기에는 NOPAT > EBIT 이 된다. 정석 `EBIT × (1 − 실효세율)` 은 세전이익
+> 필드가 스키마에 없어 쓰지 않는다(리뷰 QL-6).
+>
+> 분모 가드(머리말 참조)가 걸린 팩터: ROE·ROE(TTM)·GP/E(자기자본), ROIC·GPIC·RIC(평균
+> 투하자본), ROCE(사용자본 `assets − liabilitiesc`).
 
 ### 3.2 회전율 · 마진
 
@@ -127,7 +154,7 @@ EV = marketcap + debtusd − cashnequsd
 |---|---|---|
 | 46 | 무형자산 Turnover | `revenue / intangibles` |
 | 47 | Asset Turnover | `revenue / ⟨assets⟩ₐᵥg` (`assetturnover`) |
-| 48 | Asset Turnover (TTM) | `⟨revenue⟩ₜₜₘ / ⟨assets⟩ₐᵥg` **[auto]** |
+| 48 | Asset Turnover (TTM) | `⟨revenue⟩ₜₜₘ / ⟨assets⟩ₐₙₙ` **[auto]** |
 | 49 | GPM | `gp / revenue` (`grossmargin`) |
 | 50 | OPM | `opinc / revenue` |
 | 51 | NPM | `netinc / revenue` (`netmargin`) |
@@ -144,6 +171,8 @@ EV = marketcap + debtusd − cashnequsd
 > R&D 는 **섹터 편향이 극심하다** (제약·반도체·소프트웨어에 집중).
 > 반드시 `.neutralize(by="sector")` 를 적용해야 의미 있는 신호가 된다.
 > 미적용 시 이 팩터는 사실상 "기술주 섹터 베팅"이다.
+> 이익 분모(53~55: 매출총이익·영업이익·순이익)는 0 이하면 NaN 이다 — 적자 분기의 음수
+> 분모가 순위를 지배하지 않게 한다.
 
 ### 3.4 발생액 (Accruals)
 
@@ -153,7 +182,9 @@ EV = marketcap + debtusd − cashnequsd
 | 57 | AC/E | `(netinc − ncfo) / ⟨equity⟩ₐᵥg` | **낮을수록 좋음** |
 
 > Sloan(1996) 발생액 이상현상. 이익의 질을 나타내며 **부호 방향이 반대**다.
-> 레지스트리에 `direction=-1` 로 명시한다.
+> 레지스트리에 `direction=-1` 로 명시한다. AC/E 는 평균 자기자본 ≤ 0 이면 NaN.
+> 실험 팩터 `ACCRUAL_CF`(`AC / assets`)는 AC/A 와 분모만 다른 같은 신호라 탐색 풀에 둘을
+> 함께 넣지 않는다(리뷰 EX-4).
 
 ### 3.5 안정성 · 재무구조
 
@@ -161,10 +192,11 @@ EV = marketcap + debtusd − cashnequsd
 |---|---|---|---|
 | 58 | 변동성 (52주) | `std(일간수익률, 252) × √252` | SEP |
 | 59 | 변동성 (60일) | `std(일간수익률, 60) × √252` | SEP |
-| 60 | 영업이익 / 차입금 | `opinc / debt` | `opinc`,`debt` |
-| 61 | 차입금비율 | `debt / equity` (`de`) | |
-| 62 | 유보율 | `retearn / equity` | `retearn` |
-| 63 | 이익변동성 | `std(⟨netinc/assets⟩, 최근 20분기)` | 낮을수록 좋음 |
+| 60 | 영업이익 / 차입금 | `opinc / debt` | `opinc`,`debt`. 무차입(차입금 0) 기업은 NaN |
+| 61 | 차입금비율 | `debt / equity` (`de`) | 자기자본 ≤ 0 이면 NaN |
+| 62 | 유보율 | `retearn / equity` | `retearn`. 자기자본 ≤ 0 이면 NaN |
+| 63 | 이익변동성 | `std(netinc/assets, 최근 20분기)` | 낮을수록 좋음. 한 분기 ROA 라 계절성 포함 |
+| 63a | 이익변동성 (TTM) | `std(⟨netinc⟩ₜₜₘ/assets, 최근 20분기)` | **[auto]** 계절성 제거판(리뷰 QL-7) |
 | 64 | 유동비율 | `assetsc / liabilitiesc` (`currentratio`) | |
 
 ### 3.6 복합 스코어
@@ -180,6 +212,13 @@ EV = marketcap + debtusd − cashnequsd
 | 수익성 | ① ROA > 0 ② CFO > 0 ③ ROA 전년 대비 증가 ④ CFO > 순이익 (발생액 품질) |
 | 레버리지/유동성 | ⑤ 장기차입금비율 감소 ⑥ 유동비율 증가 ⑦ 신주발행 없음 |
 | 운영효율 | ⑧ 매출총이익률 증가 ⑨ 자산회전율 증가 |
+
+Piotroski(2000) 는 연간 재무를 쓴다. 그래서 플로우(순이익·영업현금흐름·매출·매출총이익)는
+**최근 4분기 합(TTM)** 이고, ROA·자산회전율의 분모는 연초·연말 평균 총자산 `⟨assets⟩ₐₙₙ` 이다.
+"전년 대비" 항목은 TTM 끼리 4분기 차이라 연간 대 연간 비교가 되고, 그래서 9분기 이력이 있어야
+F 가 선다. 잔액 항목은 그 분기말 값이다 — ⑤ 장기차입금비율은 `debtnc / ⟨assets⟩ₐᵥg`, ⑥
+유동비율, ⑦ 기본 발행주식수 4분기 전 대비 증가 없음. 한 분기 플로우였던 예전 식은 계절적
+적자 분기 하나로 ①②④ 가 깎였다(리뷰 CM-3, 2026-12-07 수정).
 
 **Altman Z-score (제조업)**
 ```
@@ -198,7 +237,10 @@ EBIT·매출은 **최근 4분기 합(TTM)** 이다 — 계수와 판정 구간�
 
 ---
 
-## 4. 가격 팩터 (26)
+## 4. 가격 팩터 (23) · 수급 프록시 (5)
+
+가격 카테고리는 아래 4.1~4.4 의 22개와 4.5 의 `TURNOVER` 다. 4.5 의 나머지 5개는 `flow_proxy`
+카테고리다.
 
 ### 4.1 모멘텀
 
@@ -214,16 +256,21 @@ EBIT·매출은 **최근 4분기 합(TTM)** 이다 — 계수와 판정 구간�
 
 | # | 팩터 | 계산식 |
 |---|---|---|
-| 71 | 종가 (수정 전) | `closeunadj` — 필터용 |
+| 71 | ~~종가 (수정 전)~~ | 등록하지 않는다 — 필터 입력이지 팩터가 아니다(리뷰 PR-8, §1 #22) |
 
 ### 4.2 위험조정 모멘텀
 
 | # | 팩터 | 계산식 |
 |---|---|---|
 | 72 | 샤프비율 | `mean(r) / std(r) × √252` (252일) |
-| 73–76 | 샤프비율 모멘텀 (20/60/120/200일) | 해당 기간 샤프의 변화 **[auto]** |
-| 77 | Sortino 비율 | `mean(r) / std(r⁻) × √252` |
-| 78–81 | Sortino 모멘텀 (20/60/120/200일) | **[auto]** |
+| 73–76 | 샤프비율 모멘텀 (20/60/120/200일) | `S_d,t − S_d,t−d` — d일 샤프의 d일 변화 **[auto]** |
+| 77 | Sortino 비율 | `mean(r) / DD(r) × √252` (252일) |
+| 78–81 | Sortino 모멘텀 (20/60/120/200일) | d일 Sortino 의 d일 변화 **[auto]** |
+
+`DD(r) = sqrt(mean(min(r, 0)²))` — 목표수익률 0 기준 **하방 반편차(semi-deviation)** 이고, 평균은
+창 안의 **모든** 관측으로 낸다. 음수 수익률끼리의 표본표준편차가 아니다 — 그렇게 하면 매일
+같은 폭으로 잃는 종목은 분모가 0 이라 빠지고, 하락일이 드문 종목은 Sortino 가 부푼다(리뷰
+PR-3). 무위험수익률은 0 으로 둔다.
 
 ### 4.3 오실레이터
 
@@ -249,11 +296,21 @@ EBIT·매출은 **최근 4분기 합(TTM)** 이다 — 계수와 판정 구간�
 
 | # | 원본 | 프록시 팩터 | 계산식 | 소스 |
 |---|---|---|---|---|
-| 89 | 개인순매수강도 | `INSIDER_NET_BUY` | 90일 내부자 순매수 주식수 / 유통주식수 | SF2 |
-| 90 | 기관순매수강도 | `INST_HOLD_CHG` | 13F 보유주식수 QoQ 변화율 | SF3 |
-| 91 | 외인순매수강도 | `SHORT_INT_CHG` | 공매도 잔고 변화율 (**역방향**) | FMP/FINRA |
-| 92 | 기관/외인순매수강도 | `INST_SHORT_COMBO` | `z(INST_HOLD_CHG) − z(SHORT_INT_CHG)` | 합성 |
-| 93 | 거래대금 회전율 | `TURNOVER` | `⟨volume × close⟩₂₀ / mcap` | SEP |
+| 89 | 개인순매수강도 | `INSIDER_NET_BUY` | 최근 4분기 내부자 순매수 주식수 합 / `sharesbas` | SF2, SF1 |
+| 90 | 기관순매수강도 | `INST_HOLD_CHG` | 13F 보유**비중** `inst_shares / sharesbas` 의 QoQ 변화율 | SF3, SF1 |
+| 90a | — | `INST_HOLDER_CHG` | 13F 보고 기관 수 QoQ 변화율 | SF3 |
+| 91 | 외인순매수강도 | `SHORT_INT_CHG` | `short_interest / sharesbas` 의 21일 변화율, 부호 반전 (**역방향**) | FMP/FINRA, SF1 |
+| 92 | 기관/외인순매수강도 | `INST_SHORT_COMBO` | `z(보유비중 QoQ) − z(공매도 비율 21일 변화율)` | 합성 |
+| 93 | 거래대금 회전율 | `TURNOVER` | `⟨volume × close⟩₂₀ / mcap`, 낮을수록 좋음 (`price` 카테고리) | SEP |
+
+정의가 설계 초안과 다른 곳 — 코드를 기준으로 둔다(리뷰 FP-2):
+- `INSIDER_NET_BUY` 의 창은 90일이 아니라 **최근 4분기**다. SF2 는 스토어에 분기 합계로만
+  저장되어 분기 경계와 어긋나는 90일 창을 만들 수 없다. 종목이 SF2 에 처음 잡힌 뒤 거래가 없던
+  분기는 0 으로 채운다(리뷰 FP-1). 분모는 유통주식수가 아니라 기본 발행주식수다 — 스키마에
+  유통주식수가 없다.
+- `INST_HOLD_CHG` 는 보유주식수가 아니라 보유비중의 변화율이다. 증자·소각으로 발행주식수가
+  바뀌어 생기는 보유주식수 변화를 걸러낸다. 퍼센트포인트가 아니라 상대 변화라 저보유 종목의
+  작은 변화가 크게 잡힌다.
 
 > **13F 지연 처리 필수**: 분기말 + 45일 공시. `datekey` 기준으로만 반영한다.
 > 이 지연 때문에 KRX 일별 수급 대비 신호가 훨씬 약하며, 별도 카테고리로 분리해
@@ -261,9 +318,11 @@ EBIT·매출은 **최근 4분기 합(TTM)** 이다 — 계수와 판정 구간�
 
 ---
 
-## 5. 성장 팩터 (26) — 전부 [auto]
+## 5. 성장 팩터 (24) — 전부 [auto]
 
 `base.qoq()` / `base.yoy()` 로 **자동 생성**. 손으로 작성하는 코드 0줄.
+설계 초안의 `divyield` base 는 등록에서 뺐다 — 시가총액 때문에 일별 그리드라 `qoq()`/`yoy()`
+가 평가할 때마다 `GridError` 였고 계산된 적이 없다(리뷰 GR-1).
 
 | base 필드 | QoQ | YoY |
 |---|---|---|
@@ -279,9 +338,8 @@ EBIT·매출은 **최근 4분기 합(TTM)** 이다 — 계수와 판정 구간�
 | `rnd` (연구개발비) | ✔ | ✔ |
 | `cashneq` (현금성자산) | ✔ | ✔ |
 | `debt` (차입금) | ✔ | ✔ |
-| `divyield` (배당수익률) | ✔ | ✔ |
 
-= 13 × 2 = **26개**
+= 12 × 2 = **24개**
 
 ### 성장률 계산의 함정
 
@@ -291,22 +349,32 @@ growth = (x_t - x_{t-4}) / abs(x_{t-4})     # abs() 필수
 `abs()` 없이 계산하면 **적자→적자축소** 기업의 성장률 부호가 뒤집힌다.
 (예: `-100 → -50` 은 개선인데, `(-50 - -100)/-100 = -0.5` 로 악화로 잡힘)
 
-추가로 `x_{t-4}` 가 0 근처면 성장률이 폭발한다 →
-분모 절대값이 **매출액의 0.1% 미만**이면 NaN 처리하는 가드를 둔다.
+추가로 `x_{t-n}` 이 0 근처면 성장률이 폭발한다 → 두 가드를 둔다(`dsl/expr.py::Growth`).
+
+- **0 나눗셈 가드** (모든 base): `|x_{t-n}|` 이 사실상 0(1e-9 이하)이면 NaN.
+- **상대 가드** (달러 금액 base 만): `|x_{t-n}| < 0.1% × max(|revenue_t|, |revenue_{t-n}|)`
+  이면 NaN. 두 시점 중 큰 매출을 기준으로 쓰므로 매출 자체의 성장률도 1,000배 이상 폭증한
+  칸은 NaN 이 된다. 매출이 결측인 칸은 0 나눗셈 가드만 받는다. 달러 금액이란 SF1 금액
+  필드(`registry.USD_AMOUNT_FIELDS`)와 그 덧셈·뺄셈·부호 반전이다. 비율 base(`GP_A`,
+  `OPINC_DEBT`)와 주당 값·주식 수에는 걸지 않는다 — 단위가 달라 0.1% × 매출이 값 전체를
+  덮는다(리뷰 EXP-7·GR-2).
 
 ---
 
-## 6. 가속 팩터 (15)
+## 6. 가속 팩터 (14)
 
-### 6.1 이동평균 모멘텀 가속 (3) — 직접 구현
+### 6.1 이동평균 모멘텀 가속 (2) — 직접 구현
 
 `(a/b/c)` = 단기 이평 `a`개월, 장기 이평 `b`개월, 관찰 `c`일 로 해석한다. **[?]**
 
 | # | 팩터 | 계산식 |
 |---|---|---|
-| 94 | MA 모멘텀 가속 (3/3/10) | `Δ₁₀[ MA₃(close)/MA₃(close)₍₋ₙ₎ ]` |
+| 94 | ~~MA 모멘텀 가속 (3/3/10)~~ | 등록하지 않는다 — 아래 참조 |
 | 95 | MA 모멘텀 가속 (3/12/5) | `Δ₅[ MA₃(close)/MA₁₂(close) ]` |
 | 96 | MA 모멘텀 가속 (10/1/5) | `Δ₅[ MA₁₀(close)/MA₁(close) ]` |
+
+94 는 `n` 이 정해져 있지 않아 그대로 옮길 수 없고, 예전 구현(`MA63 / MA63 ≡ 1`)은 값이 항상
+0 이었다(리뷰 AC-1). 등록에서 뺐다.
 
 > 파라미터 해석이 불확실합니다. `(단기/장기/관찰)` 로 가정했으며,
 > 실제 정의를 알려주시면 즉시 수정합니다. 구현은 파라미터화해두어
@@ -335,6 +403,9 @@ growth = (x_t - x_{t-4}) / abs(x_{t-4})     # abs() 필수
 
 ## 7. 집계
 
+착수 시점의 **계획**이다 — 위 절 제목의 개수(현재 코드)와 다르다. 현재 개수는 아래
+"설계 시점 135개 → 실제 155개" 를 본다.
+
 | 카테고리 | 개수 | 손으로 작성 | 자동 파생 |
 |---|---|---|---|
 | 가치 (Price) | 22 | 12 | 10 |
@@ -347,23 +418,33 @@ growth = (x_t - x_{t-4}) / abs(x_{t-4})     # abs() 필수
 
 **64개(47%)가 DSL 트랜스폼으로 자동 생성**된다.
 
-### 설계 시점 135개 → 실제 158개
+### 설계 시점 135개 → 실제 155개
 
 이 문서는 **설계 스펙**이며, 위 표는 착수 시점의 계획이다. 이후 실험 과정에서
-팩터가 추가돼 레지스트리는 158개다. 차이는 이렇게 생겼다:
+팩터가 늘고 줄어 실제 레지스트리는 **155개**다. 차이는 이렇게 생겼다:
 
-| 파일 | 내용 |
-|---|---|
-| `library/experimental.py` | 직접 조립한 신규 팩터 10종 |
-| `library/oap.py` | Chen & Zimmermann 오픈소스 자산가격 라이브러리 복제 12종 |
-| `library/flow_proxy.py` | 13F·내부자 수급 프록시 5종 (§5 는 `00-overview.md`) |
+| 변화 | 개수 | 누적 |
+|---|---|---|
+| 설계 표 합계 | 135 | 135 |
+| 설계 표의 퀄리티 "36" 은 행이 35개뿐이었다(리뷰 QL-3) | −1 | 134 |
+| `library/experimental.py` — 직접 조립한 신규 팩터 | +10 | 144 |
+| `library/oap.py` — Chen & Zimmermann 오픈소스 자산가격 라이브러리 복제 | +12 | 156 |
+| 표에 없던 `MOM_12_1`(§4.1 본문)·`INST_HOLDER_CHG`(§4.5 #90a) | +2 | 158 |
+| `CLOSE_UNADJ` — 필터 입력이지 팩터가 아니다(리뷰 PR-8) | −1 | 157 |
+| `DIVYIELD_GROWTH_QOQ`·`_YOY` — 평가할 때마다 `GridError`(리뷰 GR-1) | −2 | 155 |
+| `MA_ACCEL_3_3_10` — 값이 항상 0(리뷰 AC-1) | −1 | 154 |
+| `EARNINGS_VOL_TTM` — 이익변동성의 계절성 제거판(리뷰 QL-7, 2026-12-07) | +1 | 155 |
 
-**추가된 22종은 전부 walk-forward 에서 탈락했다** — 문헌에서 t=8.71 이던 팩터가
-우리 유니버스에서 −0.70 이 나온 사례를 포함한다 (`07-experiment-log.md` §3.2).
-레지스트리에 있다는 것과 쓸모가 있다는 것은 다르다.
+빼거나 더한 팩터는 카탈로그 전체를 도는 IC 스캔의 시도 수도 바꾼다.
 
-카테고리별 실제 개수는 `opt-factor factors` 로 확인한다 — 이 표를 손으로
-갱신하지 않는 이유는 어긋나기 때문이다.
+**experimental·oap 로 추가된 22종은 전부 walk-forward 에서 탈락했다** — 문헌에서 t=8.71
+이던 팩터가 우리 유니버스에서 −0.70 이 나온 사례를 포함한다 (`07-experiment-log.md` §3.2).
+레지스트리에 있다는 것과 쓸모가 있다는 것은 다르다. 그 판정 중 `CBOP` 는 2026-12-07 에
+정의가 바뀌기 전(한 분기 GP) 값으로 잰 것이다(리뷰 EX-2).
+
+카테고리별 실제 개수는 [`factor-library.md`](../factor-library.md) 표와 `opt-factor factors`
+로 확인한다. 그 표와 이 문서 머리말의 총수는 `tests/factor/test_library_value_quality.py` 가
+레지스트리와 대조한다 — 팩터를 빼고도 158 로 남아 있던 일의 재발 방지다.
 
 ---
 
