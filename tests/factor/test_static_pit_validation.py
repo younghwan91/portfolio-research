@@ -99,14 +99,8 @@ class TestReportPeriodRule:
         )
         validate_pit_frame(df)
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "factor/data/provider.py:86 — NaT < reportperiod evaluates False, so a row "
-            "with a missing datekey passes the last PIT gate silently"
-        ),
-    )
     def test_missing_datekey_is_rejected(self) -> None:
+        # PV-2: 예전에는 NaT < reportperiod 가 False 라 공시일 결측 행이 마지막 PIT 관문을 통과했다
         df = _frame(
             [
                 {
@@ -117,7 +111,15 @@ class TestReportPeriodRule:
                 }
             ]
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="결측"):
+            validate_pit_frame(df)
+
+    def test_missing_reportperiod_falls_back_to_calendar_tolerance(self) -> None:
+        # PV-2: reportperiod 결측 행은 비교를 건너뛰지 않고 calendardate 92일 규칙으로 본다
+        early = {"ticker": "E", "calendardate": "2024-06-30", "reportperiod": None}
+        ok = {"ticker": "K", "calendardate": "2024-06-30", "reportperiod": None}
+        df = _frame([{**early, "datekey": "2024-01-01"}, {**ok, "datekey": "2024-07-15"}])
+        with pytest.raises(ValueError, match="행 1개"):
             validate_pit_frame(df)
 
 

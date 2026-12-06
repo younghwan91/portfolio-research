@@ -99,6 +99,12 @@ ignore = [
     "W291",  # trailing whitespace (inside string literals)
     "W293",  # blank line contains whitespace (inside string literals)
 ]
+# PLW1514: an open()/read_text()/write_text() without encoding= reads and writes in the locale
+# encoding — cp1252/cp949 on Windows — and breaks on non-ASCII text. It is still a preview rule,
+# so preview is on but only rules named explicitly are enabled.
+extend-select = ["PLW1514"]
+preview = true
+explicit-preview-rules = true
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E501"]  # test method signatures can exceed line length
@@ -107,7 +113,9 @@ ignore = [
 known-first-party = ["opt_portfolio"]
 
 [tool.mypy]
-python_version = "3.10"
+# numpy >= 2.3 stubs use the PEP 695 `type` statement, which mypy rejects below 3.12.
+# requires-python and ruff target-version still guard the 3.10 minimum.
+python_version = "3.12"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true

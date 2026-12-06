@@ -192,7 +192,8 @@ class TestInsiderCsvChunkBoundary:
             "AAPL,2024-03-01,200\n"
             "AAPL,2024-03-30,50\n"
             ",2024-03-30,7\n"  # ticker 결측 — 분기를 못 정해 빠진다 (경고로 남아야 함)
-            "AAPL,2024-05-01,500\n"
+            "AAPL,2024-05-01,500\n",
+            encoding="utf-8",
         )
         monkeypatch.setattr(sharadar, "_CSV_CHUNK_ROWS", 2)
 

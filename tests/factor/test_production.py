@@ -323,7 +323,7 @@ class TestCLI:
             "benchmark": BENCH,
         }
         config_path = tmp_path / "strategy.json"
-        config_path.write_text(json.dumps(config))
+        config_path.write_text(json.dumps(config), encoding="utf-8")
 
         from opt_portfolio.factor.cli import main
 
@@ -339,7 +339,7 @@ class TestCLI:
         from opt_portfolio.factor.cli import load_strategy
 
         bad = tmp_path / "bad.json"
-        bad.write_text(json.dumps({"factors": ["PER"], "univrese": {}}))
+        bad.write_text(json.dumps({"factors": ["PER"], "univrese": {}}), encoding="utf-8")
         with pytest.raises(SystemExit, match="없는 설정 키"):
             load_strategy(bad)
 
@@ -502,4 +502,4 @@ class TestReport:
         # 차트 두 종 + 히트맵
         assert html.count("<svg") >= 2
         assert "월별 수익률" in html
-        (tmp_path / "t.html").write_text(html)  # 파일로 쓰기 가능한지
+        (tmp_path / "t.html").write_text(html, encoding="utf-8")  # 파일로 쓰기 가능한지

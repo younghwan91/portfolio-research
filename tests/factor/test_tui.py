@@ -25,7 +25,8 @@ class TestStrategySummary:
                     "backtest": {"n_stocks": 7, "rebalance": "QE", "weighting": "equal"},
                     "timing_ma_days": 200,
                 }
-            )
+            ),
+            encoding="utf-8",
         )
 
         text = _describe(path)
@@ -37,7 +38,7 @@ class TestStrategySummary:
 
     def test_unreadable_file_does_not_raise(self, tmp_path: Path) -> None:
         path = tmp_path / "broken.json"
-        path.write_text("{not json")
+        path.write_text("{not json", encoding="utf-8")
 
         assert "읽을 수 없음" in _describe(path)
 

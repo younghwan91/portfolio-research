@@ -7,20 +7,36 @@
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import OptimizeResult
 
+from opt_portfolio.factor.portfolio import weights as weights_mod
+from opt_portfolio.factor.portfolio.covariance import DegenerateCovarianceError
 from opt_portfolio.factor.portfolio.weights import (
     SCHEMES,
+    _check_weights,
     _scores_to_mu,
+    black_litterman,
     cap_and_normalize,
     cap_sector_weights,
     compute_weights,
     equal_weight,
     inverse_vol,
+    mvo,
+    risk_parity,
     value_weight,
 )
+
+WEIGHTS_LOGGER = "opt_portfolio.factor.portfolio.weights"
+RNG = np.random.default_rng(23)
+
+
+def _random_returns(n: int = 5, t: int = 250) -> pd.DataFrame:
+    return pd.DataFrame(RNG.normal(0, 0.02, (t, n)), columns=[f"T{i}" for i in range(n)])
 
 
 class TestCapAndNormalize:
@@ -69,16 +85,41 @@ class TestCapAndNormalize:
         with pytest.raises((ZeroDivisionError, ValueError)):
             cap_and_normalize(pd.Series([], dtype=float), 0.1)
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "factor/portfolio/weights.py:56 — clip() keeps NaN and every later step skips it, "
-            "so a NaN weight survives normalization instead of being zeroed or rejected"
-        ),
-    )
-    def test_nan_weight_does_not_survive(self) -> None:
-        out = cap_and_normalize(pd.Series([np.nan, 1.0, 1.0], index=list("abc")), 0.6)
-        assert not out.isna().any()
+    def test_nan_weight_is_rejected(self) -> None:
+        # 예전에는 NaN 이 정규화를 통과해 엔진의 fillna(0) 에서 조용히 현금이 됐다 (리뷰 WT-7)
+        with pytest.raises(ValueError, match="유한하지 않은 비중"):
+            cap_and_normalize(pd.Series([np.nan, 1.0, 1.0], index=list("abc")), 0.6)
+
+    def test_infeasible_cap_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        # 리뷰 WT-5 — E안(상한 6%)은 16종목 이하면 1/16 = 6.25% 로 상한을 넘는다
+        w = pd.Series(1.0, index=[f"T{i}" for i in range(16)])
+        with caplog.at_level(logging.WARNING, logger=WEIGHTS_LOGGER):
+            out = cap_and_normalize(w, 0.06)
+        assert out.tolist() == pytest.approx([1 / 16] * 16)
+        assert "상한을 지킬 수 없어" in caplog.text
+
+    def test_near_boundary_cap_is_exact(self) -> None:
+        # 리뷰 WT-6 — 상한에 고정된 종목을 다음 반복에서 빼지 않던 옛 구현은 n·c ≈ 1 근처에서
+        # 수렴이 기하급수적이라 64회 뒤에도 상한을 미세하게 넘었다. 이제는 n 회 안에 정확하다.
+        cap = 0.10001
+        w = pd.Series(np.arange(10, 0, -1, dtype=float), index=[f"T{i}" for i in range(10)])
+        out = cap_and_normalize(w, cap)
+        assert out.max() <= cap + 1e-12
+        assert out.sum() == pytest.approx(1.0, abs=1e-12)
+        assert out.iloc[:9].tolist() == pytest.approx([cap] * 9, abs=1e-12)
+        assert out.iloc[9] == pytest.approx(1.0 - 9 * cap, abs=1e-12)
+
+    def test_uncapped_names_keep_their_ratio(self) -> None:
+        w = pd.Series([0.6, 0.2, 0.1, 0.05, 0.05], index=list("abcde"))
+        # a 가 잘리면 b 도 0.35 로 상한을 넘어 고정되고, 남은 0.4 를 c:d:e = 2:1:1 로 나눈다
+        out = cap_and_normalize(w, 0.3)
+        assert out.tolist() == pytest.approx([0.3, 0.3, 0.2, 0.1, 0.1])
+
+    def test_zero_weight_names_absorb_mass_left_by_capped_names(self) -> None:
+        # 양의 비중이 한 종목뿐이면 비례 배분할 곳이 없다 — 옛 구현은 (1, 0, 0, 0) 을 돌려줘
+        # 상한 0.3 을 넘겼다. 남은 몫은 비중 0 종목에 균등으로 간다.
+        out = cap_and_normalize(pd.Series([1.0, 0.0, 0.0, 0.0], index=list("abcd")), 0.3)
+        assert out.tolist() == pytest.approx([0.3, 0.7 / 3, 0.7 / 3, 0.7 / 3])
 
 
 class TestEqualAndValueWeight:
@@ -208,3 +249,149 @@ class TestSectorCapGuards:
     def test_cap_of_one_is_a_no_op(self) -> None:
         w = pd.Series({"a": 0.9, "b": 0.1})
         assert cap_sector_weights(w, pd.Series({"a": "X", "b": "X"}), 1.0) is w
+
+
+COV_SCHEMES = ["risk_parity", "hrp", "mvo", "black_litterman"]
+
+
+class TestDegenerateCovariance:
+    """AUDIT A 1-10 — 무변동 종목 하나가 공분산 스킴 전체를 LinAlgError 로 죽이던 결함.
+
+    이제는 원인 종목을 담은 `DegenerateCovarianceError` 가 올라오고, 엔진이 그걸 잡아
+    동일가중으로 폴백한다.
+    """
+
+    @pytest.mark.parametrize("scheme", COV_SCHEMES)
+    def test_zero_variance_asset_raises_typed_error(self, scheme: str) -> None:
+        rets = _random_returns()
+        rets["T2"] = 0.0
+        scores = pd.Series(np.arange(5.0), index=rets.columns)
+        with pytest.raises(DegenerateCovarianceError) as info:
+            compute_weights(scheme, rets, scores, max_weight=0.5)
+        assert info.value.tickers == ("T2",)
+
+
+class TestOptimizerConvergence:
+    """AUDIT A 1-11 — 최적화기 `success=False` 를 무시하고 중간 해를 쓰던 결함."""
+
+    @staticmethod
+    def _failed(x: list[float]) -> OptimizeResult:
+        return OptimizeResult(
+            x=np.array(x), success=False, message="Iteration limit reached", nit=500
+        )
+
+    def test_mvo_falls_back_to_equal(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        failed = self._failed([0.96, 0.01, 0.01, 0.01, 0.01])
+        monkeypatch.setattr(weights_mod.sp_opt, "minimize", lambda *a, **k: failed)
+        rets = _random_returns()
+        scores = pd.Series(np.arange(5.0), index=rets.columns)
+        with caplog.at_level(logging.WARNING, logger=WEIGHTS_LOGGER):
+            out = mvo(rets, scores, max_weight=0.5)
+        assert out.tolist() == pytest.approx([0.2] * 5)
+        assert "미수렴" in caplog.text
+        assert "Iteration limit reached" in caplog.text
+
+    def test_black_litterman_falls_back_to_equal(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        failed = self._failed([0.96, 0.01, 0.01, 0.01, 0.01])
+        monkeypatch.setattr(weights_mod.sp_opt, "minimize", lambda *a, **k: failed)
+        rets = _random_returns()
+        scores = pd.Series(np.arange(5.0), index=rets.columns)
+        out = black_litterman(rets, scores, max_weight=0.5)
+        assert out.tolist() == pytest.approx([0.2] * 5)
+
+    def test_risk_parity_falls_back_to_equal(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        failed = self._failed([10.0, 1.0, 1.0, 1.0, 1.0])
+        monkeypatch.setattr(weights_mod.sp_opt, "minimize", lambda *a, **k: failed)
+        with caplog.at_level(logging.WARNING, logger=WEIGHTS_LOGGER):
+            out = risk_parity(_random_returns())
+        assert out.tolist() == pytest.approx([0.2] * 5)
+        assert "risk_parity" in caplog.text
+
+    def test_non_finite_solution_is_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bad = OptimizeResult(x=np.array([np.nan] * 5), success=True, message="ok", nit=3)
+        monkeypatch.setattr(weights_mod.sp_opt, "minimize", lambda *a, **k: bad)
+        out = risk_parity(_random_returns())
+        assert out.tolist() == pytest.approx([0.2] * 5)
+
+
+class TestBlackLittermanMarketCaps:
+    """리뷰 WT-9 — BL 이 시총 결측을 0 으로, value 는 중앙값으로 다루던 불일치."""
+
+    def test_string_caps_are_coerced(self) -> None:
+        rets = _random_returns(n=3)
+        scores = pd.Series([1.0, 0.0, -1.0], index=rets.columns)
+        numeric = pd.Series({"T0": 1.0, "T1": 2.0, "T2": 3.0})
+        as_text = pd.Series({"T0": "1", "T1": "2", "T2": "3"})
+        pd.testing.assert_series_equal(
+            black_litterman(rets, scores, market_caps=as_text, max_weight=1.0),
+            black_litterman(rets, scores, market_caps=numeric, max_weight=1.0),
+        )
+
+    def test_missing_cap_filled_with_median_like_value_weight(self) -> None:
+        rets = _random_returns(n=3)
+        scores = pd.Series([1.0, 0.0, -1.0], index=rets.columns)
+        missing = pd.Series({"T0": 1.0, "T2": 3.0})  # T1 결측 → 중앙값 2
+        filled = pd.Series({"T0": 1.0, "T1": 2.0, "T2": 3.0})
+        pd.testing.assert_series_equal(
+            black_litterman(rets, scores, market_caps=missing, max_weight=1.0),
+            black_litterman(rets, scores, market_caps=filled, max_weight=1.0),
+        )
+
+
+class TestComputeWeightsContract:
+    def test_unused_kwarg_is_rejected(self) -> None:
+        # 리뷰 WT-10 — hrp 에 view_confidence 를 넘기면 조용히 버려졌다
+        rets = _random_returns()
+        with pytest.raises(TypeError, match="view_confidence"):
+            compute_weights("hrp", rets, pd.Series(dtype=float), view_confidence=0.5)
+
+    def test_unknown_mvo_kwarg_is_rejected_up_front(self) -> None:
+        rets = _random_returns()
+        with pytest.raises(TypeError, match="허용"):
+            compute_weights("mvo", rets, pd.Series(dtype=float), tau=0.05)
+
+    def test_allowed_kwargs_pass_through(self) -> None:
+        rets = _random_returns()
+        scores = pd.Series(np.arange(5.0), index=rets.columns)
+        out = compute_weights(
+            "black_litterman",
+            rets,
+            scores,
+            max_weight=0.5,
+            ir_scale=0.03,
+            view_confidence=0.5,
+            tau=0.05,
+            risk_aversion=2.5,
+        )
+        assert out.sum() == pytest.approx(1.0)
+
+    def test_all_zero_vol_inverse_vol_is_not_silent_cash(self) -> None:
+        # 리뷰 WT-7 — 전 종목 σ=0 이면 inverse_vol 이 전부 NaN 을 내고, 엔진의 fillna(0) 에서
+        # 그 세그먼트가 조용히 전량 현금이 됐다. 이제는 예외로 드러난다.
+        rets = pd.DataFrame(np.zeros((30, 3)), columns=list("abc"))
+        with pytest.raises(ValueError, match="유한하지 않은 비중"):
+            compute_weights("inverse_vol", rets, pd.Series(dtype=float), max_weight=0.5)
+
+    @pytest.mark.parametrize(
+        ("values", "max_weight", "message"),
+        [
+            ([np.nan, 1.0], 1.0, "NaN"),
+            ([0.5, 0.6], 1.0, "합계"),
+            ([0.7, 0.3], 0.5, "상한"),
+            ([1.2, -0.2], 1.0, "음수"),
+        ],
+    )
+    def test_post_condition_check(
+        self, values: list[float], max_weight: float, message: str
+    ) -> None:
+        w = pd.Series(values, index=list("ab"))
+        with pytest.raises(RuntimeError, match=message):
+            _check_weights(w, max_weight, "test")
+
+    def test_post_condition_accepts_infeasible_cap_equal(self) -> None:
+        # 실행 불가 상한(n·c < 1)의 균등 폴백은 위반이 아니다
+        _check_weights(pd.Series([0.5, 0.5], index=list("ab")), 0.3, "test")

@@ -11,10 +11,15 @@
 
 from __future__ import annotations
 
+import logging
+
+import numpy as np
 import pandas as pd
 import pytest
 
 from opt_portfolio.factor.portfolio.weights import cap_sector_weights
+
+WEIGHTS_LOGGER = "opt_portfolio.factor.portfolio.weights"
 
 
 @pytest.fixture
@@ -81,3 +86,82 @@ class TestCapSectorWeights:
         capped = cap_sector_weights(weights, sectors, max_sector_weight=0.3)
 
         assert capped.sum() == pytest.approx(1.0)
+
+    def test_infeasible_cap_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        """리뷰 WT-8 — 만족 불가능한 상한을 끄면서 로그가 없었다 (CLAUDE.md §1-b)."""
+        weights = pd.Series({"A": 0.5, "B": 0.5})
+        sectors = pd.Series({"A": "Tech", "B": "Tech"})
+
+        with caplog.at_level(logging.WARNING, logger=WEIGHTS_LOGGER):
+            capped = cap_sector_weights(weights, sectors, max_sector_weight=0.3)
+
+        assert capped is weights
+        assert "섹터 상한을 적용하지 않는다" in caplog.text
+
+
+class TestSectorAndNameCapTogether:
+    """리뷰 WT-1 — 섹터에서 잘린 몫을 받은 종목이 종목 상한을 넘던 결함."""
+
+    def test_receivers_respect_name_cap(self) -> None:
+        # 옛 구현: Tech 0.6 → 0.4 로 자르고 남는 0.2 를 다른 섹터에 비례로 더해
+        # E 가 0.10 → 0.15 가 됐다 (종목 상한 0.12 위반). 이제 E 는 0.12 에 멈추고
+        # 나머지가 F~J 로 간다.
+        tech = dict.fromkeys("ABCD", 0.15)
+        weights = pd.Series(tech | {"E": 0.10} | dict.fromkeys("FGHIJ", 0.06))
+        sectors = pd.Series(dict.fromkeys("ABCD", "Tech") | {t: f"S{t}" for t in "EFGHIJ"})
+
+        capped = cap_sector_weights(weights, sectors, max_sector_weight=0.4, max_weight=0.12)
+
+        assert capped.sum() == pytest.approx(1.0)
+        assert capped.max() <= 0.12 + 1e-9
+        assert capped[list("ABCD")].tolist() == pytest.approx([0.1] * 4)
+        assert capped["E"] == pytest.approx(0.12)
+        assert capped[list("FGHIJ")].tolist() == pytest.approx([0.096] * 5)
+
+    def test_jointly_infeasible_keeps_sector_cap_and_warns(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # configs/strategy_quantus_sectorcap.json 꼴: 20종목 균등, Tech 8종목, 상한 6%·25%.
+        # 12 × 6% + 25% = 97% < 100% 라 두 상한을 동시에 지킬 수 없다 — 섹터 상한을 지키고
+        # 종목 상한(6.25% > 6%)을 넘긴다는 사실을 경고로 남긴다.
+        names = [f"T{i}" for i in range(20)]
+        weights = pd.Series(0.05, index=names)
+        sectors = pd.Series(["Tech"] * 8 + [f"S{i // 3}" for i in range(12)], index=names)
+
+        with caplog.at_level(logging.WARNING, logger=WEIGHTS_LOGGER):
+            capped = cap_sector_weights(weights, sectors, max_sector_weight=0.25, max_weight=0.06)
+
+        assert capped[sectors == "Tech"].sum() == pytest.approx(0.25)
+        assert capped[sectors != "Tech"].tolist() == pytest.approx([0.0625] * 12)
+        assert "동시에 만족할 수 없다" in caplog.text
+
+    def test_default_has_no_name_cap(self, concentrated) -> None:
+        weights, sectors = concentrated
+
+        capped = cap_sector_weights(weights, sectors, max_sector_weight=0.4)
+
+        assert capped[["D", "E"]].tolist() == pytest.approx([0.3, 0.3])
+
+
+class TestZeroWeightReceivers:
+    """리뷰 WT-2 — 받을 종목이 전부 비중 0 이면 축소 전 비중으로 되돌아가던 결함."""
+
+    def test_sector_cap_holds_when_only_zero_weights_remain(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # 옛 구현은 {0.9, 0.1, 0.0} 을 그대로 돌려줘 Tech 가 100% 였다
+        weights = pd.Series({"A": 0.9, "B": 0.1, "C": 0.0})
+        sectors = pd.Series({"A": "Tech", "B": "Tech", "C": "Energy"})
+
+        with caplog.at_level(logging.WARNING, logger=WEIGHTS_LOGGER):
+            capped = cap_sector_weights(weights, sectors, max_sector_weight=0.5)
+
+        assert capped.tolist() == pytest.approx([0.45, 0.05, 0.5])
+        assert "비중 0 종목" in caplog.text
+
+    def test_non_finite_weight_rejected(self) -> None:
+        weights = pd.Series({"A": np.nan, "B": 0.5, "C": 0.5})
+        sectors = pd.Series({"A": "Tech", "B": "Tech", "C": "Energy"})
+
+        with pytest.raises(ValueError, match="유한하지 않은"):
+            cap_sector_weights(weights, sectors, max_sector_weight=0.6)

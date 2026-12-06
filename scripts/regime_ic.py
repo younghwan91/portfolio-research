@@ -58,5 +58,5 @@ for name in FACTORS:
 table = factor_ic_by_regime(panels, fwd, regimes)
 cols = [c for c in ["bull_calm", "bull_turbulent", "bear_calm", "bear_turbulent"] if c in table]
 table = table[cols]
-pathlib.Path("/home/young/data/regime_ic.csv").write_text(table.to_csv())
+pathlib.Path("/home/young/data/regime_ic.csv").write_text(table.to_csv(), encoding="utf-8")
 print((table * 100).round(2).to_string())
