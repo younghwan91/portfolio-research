@@ -62,7 +62,7 @@ def evaluate(
         결과 한 행. ``factor``·``category``·``ic``·``ic_ir``·``spread``(%)·``spread_t``·
         ``mono``·``turnover``·``coverage``(0~1)와 승격 기준을 모두 넘으면 ``"✓"`` 인 ``pass``.
     """
-    panel = ctx.eval_daily(spec.scoring_expr()).reindex(dates, method="ffill")
+    panel = spec.score_panel(ctx, dates)
     ic = summarize_ic(rank_ic(panel, fwd), horizon=TRADING_DAYS_PER_MONTH)
     q = analyze_quantiles(panel, fwd, n_quantiles=n_quantiles)
     turnover = float(panel.rank(axis=1, pct=True).diff().abs().mean().mean())

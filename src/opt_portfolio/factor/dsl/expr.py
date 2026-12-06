@@ -11,6 +11,9 @@
   혼합 연산 시 PIT 맵을 통해서만 분기→일별로 승격된다.
 - .ttm()/.qoq()/.yoy() 는 분기 그리드에서만 정의된다 (일별에서 호출 시 즉시 에러).
   일별 forward-fill 된 값에 QoQ 를 걸면 조용히 0 이 나오는 버그가 흔하다.
+- 횡단면 연산(winsor·zscore·rank·neutralize)은 종목을 섞으므로 언제나 일별 행에서 돈다.
+  분기 자식은 먼저 공시일로 승격된다 — 결과는 일별 그리드이고, 그 뒤에 분기 전용
+  트랜스폼(ttm 등)을 걸면 GridError 가 난다.
 """
 
 from __future__ import annotations
@@ -319,7 +322,7 @@ class Expr(ABC):
         """
         return PctChange(self, days=days)
 
-    # ------------------------------------------------- 횡단면 트랜스폼 (그리드 무관)
+    # ------------------------------------------- 횡단면 트랜스폼 (결과는 늘 일별 그리드)
     def winsor(self, p: float = 0.01) -> Expr:
         """횡단면 상하위 p% 클리핑.
 
@@ -440,7 +443,7 @@ class Given(Expr):
     """이미 평가된 Panel 을 그대로 내놓는 리프.
 
     기본 표현식을 한 번 평가해 둔 뒤 스코어링 꼬리(역수·윈저·중립화·부호)만 다시 거는
-    용도다 (pipeline.factor_panel). 프레임을 들고 있으므로 값 비교·해시는 하지 않는다
+    용도다 (`FactorSpec.score_panel`). 프레임을 들고 있으므로 값 비교·해시는 하지 않는다
     (eq=False — 객체 동일성).
 
     Attributes:
@@ -922,6 +925,11 @@ class PctChange(Expr):
 class CrossSection(Expr):
     """날짜별 횡단면 변환(윈저·표준화·랭킹) 노드. group 이 있으면 그룹 안에서.
 
+    자식이 분기 그리드면 **먼저 공시일 기준으로 일별 승격한 뒤** 거래일 행마다 변환한다
+    (`_as_of_daily`). 분기 행(calendardate)에서 돌리면 먼저 공시한 종목의 값이 늦게
+    공시한 동종 업체의 같은 분기 값으로 만든 분위수·평균을 담은 채 일찍 노출된다
+    (CLAUDE.md §3, 리뷰 QL-1).
+
     Attributes:
         child: 대상 표현식.
         how: "winsor"/"zscore"/"rank".
@@ -941,9 +949,9 @@ class CrossSection(Expr):
             ctx: 평가 컨텍스트. group 이 있으면 그룹 라벨을 여기서 얻는다.
 
         Returns:
-            자식과 같은 그리드의 Panel.
+            일별 그리드 Panel (분기 자식은 승격된 뒤 변환된다).
         """
-        panel = self.child.eval(ctx)
+        panel = _as_of_daily(self.child.eval(ctx), ctx)
         groups = ctx.groups(self.group, panel) if self.group else None
         return panel.with_data(_apply_cross_section(panel.data, self.how, self.param, groups))
 
@@ -962,6 +970,7 @@ class Neutralize(Expr):
     """횡단면 회귀 잔차. 그룹 더미(섹터) + 연속 통제변수(로그 시총)를 지원한다.
 
     R&D/매출 같은 팩터는 중립화 없이는 '기술주 섹터 베팅'과 구분되지 않는다.
+    `CrossSection` 과 같은 이유로, 자식이 분기 그리드면 일별 승격한 뒤 회귀한다.
 
     Attributes:
         child: 중립화할 표현식.
@@ -978,9 +987,9 @@ class Neutralize(Expr):
             ctx: 평가 컨텍스트. 설계행렬을 여기서 만든다.
 
         Returns:
-            자식과 같은 그리드의 잔차 Panel.
+            일별 그리드의 잔차 Panel (분기 자식은 승격된 뒤 회귀한다).
         """
-        panel = self.child.eval(ctx)
+        panel = _as_of_daily(self.child.eval(ctx), ctx)
         design = ctx.design_matrix(self.keys, panel)
         return panel.with_data(_residualize(panel.data, design))
 
@@ -1041,6 +1050,25 @@ def _require_daily(child: Expr, ctx: PanelContext, op: str) -> Panel:
             f"표현식: {child.describe()}"
         )
     return panel
+
+
+def _as_of_daily(panel: Panel, ctx: PanelContext) -> Panel:
+    """횡단면 연산 직전에 분기 그리드를 공시일 기준 일별 그리드로 바꾼다.
+
+    횡단면 연산은 한 행 안의 종목들을 섞는다. 분기 그리드의 한 행(calendardate)에는 같은
+    분기를 서로 다른 날 공시한 종목이 함께 있으므로, 거기서 섞으면 늦은 공시가 이른 공시
+    종목의 값으로 새어 든다. 일별 행 d 에는 `공시일 <= d` 인 값만 있으므로 섞어도 안전하다.
+
+    Args:
+        panel: 횡단면 연산의 입력 Panel.
+        ctx: 승격(`to_daily`)을 수행할 평가 컨텍스트.
+
+    Returns:
+        일별 그리드면 그대로, 분기 그리드면 자신의 공시일(avail)로 승격한 일별 Panel.
+    """
+    if panel.grid == "daily":
+        return panel
+    return Panel(ctx.to_daily(panel.data, panel.avail), "daily")
 
 
 def _is_stock(expr: Expr, ctx: PanelContext) -> bool:

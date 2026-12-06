@@ -7,6 +7,8 @@
 
 - B-1 승격 캐시 비우기: 비운 뒤 다시 승격해도 값이 같다.
 - B-2 일별 그리드 팩터는 신호일로 먼저 줄인 뒤 꼬리(역수·윈저·중립화·부호)를 건다.
+  분기 그리드 팩터는 신호일에서 공시일 기준으로 승격한 뒤 꼬리를 건다(QL-1,
+  `tests/factor/test_pit_tail.py`).
 - B-3 합성 스코어 LRU: 같은 입력이면 같은 프레임, 가중치가 다르면 다른 프레임.
 - B-4 forward_returns_at: `forward_returns(...).reindex(dates)` 와 같은 값.
 """
@@ -33,7 +35,12 @@ _UNIVERSE = UniverseConfig(min_adv_usd=0.0, exclude_distressed=False)
 
 
 def _old_panel(ctx: PanelContext, spec: FactorSpec, dates: pd.DatetimeIndex) -> pd.DataFrame:
-    """수정 전 pipeline.factor_panel 의 계산 그대로."""
+    """B-2 전 pipeline.factor_panel 의 계산 — 전 거래일에서 꼬리를 건 뒤 신호일로 줄인다.
+
+    QL-1 수정(2026-12-07) 뒤로 분기 팩터의 꼬리도 이 경로에서 일별 행으로 돈다
+    (`expr.CrossSection`·`expr.Neutralize` 가 분기 자식을 먼저 승격한다). 그래서 분기
+    팩터의 기준값은 '분기 행 꼬리 → 승격'이 아니라 '승격 → 거래일 행 꼬리'다.
+    """
     return ctx.eval_daily(spec.scoring_expr()).reindex(dates, method="ffill")
 
 
@@ -138,7 +145,7 @@ class TestFactorPanelEquivalence:
             ("PGPR", "daily"),  # 일별, 역수, 중립화 없음
             ("SIZE", "daily"),  # 일별, 부호 반전
             ("MOM_12_1", "daily"),  # 일별, 가격만
-            ("GP_A", "quarterly"),  # 분기 — 꼬리를 분기에서 건 뒤 승격
+            ("GP_A", "quarterly"),  # 분기 — 신호일에서 승격한 뒤 꼬리 (QL-1)
         ],
     )
     def test_registry_factor_matches_old_path(

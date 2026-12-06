@@ -252,7 +252,7 @@ FactorPipeline.factor_panel → reindex(signal_dates, method="ffill")
 
 | 심각도 | 위치 | 내용 | AUDIT ID |
 |---|---|---|---|
-| High | `factor/dsl/registry.py::FactorSpec.scoring_expr` → `factor/dsl/expr.py::Neutralize`, `::CrossSection` (이 파일의 분기 팩터 31개) | 윈저·섹터 중립화가 **분기 그리드의 calendardate 행**에서 돌고 결과가 종목별 `datekey` 로 승격된다. 먼저 공시한 종목의 점수에 나중에 공시한 동종 업체의 같은 분기 값(분위수·섹터 평균)이 들어간다 — CLAUDE.md §3 PIT 위반. E안 5팩터 중 `GP_A`·`IT_TURNOVER`·`REVENUE_GROWTH_YOY` 가 해당한다. 크기는 미측정. AUDIT B-2 의 수정안이 이 순서를 유지하라고 적으므로 함께 고쳐야 한다. (QL-1) | 신규(B-2 관련) |
+| High | `factor/dsl/registry.py::FactorSpec.scoring_expr` → `factor/dsl/expr.py::Neutralize`, `::CrossSection` (이 파일의 분기 팩터 31개) | 윈저·섹터 중립화가 **분기 그리드의 calendardate 행**에서 돌고 결과가 종목별 `datekey` 로 승격된다. 먼저 공시한 종목의 점수에 나중에 공시한 동종 업체의 같은 분기 값(분위수·섹터 평균)이 들어간다 — CLAUDE.md §3 PIT 위반. E안 5팩터 중 `GP_A`·`IT_TURNOVER`·`REVENUE_GROWTH_YOY` 가 해당한다. 크기는 미측정. AUDIT B-2 의 수정안이 이 순서를 유지하라고 적으므로 함께 고쳐야 한다. (QL-1) | 신규(B-2 관련) — 수정됨(PR fix/pit-tail-altman-ttm, `tests/factor/test_pit_tail.py`) |
 | Medium | `factor/library/quality.py::DEBT_RATIO`, `::ROE`, `::ROE_TTM`, `::GP_E`, `::AC_E`, `::RETENTION`, `::RND_OPINC`, `::RND_NETINC`, `::OPINC_DEBT` | 음수·0 분모를 다루지 않는다. 자본잠식 기업은 `DEBT_RATIO`(direction −1)에서 **최상위**, `ROE` 에서 적자인데 양수가 된다. `RND_OPINC`/`RND_NETINC` 는 분모 부호·크기가 랭킹을 지배한다. `OPINC_DEBT` 는 무차입 기업을 NaN 으로 뺀다. 윈저로는 부호를 못 고친다. 분모 ≤ 0 을 NaN 으로 두는 가드가 필요하다. (QL-2) | 신규 |
 | Low | `factor/library/quality.py` 모듈 docstring | "퀄리티 팩터 (36개)" 라고 적지만 이 파일은 35개를 등록한다. `quality` 카테고리 전체는 55개(`docs/factor-library.md`). (QL-3) | 신규 |
 | Low | `factor/library/quality.py::VOL_52W`, `::VOL_60D` | `F.close.pct_change(1)` 이 pandas 폐기 예정 기본값(pad)에 기댄다. 상세는 `price.py` 리뷰 PR-4. (QL-4) | 신규(PR-4 와 동일 원인, 중복 집계 안 함) |

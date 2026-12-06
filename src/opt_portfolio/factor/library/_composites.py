@@ -131,9 +131,15 @@ def altman_z_expr() -> Expr:
     |---|---|
     | X1 | 운전자본 / 총자산 |
     | X2 | 이익잉여금 / 총자산 |
-    | X3 | EBIT / 총자산 |
+    | X3 | EBIT(TTM) / 총자산 |
     | X4 | 시가총액 / 총부채 |
-    | X5 | 매출액 / 총자산 |
+    | X5 | 매출액(TTM) / 총자산 |
+
+    X3·X5 의 플로우는 **최근 4분기 합(TTM)** 이다. 원식의 계수와 판정 경계(1.81/2.99)는
+    연간 값으로 보정됐으므로, 한 분기 값을 쓰면 X3·X5 가 약 1/4 이 되어 Z 가 체계적으로
+    낮아지고 건전한 기업이 부실로 제외된다(리뷰 CM-1). 잔액 항목(운전자본·이익잉여금·
+    총자산·총부채)은 그 분기말 시점값을 그대로 쓴다. 4분기가 다 차지 않은 종목은 Z 가
+    NaN 이고 유니버스 필터를 통과한다(확인된 부실만 제외).
 
     금융업은 자본구조가 근본적으로 달라 이 공식이 무의미하다.
     금융주 제외 유니버스를 전제로 한다.
@@ -143,9 +149,9 @@ def altman_z_expr() -> Expr:
     """
     x1 = F.workingcapital / F.assets
     x2 = F.retearn / F.assets
-    x3 = F.ebit / F.assets
+    x3 = F.ebit.ttm() / F.assets
     x4 = F.mcap / F.liabilities
-    x5 = F.revenue / F.assets
+    x5 = F.revenue.ttm() / F.assets
     return 1.2 * x1 + 1.4 * x2 + 3.3 * x3 + 0.6 * x4 + 1.0 * x5
 
 
