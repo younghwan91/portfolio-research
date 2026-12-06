@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from typing import Literal
 
+import pandas as pd
+
 from opt_portfolio.factor.dsl.context import PanelContext
-from opt_portfolio.factor.dsl.expr import Expr, Panel
+from opt_portfolio.factor.dsl.expr import Expr, Given, Panel
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +72,13 @@ class FactorSpec:
         """랭킹에 실제로 투입되는 표현식.
 
         배수형(invert=True)은 역수를 취해 '클수록 좋음'으로 방향을 통일하고,
-        중립화·윈저라이즈를 선언된 순서대로 적용한다.
-        실제 적용 순서: 역수 → 윈저 → 중립화 → 부호(direction < 0).
+        윈저라이즈·중립화를 건다. 순서는 선언과 무관하게 고정이다:
+        역수 → 윈저 → 중립화 → 부호(direction < 0).
+
+        꼬리는 전부 행(날짜) 단위다. 윈저·중립화는 종목을 섞으므로 분기 그리드 자식을
+        먼저 공시일로 일별 승격한 뒤 돈다(`expr.CrossSection`·`expr.Neutralize`) — 그래서
+        분기 팩터에 꼬리가 붙으면 결과는 일별 그리드다. 역수·부호는 원소별이라 승격 앞뒤
+        어디서 걸어도 값이 같다. `score_panel` 의 신호일 최적화가 이 두 성질에 기댄다.
 
         Returns:
             스코어링 꼬리를 붙인 표현식. 꼬리가 없으면 `expr` 그대로.
@@ -90,14 +97,52 @@ class FactorSpec:
     def evaluate(self, ctx: PanelContext, *, scoring: bool = False) -> Panel:
         """팩터를 평가한다.
 
+        전 거래일에서 꼬리를 건다. 신호일 몇 개만 필요하면 `score_panel` 이 같은 값을
+        훨씬 싸게 낸다 (중립화 회귀를 거래일마다 돌리지 않는다).
+
         Args:
             ctx: 평가 컨텍스트.
             scoring: True 면 `scoring_expr()`, False 면 원 표현식을 평가한다.
 
         Returns:
-            평가 결과 Panel.
+            평가 결과 Panel. scoring=True 이고 윈저·중립화가 있으면 일별 그리드다.
         """
         return (self.scoring_expr() if scoring else self.expr).eval(ctx)
+
+    def score_panel(self, ctx: PanelContext, dates: pd.DatetimeIndex) -> pd.DataFrame:
+        """주어진 날짜들에서의 스코어 패널 — 파이프라인·CLI·연구 스크립트의 공통 진입점.
+
+        `ctx.eval_daily(self.scoring_expr()).reindex(dates, method="ffill")` 과 값이 같다.
+        다만 꼬리(역수 → 윈저 → 중립화 → 부호)가 전부 행 단위이므로, 기본 표현식을 먼저
+        `dates` 행으로 줄인 뒤 꼬리를 건다. 일별 D행 대신 신호일 행만 계산하고 중립화
+        더미를 D×N 으로 타일링하지 않는다.
+
+        - 일별 그리드 기본 표현식: `dates` 가 인덱스에 전부 있으면 그 행만 남긴다.
+        - 분기 그리드 기본 표현식: `dates` 가 거래일 캘린더에 전부 있으면 그 날짜들에서만
+          공시일 기준으로 승격한다(`PanelContext.promote_at`). 각 행에는 그날까지 공시된
+          값만 있으므로 그 위의 윈저·중립화는 PIT 를 지킨다.
+        - 어느 쪽이든 조건이 안 맞으면 전 거래일에서 계산한 뒤 ffill 한다 — 빠진 날의
+          통제변수를 다른 날에서 읽지 않도록.
+
+        Args:
+            ctx: 평가 컨텍스트.
+            dates: 스코어를 낼 날짜들 (보통 신호일).
+
+        Returns:
+            (dates × ticker) 스코어 프레임.
+        """
+        base = self.expr.eval(ctx)
+        if base.grid == "daily":
+            if bool(dates.isin(base.data.index).all()):
+                base = base.with_data(base.data.reindex(dates))
+        elif bool(dates.isin(ctx.trading_calendar).all()):
+            base = Panel(ctx.promote_at(base.data, base.avail, dates), "daily")
+        # 기본 표현식은 한 번만 평가하고, 꼬리는 Given 리프 위에 같은 정의로 다시 건다.
+        scoring = replace(self, expr=Given(base)).scoring_expr()
+        del base
+        out = ctx.eval_daily(scoring)
+        del scoring
+        return out.reindex(dates, method="ffill")
 
     def formula(self) -> str:
         """원 표현식의 사람이 읽는 문자열.

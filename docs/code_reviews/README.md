@@ -47,8 +47,8 @@ PR #86(`fix/audit-critical-high`)이 감사의 Critical·High 를 고쳤다. 리
 
 | 등급 | 위치 | 내용 |
 |---|---|---|
-| High | `factor/library/_composites.py::altman_z_expr` | EBIT/TA·Sales/TA 가 TTM 이 아니라 단일 분기 값이다. 1.81 부실 컷은 연간 값을 전제하므로 Z 가 낮게 나와 유니버스가 의도보다 좁다. `configs/` 의 전략 설정 전부(E안 포함)가 이 필터를 켠다 |
-| High | `factor/dsl/registry.py::FactorSpec.scoring_expr` | 윈저라이즈·섹터 중립화가 분기 그리드에서 공시일 승격 **전에** 돈다. 일찍 공시한 회사의 점수에 늦게 공시된 동료의 같은 분기 값이 섞인다(CLAUDE.md §3). E안의 `GP_A`·`IT_TURNOVER`·`REVENUE_GROWTH_YOY` 가 해당. B-2 수정과 함께 다뤄야 한다 |
+| High | `factor/library/_composites.py::altman_z_expr` | EBIT/TA·Sales/TA 가 TTM 이 아니라 단일 분기 값이다. 1.81 부실 컷은 연간 값을 전제하므로 Z 가 낮게 나와 유니버스가 의도보다 좁다. `configs/` 의 전략 설정 전부(E안 포함)가 이 필터를 켠다. **수정됨(PR fix/pit-tail-altman-ttm)** — X3·X5 를 `.ttm()` 으로 (CM-1) |
+| High | `factor/dsl/registry.py::FactorSpec.scoring_expr` | 윈저라이즈·섹터 중립화가 분기 그리드에서 공시일 승격 **전에** 돈다. 일찍 공시한 회사의 점수에 늦게 공시된 동료의 같은 분기 값이 섞인다(CLAUDE.md §3). E안의 `GP_A`·`IT_TURNOVER`·`REVENUE_GROWTH_YOY` 가 해당. B-2 수정과 함께 다뤄야 한다. **수정됨(PR fix/pit-tail-altman-ttm)** — 횡단면 노드가 분기 자식을 먼저 승격하고, 파이프라인은 신호일에서 승격한 뒤 꼬리를 건다 (QL-1). 아래 라이브러리 리뷰들의 QL-1 서술은 수정 전 코드 기준이다 |
 | Medium | `factor/library/growth.py` | `DIVYIELD_GROWTH_QOQ/YOY` 가 평가 때마다 `GridError` — `factor_lab` 이 삼켜 IC 표에 없다 |
 | Medium | `factor/library/acceleration.py` | `MA_ACCEL_3_3_10` 이 MA63/MA63 이라 항상 0 |
 | Medium | `factor/library/value_price.py`, `value_ev.py` | `PEG_TTM` 의 성장률 ≤ 0 제외, EV ≤ 0 → NaN 규칙이 문서에만 있고 구현에 없다 |

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 리뷰 High (2026-12-07)
+
+두 수정 모두 E안(`configs/strategy_lean_timed.json`)의 점수와 유니버스를 바꾼다. 게시 수치(README·
+`07-experiment-log` §5.8)는 이 수정 전에 잰 것이고 재측정하지 않았다.
+
+- **분기 팩터의 스코어링 꼬리가 공시일 전에 동종 업체 값을 섞었다(QL-1, CLAUDE.md §3).** 윈저·섹터
+  중립화가 분기 그리드의 calendardate 행에서 돌아, 먼저 공시한 종목의 점수에 나중에 공시한 종목의 같은
+  분기 값(분위수·섹터 평균)이 들어간 채 먼저 공시한 날부터 노출됐다. 이제 `CrossSection`·`Neutralize`
+  노드가 분기 자식을 공시일로 일별 승격한 뒤 거래일 행마다 돈다 — 모든 호출 경로(`FactorSpec.evaluate`,
+  `eval_daily`, 표현식 중간의 `zscore` 인 `INST_SHORT_COMBO`)가 같은 규칙을 따른다. 파이프라인·
+  `factor_lab.py`·`regime_ic.py` 는 새 `FactorSpec.score_panel` 로 신호일에서만 승격한 뒤 꼬리를 건다
+  (`PanelContext.promote_at`). 꼬리가 행 단위라 전 거래일 경로와 비트 단위로 같다. E안 5팩터 중
+  `GP_A`·`IT_TURNOVER`·`REVENUE_GROWTH_YOY` 와 분기 팩터 전부가 해당한다. 회귀 테스트
+  `tests/factor/test_pit_tail.py` 는 늦게 공시한 종목의 값을 바꿔도 그 전 구간 점수가 그대로인지,
+  등록 팩터에 시계열 연산 아래 횡단면 연산이 없는지 본다.
+- **Altman Z 가 한 분기 EBIT·매출을 썼다(CM-1).** 계수와 부실 경계 1.81 은 연간 값으로 보정됐는데 X3·X5
+  가 분기 값이라 Z 가 체계적으로 낮았다(연간 매출/자산 1.0, EBIT/자산 0.08 이면 약 0.95 낮음). 유니버스
+  부실 필터(`exclude_distressed`, 기본값·전략 설정 전부 켬)가 건전한 기업을, 특히 자산회전율이 높은 업종을
+  더 뺐다. 이제 `F.ebit.ttm()`·`F.revenue.ttm()` 이다. 4분기가 다 차지 않은 종목은 Z 가 NaN 이라 필터를
+  통과한다(확인된 부실만 제외). 제외 비율의 실데이터 전후 비교는 아직 안 했다.
+
 ### Changed — CI 관문 강화 (2026-12-07)
 
 - CI: 최소 토큰 권한(`contents: read`), 잡마다 `timeout-minutes`, `uv sync --locked`(잠금 파일이 어긋나면

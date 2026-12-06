@@ -147,12 +147,7 @@ class PanelContext:
         Raises:
             MissingDataError: 넘긴 avail 도 컨텍스트 기본 공시일도 없을 때.
         """
-        avail_frame = avail if avail is not None else self.availability
-        if avail_frame is None:
-            raise MissingDataError(
-                "availability(datekey) 프레임이 없어 PIT 승격을 할 수 없습니다. "
-                "공시일 없이 분기 데이터를 일별로 펼치면 look-ahead 가 발생합니다."
-            )
+        avail_frame = self._promotion_avail(avail)
 
         cache_key = (id(quarterly), id(avail_frame))
         cached = self._promote_cache.get(cache_key)
@@ -160,32 +155,57 @@ class PanelContext:
             self._promote_cache.move_to_end(cache_key)
             return cached[2]
 
-        cal = self.trading_calendar
-        avail_aligned = avail_frame.reindex(index=quarterly.index, columns=quarterly.columns)
-        out = pd.DataFrame(np.nan, index=cal, columns=quarterly.columns, dtype="float64")
-        cal_values = cal.to_numpy(dtype="datetime64[ns]")
-
-        for ticker in quarterly.columns:
-            values = quarterly[ticker].to_numpy(dtype="float64")
-            keys = pd.to_datetime(avail_aligned[ticker]).to_numpy(dtype="datetime64[ns]")
-
-            valid = ~pd.isna(keys)
-            if not valid.any():
-                continue
-            keys, values = keys[valid], values[valid]
-
-            order = np.argsort(keys, kind="stable")
-            keys, values = keys[order], values[order]
-
-            # searchsorted(side="right") - 1  ⇒  datekey <= d 인 마지막 인덱스
-            pos = np.searchsorted(keys, cal_values, side="right") - 1
-            picked = np.where(pos >= 0, values[np.clip(pos, 0, None)], np.nan)
-            out[ticker] = picked
+        out = _promote_frame(quarterly, avail_frame, self.trading_calendar)
 
         self._promote_cache[cache_key] = (quarterly, avail_frame, out)
         while len(self._promote_cache) > PROMOTE_CACHE_SIZE:
             self._promote_cache.popitem(last=False)
         return out
+
+    def promote_at(
+        self,
+        quarterly: pd.DataFrame,
+        avail: pd.DataFrame | None,
+        dates: pd.DatetimeIndex,
+    ) -> pd.DataFrame:
+        """분기 프레임을 주어진 날짜들에서만 승격한다 (캐시하지 않음).
+
+        날짜마다 `공시일 <= d` 인 최신 분기값을 고르는 계산은 날짜끼리 독립이다. 그래서
+        `dates` 가 전부 거래일 캘린더에 있으면 `to_daily(...).reindex(dates)` 와 값이
+        비트 단위로 같다 — 파이프라인이 신호일 행만 승격할 때 쓴다(`FactorSpec.score_panel`).
+
+        Args:
+            quarterly: (calendardate × ticker) 분기 값 프레임.
+            avail: 셀별 공시일. None 이면 컨텍스트 기본값.
+            dates: 승격할 날짜들.
+
+        Returns:
+            (dates × ticker) float64 프레임. 첫 공시 전 날짜는 NaN.
+
+        Raises:
+            MissingDataError: 넘긴 avail 도 컨텍스트 기본 공시일도 없을 때.
+        """
+        return _promote_frame(quarterly, self._promotion_avail(avail), pd.DatetimeIndex(dates))
+
+    def _promotion_avail(self, avail: pd.DataFrame | None) -> pd.DataFrame:
+        """승격에 쓸 공시일 프레임 — 넘긴 것, 없으면 컨텍스트 기본값.
+
+        Args:
+            avail: 표현식이 실어 온 셀별 공시일. None 이면 컨텍스트 기본값.
+
+        Returns:
+            공시일 프레임.
+
+        Raises:
+            MissingDataError: 넘긴 avail 도 컨텍스트 기본 공시일도 없을 때.
+        """
+        avail_frame = avail if avail is not None else self.availability
+        if avail_frame is None:
+            raise MissingDataError(
+                "availability(datekey) 프레임이 없어 PIT 승격을 할 수 없습니다. "
+                "공시일 없이 분기 데이터를 일별로 펼치면 look-ahead 가 발생합니다."
+            )
+        return avail_frame
 
     def eval_daily(self, expr: object) -> pd.DataFrame:
         """표현식을 평가해 일별 그리드 프레임으로 돌려준다.
@@ -328,6 +348,45 @@ class PanelContext:
         return pd.DataFrame(
             np.tile(series.to_numpy(), (len(cal), 1)), index=cal, columns=series.index
         )
+
+
+def _promote_frame(
+    quarterly: pd.DataFrame, avail: pd.DataFrame, dates: pd.DatetimeIndex
+) -> pd.DataFrame:
+    """분기 프레임을 공시일 기준으로 주어진 날짜들에 펼친다.
+
+    각 (날짜 d, 종목 t) 에 `공시일 <= d` 인 가장 최근 분기값을 넣는다. 날짜마다 독립적으로
+    고르므로 결과의 한 행은 그 날짜와 공시일만으로 정해진다.
+
+    Args:
+        quarterly: (calendardate × ticker) 분기 값 프레임.
+        avail: 셀별 공시일 프레임. quarterly 모양으로 reindex 한다.
+        dates: 펼칠 날짜들.
+
+    Returns:
+        (dates × ticker) float64 프레임. 첫 공시 전 날짜는 NaN.
+    """
+    avail_aligned = avail.reindex(index=quarterly.index, columns=quarterly.columns)
+    out = pd.DataFrame(np.nan, index=dates, columns=quarterly.columns, dtype="float64")
+    date_values = dates.to_numpy(dtype="datetime64[ns]")
+
+    for ticker in quarterly.columns:
+        values = quarterly[ticker].to_numpy(dtype="float64")
+        keys = pd.to_datetime(avail_aligned[ticker]).to_numpy(dtype="datetime64[ns]")
+
+        valid = ~pd.isna(keys)
+        if not valid.any():
+            continue
+        keys, values = keys[valid], values[valid]
+
+        order = np.argsort(keys, kind="stable")
+        keys, values = keys[order], values[order]
+
+        # searchsorted(side="right") - 1  ⇒  datekey <= d 인 마지막 인덱스
+        pos = np.searchsorted(keys, date_values, side="right") - 1
+        picked = np.where(pos >= 0, values[np.clip(pos, 0, None)], np.nan)
+        out[ticker] = picked
+    return out
 
 
 class MissingDataError(KeyError):
