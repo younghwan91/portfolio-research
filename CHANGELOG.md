@@ -28,6 +28,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   더 뺐다. 이제 `F.ebit.ttm()`·`F.revenue.ttm()` 이다. 4분기가 다 차지 않은 종목은 Z 가 NaN 이라 필터를
   통과한다(확인된 부실만 제외). 제외 비율의 실데이터 전후 비교는 아직 안 했다.
 
+### Changed — CI 관문 강화 (2026-12-07)
+
+- CI: 최소 토큰 권한(`contents: read`), 잡마다 `timeout-minutes`, `uv sync --locked`(잠금 파일이 어긋나면
+  실패), ruff 대상에 `run.py` 추가, 테스트 커버리지 하한 65%(실측 69%), 새 `build` 잡(`uv build` →
+  `twine check --strict` → 깨끗한 venv 에 wheel 설치 후 콘솔 스크립트 셋 기동, `scripts/check_wheel.sh`).
+- 모든 워크플로의 액션을 커밋 SHA 로 고정(버전 주석, dependabot 이 갱신).
+- pre-commit: `check-json`·`check-case-conflict`·`mixed-line-ending`·`check-executables-have-shebangs`·
+  `detect-private-key`, check-jsonschema 0.40.0 의 `check-github-workflows`·`check-dependabot`.
+- pytest `--strict-markers`, 커버리지 보고에서 `if TYPE_CHECKING:` 제외. `make build`·`make ci` 추가.
+- 릴리스가 `dist/.gitignore` 를 자산으로 올리던 것(v3.1.0 의 `default.gitignore`)을 wheel·sdist 만 올리게 고쳤다.
+
 ### Changed — 타입 힌트·docstring·로깅 정리 (2026-12-07)
 
 - `src/`·`scripts/`·`run.py` 의 모든 함수·메서드·클래스에 Google 스타일 docstring(Args/Returns/Raises)을
