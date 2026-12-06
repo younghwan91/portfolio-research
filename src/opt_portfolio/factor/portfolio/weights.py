@@ -90,7 +90,10 @@ def _water_fill(x: np.ndarray, cap: float) -> np.ndarray:
             out[fixed] = cap
             break
         fixed[np.flatnonzero(free)[over]] = True
-    return out / out.sum()
+    # ndarray.sum() is typed Any in numpy stubs; dividing in place keeps `out` an ndarray
+    # for mypy (no-any-return) with the same values as `out / out.sum()`.
+    out /= float(out.sum())
+    return out
 
 
 def cap_and_normalize(w: pd.Series, max_weight: float) -> pd.Series:
