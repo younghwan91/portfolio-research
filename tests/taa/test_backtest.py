@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -15,6 +17,28 @@ STATIC = StrategySpec(
     top_n_offensive=0,
     top_n_defensive=0,
     static_weights={"SPY": 1.0},
+)
+
+#: 정적 60/40 — 드리프트 복원 비용(TB-5)을 재는 데 쓴다.
+MIX = StrategySpec(
+    name="mix",
+    canary=(),
+    offensive=(),
+    defensive=(),
+    top_n_offensive=0,
+    top_n_defensive=0,
+    static_weights={"SPY": 0.6, "IEF": 0.4},
+)
+
+#: SMA13 으로 SPY·IEF 중 하나를 고른다. `_daily()` 에서는 SPY 가 늘 이긴다.
+PICK = StrategySpec(
+    name="pick",
+    canary=(),
+    offensive=("SPY", "IEF"),
+    defensive=("SPY", "IEF"),
+    top_n_offensive=1,
+    top_n_defensive=1,
+    selection="sma13",
 )
 
 
@@ -92,3 +116,54 @@ class TestRunBacktest:
 
         with pytest.raises(ValueError, match="수익률 결측"):
             run_backtest(STATIC, daily, cost_bps=0.0)
+
+    def test_missing_month_of_an_unheld_ticker_leaves_no_hole(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """TB-2 회귀: 보유하지 않는 티커의 결측 월이 결정월을 조용히 지우면 안 된다.
+
+        예전 구현은 `mom.dropna(how="any", subset=needed)` 로 IEF 의 결측 월 하나 때문에
+        결정월 5개(13612W 의 1·3·6·12개월 차분)를 경고 없이 지웠다 — 출력 수익률에
+        구멍이 났다. 이제 그 달들은 IEF 를 뺀 채 판정되고(늘 SPY), 경고가 남는다.
+        """
+        caplog.set_level(logging.WARNING, logger="opt_portfolio.taa.backtest")
+        clean = _daily()
+        gapped = clean.copy()
+        months = gapped.index.to_period("M")
+        gapped.loc[months == months.unique()[20], "IEF"] = np.nan
+
+        base = run_backtest(PICK, clean, cost_bps=0.0)
+        out = run_backtest(PICK, gapped, cost_bps=0.0)
+
+        pd.testing.assert_series_equal(out.returns, base.returns)
+        assert "결측" in caplog.text
+
+    def test_static_mix_pays_cost_to_restore_drifted_weights(self) -> None:
+        """TB-5 회귀: 회전은 직전 **목표**가 아니라 드리프트한 **실제** 비중 대비다.
+
+        60/40 은 SPY 가 오르면 매달 60/40 으로 되돌리는 실제 매매가 있다. 예전에는
+        목표가 안 바뀐다는 이유로 진입 뒤 비용이 0 이었다(낙관, CLAUDE.md §1-b).
+        """
+        daily = _daily()
+        free = run_backtest(MIX, daily, cost_bps=0.0)
+        costly = run_backtest(MIX, daily, cost_bps=100.0)
+        gap = (free.returns - costly.returns).to_numpy()
+
+        assert gap[0] == pytest.approx(0.01)  # 진입 — 회전 1
+        assert (gap[1:] > 0).all()
+
+        # 둘째 달 회전 = 첫 달 드리프트 후 비중과 60/40 의 차이 (IEF 는 평탄, 수익 0)
+        g0 = float(free.returns.iloc[0])
+        r_spy = g0 / 0.6
+        drift_spy = 0.6 * (1 + r_spy) / (1 + g0)
+        drift_ief = 0.4 / (1 + g0)
+        turnover = abs(0.6 - drift_spy) + abs(0.4 - drift_ief)
+        assert gap[1] == pytest.approx(turnover * 0.01)
+
+    def test_no_month_to_realize_raises(self) -> None:
+        """TB-8 회귀: 결정월이 마지막 달 하나뿐이면 빈 결과가 아니라 예외다."""
+        daily = _daily()
+        last = daily.resample("ME").last().index[-1]
+
+        with pytest.raises(ValueError, match="수익을 매길 달이 없다"):
+            run_backtest(STATIC, daily, start=last, cost_bps=0.0)
