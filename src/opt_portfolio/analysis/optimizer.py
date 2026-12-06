@@ -160,11 +160,11 @@ class PortfolioOptimizer:
                             if abs(total - 1.0) < 0.001:
                                 combinations.append(
                                     {
-                                        "VAA": round(vaa_w, 3),
-                                        "SPY": round(spy_w, 3),
-                                        "TLT": round(tlt_w, 3),
-                                        "GLD": round(gld_w, 3),
-                                        "BIL": round(bil_w, 3),
+                                        "VAA": float(round(vaa_w, 3)),
+                                        "SPY": float(round(spy_w, 3)),
+                                        "TLT": float(round(tlt_w, 3)),
+                                        "GLD": float(round(gld_w, 3)),
+                                        "BIL": float(round(bil_w, 3)),
                                     }
                                 )
 
