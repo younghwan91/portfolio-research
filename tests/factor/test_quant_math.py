@@ -294,8 +294,9 @@ class TestDeflatedSharpeUnits:
         from opt_portfolio.factor.optimize.walkforward import Fold, WalkForwardResult
 
         rng = np.random.default_rng(3)
+        # DSR 이 rf(일 ≈ 1.98e-4)를 뺀 초과수익으로 재므로 평균을 올려 0.5 여유를 확보한다
         returns = pd.Series(
-            rng.normal(0.0008, 0.011, 2000),
+            rng.normal(0.0012, 0.011, 2000),
             index=pd.date_range("2015-01-01", periods=2000, freq="B"),
         )
         ann = [v * np.sqrt(252) for v in daily_sr_values]  # 목적함수는 연율화 값을 낸다
@@ -315,7 +316,12 @@ class TestDeflatedSharpeUnits:
         daily_sr = [0.02, 0.03, 0.04, 0.05]
         result = self._result(daily_sr)
 
-        expected = deflated_sharpe_ratio(result.oos_returns, 4, float(np.var(daily_sr)))
+        expected = deflated_sharpe_ratio(
+            result.oos_returns,
+            4,
+            float(np.var(daily_sr)),
+            risk_free_rate_per_period=RISK_FREE_RATE / 252,
+        )
         assert result.deflated_sharpe() == pytest.approx(expected, abs=1e-6)
 
     def test_not_crushed_to_zero_by_unit_error(self) -> None:

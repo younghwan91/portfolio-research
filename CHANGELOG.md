@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 정적 감사 Critical·High (`AUDIT_MASTER.md` §5, 2026-12-06)
+
+게시 수치(README·`07-experiment-log` §5.8)는 아래 앞의 세 항목을 고치기 전에 잰 것이다. 재측정 전까지
+"수정 전 측정"으로 읽는다.
+
+- **DSR 이 초과수익이 아닌 원시 수익률로 계산됐다.** 같은 엔진의 Sharpe 는 전부 `RISK_FREE_RATE` 를
+  빼는데 DSR 만 빼지 않아, 유의성 관문이 낙관 쪽으로 기울었다. `deflated_sharpe_ratio` 에
+  `risk_free_rate_per_period` 를 두고 walk-forward·`strategy_search_cost.py`·`update_readme_performance.py`
+  가 주기에 맞는 값을 넘긴다. TAA 는 자체 Sharpe 가 원시 규약이라 그대로 둔다.
+- **타이밍·변동성 타깃의 노출 변경에 거래비용이 없었다.** 첫 체결 이후 `|Δexposure| × linear_rate` 를
+  물린다(선형 비용만, √충격은 적용하지 않음).
+- **walk-forward 폴드가 첫 리밸런싱 전까지 현금이었다.** 구간 첫날을 신호일로 넣어 직전 스코어로 편입한다 —
+  공식 OOS 가 데이터 시작일에 따라 달라지지 않게 한다.
+- **API 키가 예외 메시지로 샜다**(Sharadar·FMP). 연결 오류·4xx·잘린 JSON 을 키 없는 메시지로 바꾸고
+  원인 체인을 끊는다. 연결 오류와 잘린 본문은 이제 재시도한다.
+- **내부자(SF2) 분기 합계가 청크·페이지 부분합으로 저장됐다.** 전량을 본 뒤 한 번 집계하고, 끝나지 않은
+  분기는 적재하지 않는다. **이미 스토어에 들어간 부분합은 그대로다** — 최초 공시 우선이라 다시 적재해도
+  덮이지 않으므로 `insiders` 테이블을 비우고 재적재해야 한다.
+- **`opt-factor report` 가 항상 `AttributeError` 로 죽었다** — `--tickers-file` 이 없었다. 모든 서브커맨드의
+  인자 대조 테스트를 둔다.
+- **탐색기가 모든 예외를 로그 없이 −inf 로 삼켰다.** 경고를 남기고, `MemoryError` 는 다시 던지고, 모든
+  시도가 예외면 임의 파라미터로 진행하지 않고 멈춘다.
+- **메모리:** 승격 캐시 해제, 일별 팩터 꼬리 연산을 신호일에서 계산, 합성 스코어·순방향 수익률 캐시.
+  수치는 바뀌지 않는다(동일성 테스트 동반).
+
 ### Fixed
 
 - **상수 수익률에서 `calculate_sharpe_ratio` 가 inf 를 돌려줬다.** `returns.std() == 0`

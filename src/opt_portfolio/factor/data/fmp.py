@@ -28,7 +28,14 @@ _BASE = "https://financialmodelingprep.com"
 
 
 class TransientAPIError(RuntimeError):
-    """재시도 대상 (429 / 5xx)."""
+    """재시도 대상 (429 / 5xx / 연결 오류·타임아웃 / 잘린 응답 본문).
+
+    메시지에는 쿼리스트링 없는 기본 URL 만 담는다 — apikey 가 로그에 남지 않게.
+    """
+
+
+class APIHTTPError(RuntimeError):
+    """재시도하지 않는 HTTP 오류 (429 를 뺀 4xx). 메시지에 apikey 를 담지 않는다."""
 
 
 class FMPProvider:
@@ -119,11 +126,24 @@ class FMPProvider:
 
 
 def _default_get_json(url: str, params: dict) -> list | dict:
+    """HTTP GET → JSON. 오류 메시지에 쿼리스트링(apikey)을 절대 담지 않는다.
+
+    requests 의 예외 문자열은 키가 든 전체 URL 을 담는다 — `url`(쿼리 없는
+    기본 URL)만 남기고 `from None` 으로 원인 체인을 끊는다. 사정은
+    `sharadar._default_get_json` 과 같다.
+    """
     import requests
 
-    resp = requests.get(url, params=params, timeout=60)
+    try:
+        resp = requests.get(url, params=params, timeout=(10, 60))
+    except requests.RequestException as exc:
+        raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
     if resp.status_code == 429 or resp.status_code >= 500:
         raise TransientAPIError(f"HTTP {resp.status_code}: {url}")
-    resp.raise_for_status()
-    payload: list | dict = resp.json()
+    if resp.status_code >= 400:
+        raise APIHTTPError(f"HTTP {resp.status_code} {resp.reason}: {url}")
+    try:
+        payload: list | dict = resp.json()
+    except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
+        raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
     return payload

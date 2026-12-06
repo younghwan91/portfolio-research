@@ -29,6 +29,8 @@ Point-in-time fundamentals with delisted names retained, zero silent truncation,
 
 ## Key results
 
+> **Re-measurement pending (2026-12-06).** An audit found that the Deflated Sharpe below was computed on raw rather than excess returns, that the 200-day overlay switched to cash without paying trading costs, and that walk-forward folds sat in cash until their first rebalance. All three are fixed in code. The figures on this page predate those fixes and have not been re-measured yet — see [`AUDIT_MASTER.md`](AUDIT_MASTER.md).
+
 - **Adopted: 1.** Large-cap 5-factor + 200-day timing: Sharpe 0.727 vs SPY 0.418 over 2002-12 – 2026-08, walk-forward only ([`results/oos/`](results/oos/)).
 - **It survives the search charge:** Deflated Sharpe 0.982 over 35 strategy trials, PBO 0.303 (monthly, S=16).
 - **Negative: daily PBO fails** (0.52–0.66 across block counts); only the monthly cadence passes, and both are printed by the reproduce script.

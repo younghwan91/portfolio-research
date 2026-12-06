@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import product
@@ -28,6 +29,23 @@ from scipy import stats
 ParamSpec = tuple
 ParamSpace = dict[str, ParamSpec]
 Params = dict[str, Any]
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Failures:
+    """
+    탐색 한 번에서 **예외로** 실패한 시도의 집계.
+
+    목적함수가 정상적으로 돌려준 -inf(예: 관측 60일 미만의 `annualized_sharpe`)는
+    여기에 세지 않는다 — 그건 '나쁜 시도'이고, 예외는 '평가 자체가 안 된 시도'다.
+    둘을 섞으면 전 시도가 예외로 죽은 탐색이 첫 랜덤 시도를 최적값으로 내놓고
+    성공 로그를 남긴다 (CLAUDE.md §1).
+    """
+
+    count: int = 0
+    first: str | None = None
 
 
 @dataclass
@@ -124,7 +142,9 @@ def search(
 
     Args:
         evaluate: params → 목적값 (클수록 좋음). 실패 시 예외를 던지면
-            해당 시도는 -inf 로 기록되고 탐색은 계속된다.
+            해당 시도는 -inf 로 기록되고 경고 로그를 남긴 뒤 탐색은 계속된다.
+            단 MemoryError 는 그대로 전파하고, **모든** 시도가 예외로 실패하면
+            RuntimeError 를 던진다 — 임의 파라미터로 검증 구간을 돌리지 않는다.
         method: "grid" | "random" | "bayesian"
     """
     rng = np.random.default_rng(seed)
@@ -141,17 +161,53 @@ def search(
 
 
 def _evaluate_all(evaluate: Callable[[Params], float], candidates: list[Params]) -> SearchResult:
-    trials = [Trial(p, _safe_eval(evaluate, p)) for p in candidates]
+    failures = _Failures()
+    trials = [Trial(p, _safe_eval(evaluate, p, failures)) for p in candidates]
+    _check_failures(len(trials), failures)
     best = max(trials, key=lambda t: t.objective)
     return SearchResult(best.params, best.objective, trials)
 
 
-def _safe_eval(evaluate: Callable[[Params], float], params: Params) -> float:
+def _safe_eval(evaluate: Callable[[Params], float], params: Params, failures: _Failures) -> float:
+    """
+    시도 1회 평가. 예외는 -inf 로 기록하되 **흔적을 남긴다**.
+
+    - MemoryError 는 '나쁜 파라미터'가 아니다 — 삼키면 다음 시도가 또 죽는다. 전파한다.
+    - 그 밖의 예외(LinAlgError·KeyError·엔진 버그)는 경고 로그 + 집계. 트레이스백은
+      탐색당 첫 실패에만 붙인다 (같은 버그가 시도마다 수십 줄씩 쌓이지 않도록).
+    - 정상 반환된 비유한값은 -inf 로 바꾸지만 실패로 세지 않는다.
+    """
     try:
         v = float(evaluate(params))
-        return v if np.isfinite(v) else -np.inf
-    except Exception:
+    except MemoryError:
+        raise
+    except Exception as exc:
+        failures.count += 1
+        is_first = failures.first is None
+        if is_first:
+            failures.first = repr(exc)
+        logger.warning(
+            "시도가 예외로 실패 → -inf 로 기록: params=%s, %r", params, exc, exc_info=is_first
+        )
         return -np.inf
+    return v if np.isfinite(v) else -np.inf
+
+
+def _check_failures(n_trials: int, failures: _Failures) -> None:
+    """전 시도가 예외로 실패했으면 멈추고, 일부만 실패했으면 요약을 남긴다."""
+    if failures.count == 0:
+        return
+    if failures.count >= n_trials:
+        raise RuntimeError(
+            f"모든 시도가 예외로 실패했습니다 ({failures.count}/{n_trials}) — "
+            f"임의 파라미터로 진행하지 않는다. 첫 예외: {failures.first}"
+        )
+    logger.warning(
+        "탐색 시도 %d/%d 개가 예외로 실패해 -inf 로 기록됐다 (첫 예외: %s)",
+        failures.count,
+        n_trials,
+        failures.first,
+    )
 
 
 def _bayesian(
@@ -170,14 +226,16 @@ def _bayesian(
     """
     n_init = max(4, n_trials // 4)
     trials: list[Trial] = []
+    failures = _Failures()
 
     for i in range(n_trials):
         if i < n_init or not _has_finite(trials):
             params = sample_params(space, rng)
         else:
             params = _propose_ei(trials, space, rng)
-        trials.append(Trial(params, _safe_eval(evaluate, params)))
+        trials.append(Trial(params, _safe_eval(evaluate, params, failures)))
 
+    _check_failures(len(trials), failures)
     best = max(trials, key=lambda t: t.objective)
     return SearchResult(best.params, best.objective, trials)
 

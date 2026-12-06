@@ -140,14 +140,30 @@ class WalkForwardResult:
         DSR 이 실제와 무관하게 0 으로 짜부라진다 (2026-08-12 실측: 같은
         수익률에서 0.000 vs 0.910). 목적함수가 Sharpe 가 아니면(예: Calmar)
         분산의 의미가 달라지므로 아예 추정하지 않고 보수적 기본값에 맡긴다.
+
+        **초과수익 기준**: SR 은 `config.RISK_FREE_RATE / ann` 을 뺀 수익률로 잰다.
+        `sharpe()`·목적함수 `annualized_sharpe` 와 같은 규약이고, sr_var 도
+        초과수익 Sharpe 인 목적함수 값에서 추정하므로 한 식 안의 두 항이 같은
+        규약이 된다. 원시 수익률로 재면 일별 SR 이 rf/σ 만큼 부풀어 DSR 이
+        낙관 쪽으로 기운다 (CLAUDE.md §1-b).
         """
+        rf_per_period = RISK_FREE_RATE / ann
         if not self.objective_is_sharpe:
-            return deflated_sharpe_ratio(self.oos_returns, max(self.n_trials_total, 1))
+            return deflated_sharpe_ratio(
+                self.oos_returns,
+                max(self.n_trials_total, 1),
+                risk_free_rate_per_period=rf_per_period,
+            )
         objectives = np.concatenate(
             [s.objectives()[np.isfinite(s.objectives())] for s in self.searches]
         )
         sr_var = float(np.var(objectives)) / ann if len(objectives) > 1 else None
-        return deflated_sharpe_ratio(self.oos_returns, max(self.n_trials_total, 1), sr_var)
+        return deflated_sharpe_ratio(
+            self.oos_returns,
+            max(self.n_trials_total, 1),
+            sr_var,
+            risk_free_rate_per_period=rf_per_period,
+        )
 
     def sharpe(self, ann: int = 252, risk_free_rate: float = RISK_FREE_RATE) -> float:
         """OOS Sharpe — 초과수익 기준 (`config.RISK_FREE_RATE`)."""

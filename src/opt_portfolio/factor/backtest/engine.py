@@ -126,7 +126,9 @@ def run_backtest(
         scores: 합성 스코어 패널 — composite_score() 결과. 클수록 좋음.
         universe: 불리언 마스크 (date × ticker). 없으면 스코어 관측 = 편입 가능.
         exposure: 타이밍 익스포저 (판정일 기준). 내부에서 1일 시프트해 적용.
+            첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 적용일에 문다.
         start/end: 평가 구간. 신호·공분산은 구간 밖 과거를 쓸 수 있다.
+            start 가 신호일이 아니면 구간 첫날을 신호일로 넣어 첫날부터 편입한다.
         returns: `close.pct_change()` 를 미리 계산해 둔 것. 파라미터와 무관하니
             walk-forward 처럼 같은 close 로 수백 번 부르는 쪽에서 넘기면 된다
             (풀 히스토리에서 이 프레임 하나가 500MB 다 — 호출마다 새로 만들면
@@ -146,6 +148,12 @@ def run_backtest(
 
     rb_dates = rebalance_dates(pd.DatetimeIndex(span), config.rebalance)
     rb_dates = rb_dates[rb_dates < span[-1]]  # 마지막 날 신호는 체결 불가
+    # 평가 구간(walk-forward test 폴드)이 신호일이 아닌 날에 시작하면 첫 신호일까지
+    # 보유가 없어 수익 0 으로 이어 붙는다 — 공식 OOS 가 데이터 시작일에 따라 달라진다.
+    # 구간 첫날을 신호일로 넣어 한 번 편입한다. _select 는 그날 이전의 가장 최근
+    # 스코어(searchsorted)만 쓰고 체결은 다음 거래일이므로 미래 정보가 섞이지 않는다.
+    if start is not None and (len(rb_dates) == 0 or rb_dates[0] > span[0]):
+        rb_dates = pd.DatetimeIndex([span[0], *rb_dates])
 
     # 익스포저: 판정일 t → 적용 t+1 (신호와 같은 규약)
     exp_applied = (
@@ -160,6 +168,7 @@ def run_backtest(
     current_w = pd.Series(dtype=float)  # 직전 세그먼트 종료 시점의 드리프트 비중
 
     held: pd.Index = pd.Index([])  # 직전 리밸런싱에서 담은 종목 (밴드 판정용)
+    first_exec: pd.Timestamp | None = None  # 처음 포지션을 담은 체결일 (노출 전환 비용 기준)
 
     for i, signal_date in enumerate(rb_dates):
         # 밴드를 적용하려면 후보를 넉넉히 뽑아야 한다 — n 만 뽑으면 밴드 안에
@@ -189,6 +198,8 @@ def run_backtest(
         traded = new_w.sub(current_w, fill_value=0.0).abs()
         turnover_log[signal_date] = float(traded.sum()) / 2.0
         holdings_log[signal_date] = new_w
+        if first_exec is None:
+            first_exec = exec_date
 
         # 비용은 체결일 수익률에서 차감
         if exec_date in port_ret.index:
@@ -202,7 +213,18 @@ def run_backtest(
         common = seg_ret.index.intersection(port_ret.index)
         port_ret.loc[common] += seg_ret.loc[common]
 
-    net = port_ret * exp_applied.reindex(span).to_numpy()
+    exp_span = exp_applied.reindex(span)
+    net = port_ret * exp_span.to_numpy()
+    # 노출 전환(200일 이평 타이밍 1↔0, 변동성 타게팅)은 포트폴리오 전체를 |Δexposure|
+    # 만큼 사고판 것이다 — 리밸런싱과 같은 정가 선형 비용을 새 노출이 적용되는 날
+    # 차감한다 (CLAUDE.md §1-b: 면제하면 타이밍 전략이 낙관 쪽으로 기운다).
+    # 첫 체결일까지는 팔 것도 살 것도 없으므로 그 이후의 전환에만 문다. √충격 모델은
+    # 여기에 적용하지 않는다(선형만) — 종목별 ADV 를 노출 단위 거래에 배분하지 않는다.
+    # 노출이 일정하면 Δ=0 이라 결과가 이전과 정확히 같다.
+    if first_exec is not None:
+        exp_turn = exp_span.diff().abs().fillna(0.0)
+        exp_turn = exp_turn.where(exp_span.index > first_exec, 0.0)
+        net = net - exp_turn.to_numpy() * config.cost.linear_rate
     equity = (1.0 + net).cumprod()
 
     return BacktestResult(

@@ -35,6 +35,41 @@ def forward_returns(close: pd.DataFrame, horizon: int) -> pd.DataFrame:
     return exit_ / entry - 1.0
 
 
+def forward_returns_at(close: pd.DataFrame, dates: pd.DatetimeIndex, horizon: int) -> pd.DataFrame:
+    """
+    `forward_returns(close, horizon).reindex(dates)` 와 비트 단위로 같은 값.
+
+    전체를 계산하면 D×N 프레임 세 장(진입·청산·결과)을 만들고 신호일 행만 남긴다 —
+    풀 히스토리에서 장당 1GB 가 넘는다. 여기서는 `dates` 행의 진입(t+1)·청산(t+1+h)
+    가격만 위치로 뽑아 같은 연산(`청산 / 진입 - 1.0`)을 float64 로 한다. shift 가 위치
+    기반이므로 위치 인덱싱과 정의가 같고, 범위를 벗어난 위치는 shift 처럼 NaN 이다.
+
+    캘린더 밖 날짜가 있거나, 인덱스가 중복이거나, float64 가 아닌 열이 있으면
+    (shift 의 dtype 승격을 흉내 내지 않으려고) 정의 그대로 계산한다.
+    """
+    if not close.index.is_unique or not (close.dtypes == "float64").all():
+        return forward_returns(close, horizon).reindex(dates)
+    pos = close.index.get_indexer(dates)
+    if (pos < 0).any():  # 캘린더 밖 날짜 — reindex 는 NaN 행을 넣는다
+        return forward_returns(close, horizon).reindex(dates)
+
+    entry = _rows_at(close, pos + 1)
+    exit_ = _rows_at(close, pos + 1 + horizon)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fwd = exit_ / entry - 1.0
+    return pd.DataFrame(fwd, index=dates, columns=close.columns)
+
+
+def _rows_at(close: pd.DataFrame, positions: np.ndarray) -> np.ndarray:
+    """`positions` 행의 가격(float64). 범위 밖 위치는 NaN — shift 가 채우는 값과 같다."""
+    n_rows = len(close.index)
+    out = np.full((len(positions), close.shape[1]), np.nan, dtype="float64")
+    ok = (positions >= 0) & (positions < n_rows)
+    if ok.any():
+        out[ok] = close.iloc[positions[ok]].to_numpy(dtype="float64")
+    return out
+
+
 def rank_ic(scores: pd.DataFrame, fwd: pd.DataFrame) -> pd.Series:
     """
     날짜별 Spearman Rank IC.
