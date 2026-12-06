@@ -1320,4 +1320,3 @@ resp.raise_for_status()                               # HTTPError: "... for url:
 | Low | B D-2 · D-4 · D-5 | 표 참고 | 미참조 심볼 12(팩터) · 7(공유) · 23(레거시, 보존 대상) | 없음 | |
 
 알려진 결함(OU 두 건, `CHANGELOG.md` Known issues)은 테스트가 현 동작을 고정하므로 로드맵에 넣지 않았다 — §3 끝.
-
