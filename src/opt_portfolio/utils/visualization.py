@@ -11,15 +11,16 @@ import pandas as pd
 
 
 def create_equity_chart(
-    equity_curves: dict[str, pd.Series], title: str = "Equity Curves", figsize: tuple = (12, 6)
+    equity_curves: dict[str, pd.Series],
+    title: str = "Equity Curves",
+    figsize: tuple[float, float] = (12, 6),
 ) -> plt.Figure:
-    """
-    Create equity curve comparison chart.
+    """Create equity curve comparison chart.
 
     Args:
         equity_curves: Dictionary of {name: equity_series}
         title: Chart title
-        figsize: Figure size
+        figsize: Figure size (인치, 가로 × 세로)
 
     Returns:
         Matplotlib figure
@@ -40,15 +41,16 @@ def create_equity_chart(
 
 
 def create_allocation_pie(
-    allocations: dict[str, float], title: str = "Portfolio Allocation", figsize: tuple = (8, 8)
+    allocations: dict[str, float],
+    title: str = "Portfolio Allocation",
+    figsize: tuple[float, float] = (8, 8),
 ) -> plt.Figure:
-    """
-    Create allocation pie chart.
+    """Create allocation pie chart.
 
     Args:
         allocations: Dictionary of {asset: weight}
         title: Chart title
-        figsize: Figure size
+        figsize: Figure size (인치, 가로 × 세로)
 
     Returns:
         Matplotlib figure
@@ -78,15 +80,16 @@ def create_allocation_pie(
 
 
 def create_drawdown_chart(
-    equity_curve: pd.Series, title: str = "Drawdown", figsize: tuple = (12, 4)
+    equity_curve: pd.Series, title: str = "Drawdown", figsize: tuple[float, float] = (12, 4)
 ) -> plt.Figure:
-    """
-    Create drawdown chart.
+    """Create drawdown chart.
+
+    낙폭은 누적 최고점 대비 퍼센트(0 이하)로 그린다.
 
     Args:
         equity_curve: Equity curve series
         title: Chart title
-        figsize: Figure size
+        figsize: Figure size (인치, 가로 × 세로)
 
     Returns:
         Matplotlib figure
@@ -112,16 +115,17 @@ def create_momentum_chart(
     momentum_df: pd.DataFrame,
     title: str = "Momentum History",
     forecast_df: pd.DataFrame | None = None,
-    figsize: tuple = (14, 6),
+    figsize: tuple[float, float] = (14, 6),
 ) -> plt.Figure:
-    """
-    Create momentum history chart with optional forecast.
+    """Create momentum history chart with optional forecast.
+
+    예측은 같은 색 점선으로 겹쳐 그리고, 마지막 관측일에 "Today" 세로선을 긋는다.
 
     Args:
-        momentum_df: Historical momentum DataFrame
+        momentum_df: Historical momentum DataFrame (날짜 × 자산)
         title: Chart title
-        forecast_df: Optional forecast DataFrame
-        figsize: Figure size
+        forecast_df: Optional forecast DataFrame (`momentum_df` 에 있는 열만 그린다)
+        figsize: Figure size (인치, 가로 × 세로)
 
     Returns:
         Matplotlib figure
@@ -157,16 +161,17 @@ def create_returns_histogram(
     returns: pd.Series,
     title: str = "Returns Distribution",
     bins: int = 50,
-    figsize: tuple = (10, 6),
+    figsize: tuple[float, float] = (10, 6),
 ) -> plt.Figure:
-    """
-    Create returns distribution histogram.
+    """Create returns distribution histogram.
+
+    수익률은 퍼센트로 바꿔 그리고, 0 과 평균에 세로선을 긋는다.
 
     Args:
-        returns: Returns series
+        returns: Returns series (소수)
         title: Chart title
         bins: Number of bins
-        figsize: Figure size
+        figsize: Figure size (인치, 가로 × 세로)
 
     Returns:
         Matplotlib figure
@@ -192,13 +197,15 @@ def create_returns_histogram(
     return fig
 
 
-def create_performance_summary(results: dict, figsize: tuple = (12, 8)) -> plt.Figure:
-    """
-    Create performance summary chart with multiple metrics.
+def create_performance_summary(results: dict, figsize: tuple[float, float] = (12, 8)) -> plt.Figure:
+    """Create performance summary chart with multiple metrics.
+
+    2×2 막대 그래프 — CAGR·Sharpe·MDD·승률 (비율은 퍼센트로 바꿔 그린다).
 
     Args:
-        results: Dictionary of backtest results
-        figsize: Figure size
+        results: Dictionary of backtest results ({전략 이름: `cagr`·`sharpe_ratio`·
+            `max_drawdown`·`win_rate` 속성을 가진 결과 객체})
+        figsize: Figure size (인치, 가로 × 세로)
 
     Returns:
         Matplotlib figure

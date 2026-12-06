@@ -31,6 +31,13 @@ class BacktestOutput:
     가 항등식으로 성립한다 (첫 달 수익을 그 시점 자산가치에 두 번 복리로
     반영하지 않기 위함이다). **`len(equity)` 로 기간 수를 세거나 두 시리즈를
     위치로 zip 하면 하나씩 밀린다** — 기간 수는 항상 `len(returns)` 를 쓴다.
+
+    Attributes:
+        returns: 월별 순수익률 (비용 차감 후, 인덱스 = 수익이 실현된 월말).
+        equity: 자본 곡선 (원금 10,000 으로 시작, `returns` 보다 원소 하나 많음).
+        selections: 월별 보유 티커를 쉼표로 이은 문자열 (`returns` 와 같은 인덱스).
+            이평 오버레이로 현금이 된 달은 `"CASH"`.
+        defensive_ratio: 방어 국면이었던 시점의 비율 (0~1).
     """
 
     returns: pd.Series
@@ -46,6 +53,13 @@ def _equity_from_returns(returns: pd.Series, entry_date: pd.Timestamp) -> pd.Ser
     `len(equity) == len(returns)` 가 되어 `BacktestOutput` 의 문서화된 불변식이
     깨지고, `equity` 에서 계산하는 MDD 가 **첫 달 손실을 놓친다** — 이 저장소의
     채택 관문(MDD ≤ 20%)을 실제보다 낮게 보이게 만들 수 있다.
+
+    Args:
+        returns: 월별 수익률 시리즈 (소수).
+        entry_date: 진입 시점 — 원금 원소의 인덱스가 된다.
+
+    Returns:
+        `[10,000, 누적 자본...]` 시리즈 (길이 `len(returns) + 1`).
     """
     growth = (1 + returns).cumprod() * 10_000.0
     base = pd.Series([10_000.0], index=pd.DatetimeIndex([entry_date]))
@@ -69,6 +83,23 @@ def _run_backtest_core(
     슬리브마다 다른 관측일로" 라는 요구를 이 루프를 고치지 않고 채울 수
     있다. `run_backtest` 자신은 신호와 실현을 같은 `daily` 에서 뽑아 이
     함수를 호출하는 얇은 래퍼일 뿐이다.
+
+    Args:
+        spec: 전략 선언.
+        mom: 13612W 모멘텀 패널 (월말 × 티커). 필요한 티커가 모두 있는 시점만 평가한다.
+        sel: SMA 비율 패널 (월말 × 티커).
+        fwd: 다음 달 실현 수익률 패널 (월말 × 티커, 소수). t 행 = t+1월 수익.
+        month_index: 실현 월을 찾는 월말 인덱스.
+        start: 검증 구간 시작 (None 이면 처음부터).
+        end: 검증 구간 끝 (None 이면 끝까지).
+        cost_bps: 편도 거래비용 (bp). 회전한 비중에만 적용된다.
+
+    Returns:
+        백테스트 결과.
+
+    Raises:
+        ValueError: 평가 가능한 시점이 없거나, 보유 티커의 다음 달 수익률이
+            결측이면 (조용한 절단 금지, CLAUDE.md §1).
     """
     needed = spec.tickers()
     usable = mom.dropna(how="any", subset=needed).index
@@ -139,8 +170,12 @@ def run_backtest(
     Args:
         spec: 전략 선언
         daily: 일별 배당조정 가격 패널
-        start/end: 검증 구간 (None 이면 데이터 전체)
+        start: 검증 구간 시작 (None 이면 데이터 처음부터)
+        end: 검증 구간 끝 (None 이면 데이터 끝까지)
         cost_bps: 편도 거래비용 (bp). 회전한 비중에만 적용된다.
+
+    Returns:
+        백테스트 결과.
     """
     monthly = to_monthly(daily)
     mom = momentum_13612w(monthly)
@@ -157,10 +192,22 @@ def _ma_overlay_from_base(
     benchmark: str,
     ma_days: int,
 ) -> BacktestOutput:
-    """`base` 위에 이평 오버레이를 얹는다. 판정에 쓰는 가격 패널
-    (`signal_daily`)과 실현 수익(`base.returns`)의 출처를 분리해 받는다 —
-    트랜치 슬리브는 판정을 자신의 관측일(오프셋)로 하되 실현은 항상 진짜
-    달력월 수익이어야 하기 때문이다.
+    """`base` 위에 이평 오버레이를 얹는다.
+
+    판정에 쓰는 가격 패널 (`signal_daily`)과 실현 수익(`base.returns`)의 출처를
+    분리해 받는다 — 트랜치 슬리브는 판정을 자신의 관측일(오프셋)로 하되 실현은
+    항상 진짜 달력월 수익이어야 하기 때문이다.
+
+    전월말에 벤치마크가 이평 아래였던 달은 수익을 0, 선택을 `"CASH"` 로 바꾼다.
+
+    Args:
+        base: 오버레이를 씌울 백테스트 결과.
+        signal_daily: 이평 판정에 쓰는 일별 가격 패널.
+        benchmark: 이평을 볼 티커.
+        ma_days: 이평 기간 (영업일).
+
+    Returns:
+        오버레이를 적용한 결과. `defensive_ratio` 는 `base` 값 그대로다.
     """
     ma = signal_daily[benchmark].rolling(ma_days, min_periods=ma_days).mean()
     # 불리언을 nullable "boolean" dtype 으로 유지해야 한다. 일반 bool 은 NaN 을
@@ -208,6 +255,16 @@ def run_with_ma_overlay(
     카나리아가 이미 추세를 판정하므로 **여기서는 효과가 없거나 마이너스일 수
     있다** — 이중 필터가 VAA 의 병(과도한 방어)을 재발시킬 수 있기 때문이다.
     설계 문서 §7 에 그 예상을 적어두었다.
+
+    Args:
+        spec: 전략 선언.
+        daily: 일별 배당조정 가격 패널 (거래일 × 티커).
+        benchmark: 이평을 볼 티커 (기본 SPY).
+        ma_days: 이평 기간 (영업일, 기본 200).
+        **kwargs: `run_backtest` 로 넘기는 `start`·`end`·`cost_bps`.
+
+    Returns:
+        오버레이를 적용한 백테스트 결과.
     """
     base = run_backtest(spec, daily, **kwargs)  # type: ignore[arg-type]
     return _ma_overlay_from_base(base, daily, benchmark, ma_days)
@@ -242,6 +299,20 @@ def _build_tranche_sleeves(
     구간의 수익률을 산술평균해 스무딩한 것"이라는 뜻이다. 신호 관측일만
     갈라야 실현 수익이 같은 시장 움직임을 공유해, 슬리브 간 상관관계가
     (같은 자산·같은 전략이므로) 높게 유지된다.
+
+    Args:
+        spec: 전략 선언.
+        daily: 일별 배당조정 가격 패널 (거래일 × 티커).
+        n_tranches: 슬리브 수.
+        ma_overlay: True 면 슬리브마다 자기 관측일로 이평 오버레이를 적용한다.
+        benchmark: 이평을 볼 티커.
+        ma_days: 이평 기간 (영업일).
+        start: 검증 구간 시작 (None 이면 처음부터).
+        end: 검증 구간 끝 (None 이면 끝까지).
+        cost_bps: 편도 거래비용 (bp).
+
+    Returns:
+        슬리브별 백테스트 결과 목록 (길이 `n_tranches`, 오프셋 0 부터).
     """
     monthly = to_monthly(daily)
     month_index = monthly.index
@@ -290,6 +361,21 @@ def run_with_tranches(
     슬리브"라는 트랜치의 전제 자체를 무너뜨린다. 슬리브마다 자신의 신호
     관측일(오프셋)로 자신의 이평 판정을 내리게 해야, 서로 다른 시점에 서로
     다른 방어 타이밍을 갖는다는 트랜치의 취지가 오버레이와 결합해도 유지된다.
+
+    Args:
+        spec: 전략 선언.
+        daily: 일별 배당조정 가격 패널 (거래일 × 티커).
+        n_tranches: 슬리브 수 (기본 4).
+        ma_overlay: True 면 슬리브마다 이평 오버레이를 적용한 뒤 평균낸다.
+        benchmark: 이평을 볼 티커 (기본 SPY).
+        ma_days: 이평 기간 (영업일, 기본 200).
+        start: 검증 구간 시작 (None 이면 처음부터).
+        end: 검증 구간 끝 (None 이면 끝까지).
+        cost_bps: 편도 거래비용 (bp). 회전한 비중에만 적용된다.
+
+    Returns:
+        슬리브들의 공통 구간 수익률을 동일가중 평균한 결과. `selections` 는 오프셋 0
+        슬리브의 것, `defensive_ratio` 는 슬리브 평균이다.
     """
     outs = _build_tranche_sleeves(
         spec, daily, n_tranches, ma_overlay, benchmark, ma_days, start, end, cost_bps

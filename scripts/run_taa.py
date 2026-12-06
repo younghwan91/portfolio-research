@@ -21,6 +21,16 @@ _MIN_MONTHS = 200
 
 
 def main() -> int:
+    """등록된 구성을 공통 구간에서 평가하고 지표·PBO·판정을 출력한다.
+
+    마지막 관측일이 월말이 아니면 경고만 하고 계속한다.
+
+    Returns:
+        종료 코드(정상이면 0).
+
+    Raises:
+        SystemExit: 어느 구성이든 관측 개월수가 ``_MIN_MONTHS`` 미만일 때.
+    """
     tickers = sorted({t for spec in REGISTERED.values() for t in spec.tickers()})
     daily = load_prices(tickers)
     last_date = daily.index.max()

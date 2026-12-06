@@ -56,7 +56,19 @@ MIN_ROWS = 7_000
 
 
 def read_from_bulk(zip_path: Path, ticker: str) -> list[tuple[object, ...]]:
-    """펀드 벌크(zip)에서 해당 티커 행만 뽑는다."""
+    """펀드 벌크(zip)에서 해당 티커 행만 뽑는다.
+
+    Args:
+        zip_path: SFP(펀드) 벌크 zip 경로. 안에 csv 가 정확히 하나 있어야 한다.
+        ticker: 뽑을 티커(예: ``"SPY"``).
+
+    Returns:
+        ``(ticker, date, open, high, low, close, closeunadj, volume)`` 튜플의 리스트.
+        ``close`` 는 벌크의 ``closeadj``(수정주가)이고, 빈 값은 ``None`` 이다.
+
+    Raises:
+        SystemExit: zip 안의 csv 가 하나가 아닐 때.
+    """
     rows: list[tuple[object, ...]] = []
     with zipfile.ZipFile(zip_path) as zf:
         names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
@@ -78,13 +90,29 @@ def read_from_bulk(zip_path: Path, ticker: str) -> list[tuple[object, ...]]:
 
 
 def _num(value: str | None) -> float | None:
-    """Sharadar 직판은 숫자를 문자열로 준다 — 빈 값은 NULL 로."""
+    """Sharadar 직판은 숫자를 문자열로 준다 — 빈 값은 NULL 로.
+
+    Args:
+        value: 벌크 CSV 셀 문자열. 컬럼이 없으면 ``None``.
+
+    Returns:
+        ``float`` 로 바꾼 값. 빈 문자열이나 ``None`` 이면 ``None``.
+    """
     if value is None or value == "":
         return None
     return float(value)
 
 
 def current_state(con: duckdb.DuckDBPyConnection, ticker: str) -> tuple[int, object, object]:
+    """스토어 ``prices`` 에 있는 티커의 행 수와 날짜 범위를 센다.
+
+    Args:
+        con: 스토어 DuckDB 연결.
+        ticker: 셀 티커.
+
+    Returns:
+        ``(행 수, 최소 날짜, 최대 날짜)``. 행이 없으면 날짜는 ``None`` 이다.
+    """
     row = con.execute(
         "select count(*), min(date), max(date) from prices where ticker = ?", [ticker]
     ).fetchone()
@@ -93,6 +121,12 @@ def current_state(con: duckdb.DuckDBPyConnection, ticker: str) -> tuple[int, obj
 
 
 def main() -> int:
+    """벤치마크 행 수를 검사하고, 모자라면 펀드 벌크에서 다시 적재한다.
+
+    Returns:
+        종료 코드. 0 은 정상(이미 있거나 복구 완료), 1 은 행 수 부족(검사 전용 모드
+        이거나 벌크·적재 결과가 ``MIN_ROWS`` 미만), 2 는 스토어나 펀드 벌크 파일이 없음.
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--store", required=True, type=Path)
     ap.add_argument("--benchmark", default="SPY", help="보장할 벤치마크 티커")

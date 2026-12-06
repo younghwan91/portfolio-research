@@ -38,7 +38,21 @@ Category = Literal[
 
 @dataclass(frozen=True)
 class FactorSpec:
-    """팩터 하나의 완전한 정의."""
+    """팩터 하나의 완전한 정의.
+
+    Attributes:
+        name: 레지스트리 키가 되는 팩터명.
+        category: 팩터 카테고리.
+        expr: 원 표현식 (표시·문서화용 값).
+        label: 사람이 읽는 이름. `factor()` 로 만들면 비었을 때 name.
+        direction: 1 이면 클수록 좋음, 음수면 스코어링 때 부호를 뒤집는다.
+        invert: True 면 스코어링 때 역수를 취한다 (배수형 → yield 형).
+        neutralize: 스코어링 때 중립화할 키들. 비었으면 중립화 안 함.
+        winsor: 스코어링 때 횡단면 윈저 꼬리 분위. 0 이면 생략.
+        requires: 계산에 필요한 데이터셋 이름들. 기본 {"SF1"}.
+        derived_from: 파생 원본 팩터명. 없으면 None.
+        notes: 자유 메모.
+    """
 
     name: str
     category: Category
@@ -53,11 +67,14 @@ class FactorSpec:
     notes: str = ""
 
     def scoring_expr(self) -> Expr:
-        """
-        랭킹에 실제로 투입되는 표현식.
+        """랭킹에 실제로 투입되는 표현식.
 
         배수형(invert=True)은 역수를 취해 '클수록 좋음'으로 방향을 통일하고,
         중립화·윈저라이즈를 선언된 순서대로 적용한다.
+        실제 적용 순서: 역수 → 윈저 → 중립화 → 부호(direction < 0).
+
+        Returns:
+            스코어링 꼬리를 붙인 표현식. 꼬리가 없으면 `expr` 그대로.
         """
         expr = self.expr
         if self.invert:
@@ -71,9 +88,23 @@ class FactorSpec:
         return expr
 
     def evaluate(self, ctx: PanelContext, *, scoring: bool = False) -> Panel:
+        """팩터를 평가한다.
+
+        Args:
+            ctx: 평가 컨텍스트.
+            scoring: True 면 `scoring_expr()`, False 면 원 표현식을 평가한다.
+
+        Returns:
+            평가 결과 Panel.
+        """
         return (self.scoring_expr() if scoring else self.expr).eval(ctx)
 
     def formula(self) -> str:
+        """원 표현식의 사람이 읽는 문자열.
+
+        Returns:
+            `expr.describe()`.
+        """
         return self.expr.describe()
 
 
@@ -81,28 +112,73 @@ class FactorRegistry:
     """이름 → FactorSpec 매핑. 중복 등록을 에러로 잡는다."""
 
     def __init__(self) -> None:
+        """빈 레지스트리를 만든다."""
         self._specs: dict[str, FactorSpec] = {}
 
     def register(self, spec: FactorSpec) -> FactorSpec:
+        """팩터 정의를 등록한다.
+
+        Args:
+            spec: 등록할 팩터 정의.
+
+        Returns:
+            넘긴 spec 그대로.
+
+        Raises:
+            DuplicateFactorError: 같은 이름이 이미 등록돼 있을 때.
+        """
         if spec.name in self._specs:
             raise DuplicateFactorError(f"팩터 '{spec.name}' 이(가) 이미 등록되어 있습니다")
         self._specs[spec.name] = spec
         return spec
 
     def get(self, name: str) -> FactorSpec:
+        """이름으로 팩터 정의를 찾는다.
+
+        Args:
+            name: 팩터명.
+
+        Returns:
+            등록된 FactorSpec.
+
+        Raises:
+            UnknownFactorError: 등록되지 않은 이름일 때.
+        """
         try:
             return self._specs[name]
         except KeyError:
             raise UnknownFactorError(f"등록되지 않은 팩터: '{name}'") from None
 
     def all(self) -> list[FactorSpec]:
+        """등록된 모든 팩터.
+
+        Returns:
+            등록 순서대로의 FactorSpec 리스트.
+        """
         return list(self._specs.values())
 
     def by_category(self, category: Category) -> list[FactorSpec]:
+        """카테고리 하나에 속한 팩터.
+
+        Args:
+            category: 찾을 카테고리.
+
+        Returns:
+            등록 순서대로의 FactorSpec 리스트.
+        """
         return [s for s in self._specs.values() if s.category == category]
 
     def available(self, subscribed: Iterable[str]) -> list[FactorSpec]:
-        """구독 중인 데이터셋만으로 계산 가능한 팩터."""
+        """구독 중인 데이터셋만으로 계산 가능한 팩터.
+
+        빠지는 팩터가 있으면 개수와 앞 10개 이름을 경고 로그로 남긴다.
+
+        Args:
+            subscribed: 구독 중인 데이터셋 이름들.
+
+        Returns:
+            `requires` 가 subscribed 의 부분집합인 FactorSpec 리스트(등록 순서).
+        """
         have = frozenset(subscribed)
         usable: list[FactorSpec] = []
         skipped: list[FactorSpec] = []
@@ -117,9 +193,22 @@ class FactorRegistry:
         return usable
 
     def __len__(self) -> int:
+        """등록된 팩터 수.
+
+        Returns:
+            팩터 수.
+        """
         return len(self._specs)
 
     def __contains__(self, name: object) -> bool:
+        """`name in registry`.
+
+        Args:
+            name: 찾을 팩터명.
+
+        Returns:
+            등록돼 있으면 True.
+        """
         return name in self._specs
 
 
@@ -140,7 +229,24 @@ def factor(
     derived_from: str | None = None,
     notes: str = "",
 ) -> FactorSpec:
-    """팩터를 전역 레지스트리에 등록한다."""
+    """팩터를 전역 레지스트리에 등록한다.
+
+    Args:
+        name: 팩터명 (레지스트리 키).
+        expr: 원 표현식.
+        category: 팩터 카테고리.
+        label: 사람이 읽는 이름. 비우면 name.
+        direction: 1 이면 클수록 좋음, 음수면 스코어링 때 부호를 뒤집는다.
+        invert: True 면 스코어링 때 역수를 취한다.
+        neutralize: 스코어링 때 중립화할 키들.
+        winsor: 스코어링 때 윈저 꼬리 분위. 0 이면 생략.
+        requires: 필요한 데이터셋 이름들. frozenset 으로 바꿔 저장한다.
+        derived_from: 파생 원본 팩터명.
+        notes: 자유 메모.
+
+    Returns:
+        등록된 FactorSpec. 이름이 중복이면 `FactorRegistry.register` 가 실패한다.
+    """
     return REGISTRY.register(
         FactorSpec(
             name=name,
@@ -176,10 +282,20 @@ def derive_growth(
     requires: Iterable[str] = ("SF1",),
     neutralize: tuple[str, ...] = (),
 ) -> dict[str, FactorSpec]:
-    """
-    QoQ / YoY 성장 팩터 한 쌍을 자동 등록한다.
+    """QoQ / YoY 성장 팩터 한 쌍을 자동 등록한다.
 
     성장 팩터 26개가 전부 이 함수 호출 13번으로 만들어진다.
+
+    Args:
+        base_expr: 성장률을 걸 분기 그리드 표현식.
+        stem: 팩터명 접두사 — `{stem}_GROWTH_QOQ` / `{stem}_GROWTH_YOY`.
+        label_ko: 한글 라벨 접두사 (뒤에 "성장률 (QoQ)" 등이 붙는다).
+        category: 카테고리. 기본 "growth".
+        requires: 필요한 데이터셋 이름들.
+        neutralize: 스코어링 때 중립화할 키들.
+
+    Returns:
+        {"qoq": FactorSpec, "yoy": FactorSpec}.
     """
     return {
         "qoq": factor(
@@ -208,11 +324,19 @@ def derive_acceleration(
     *,
     requires: Iterable[str] = ("SF1",),
 ) -> dict[str, FactorSpec]:
-    """
-    성장 가속 팩터 한 쌍(QoQ/YoY)을 자동 등록한다.
+    """성장 가속 팩터 한 쌍(QoQ/YoY)을 자동 등록한다.
 
     가속 = 성장률의 차분(2차 미분). 노이즈가 2번 증폭되므로 윈저라이즈를
     기본 팩터보다 강하게(2%) 건다.
+
+    Args:
+        base_expr: 성장률·가속을 걸 분기 그리드 표현식.
+        stem: 팩터명 접두사 — `{stem}_ACCEL_QOQ` / `{stem}_ACCEL_YOY`.
+        label_ko: 한글 라벨 접두사.
+        requires: 필요한 데이터셋 이름들.
+
+    Returns:
+        {"qoq": FactorSpec, "yoy": FactorSpec}. QoQ 는 1분기, YoY 는 4분기 차분.
     """
     return {
         "qoq": factor(

@@ -59,10 +59,39 @@ _BT_KEYS = frozenset(
 #: 합성 스코어 LRU 크기. 프레임 하나가 신호일 × 종목(풀 폭 ≈60MB)이다.
 _SCORE_CACHE_SIZE = 4
 
+#: 캐시 키 — (팩터명, 신호일 수, 첫 신호일, 끝 신호일)
+_PanelKey = tuple[str, int, pd.Timestamp, pd.Timestamp]
+#: 캐시 키 — (팩터명들, signal_freq, (팩터명, 가중치) 쌍들 또는 None=균등)
+_ScoreKey = tuple[tuple[str, ...], str, tuple[tuple[str, float], ...] | None]
+#: 캐시 키 — (팩터명들, 벤치마크, signal_freq, min_months, horizon)
+_RegimeKey = tuple[tuple[str, ...], str, str, int, int]
+#: 캐시 키 — (팩터명들, select_top_k, select_method, train_end)
+_SelectionKey = tuple[tuple[str, ...], int, str, pd.Timestamp]
+
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    """전략 한 개의 완전한 선언 — JSON 직렬화 가능."""
+    """전략 한 개의 완전한 선언 — JSON 직렬화 가능.
+
+    Attributes:
+        factors: 사용할 팩터 이름.
+        factor_weights: {팩터명: 가중치}. None 이면 균등.
+        universe: 유니버스 필터 설정.
+        backtest: 백테스트 엔진 설정.
+        timing_ma_days: 벤치마크 이평 타이밍 기간(거래일). None 이면 마켓타이밍 없음.
+        timing_reentry_days: 이평 타이밍의 재진입 확인 일수.
+        target_vol: 변동성 타게팅 목표 (연율). None 이면 미사용.
+            이평 타이밍과 함께 켜면 두 익스포저를 곱한다.
+        vol_window: 변동성 타게팅의 실현변동성 윈도(거래일).
+        vol_min_exposure: 변동성 타게팅 익스포저 하한.
+        vol_max_exposure: 변동성 타게팅 익스포저 상한.
+        benchmark: 벤치마크 티커 (타이밍·레짐 판정용).
+        signal_freq: 스코어 샘플링 그리드 (pandas offset, 기본 "ME" 월말).
+        regime_conditional: True 면 레짐별 팩터 가중 (research/regime.py).
+        select_top_k: >0 이면 학습 구간 안에서 팩터 풀 중 상위 k개를 고른다.
+        select_method: 선별 기준 — "ic" 또는 "residual" (`research.selection.SELECTORS`).
+        subscribed: 구독 중인 데이터셋.
+    """
 
     factors: tuple[str, ...]  # 사용할 팩터 이름
     factor_weights: dict[str, float] | None = None  # None = 균등
@@ -91,9 +120,16 @@ class StrategyConfig:
     subscribed: tuple[str, ...] = ("SF1", "SEP")  # 구독 중인 데이터셋
 
     def resolved_factors(self) -> list[FactorSpec]:
-        """구독 데이터셋으로 계산 가능한 팩터만 — 나머지는 경고 후 제외."""
+        """구독 데이터셋으로 계산 가능한 팩터만 — 나머지는 경고 후 제외.
+
+        Returns:
+            `factors` 순서대로, `requires` 가 `subscribed` 안에 드는 FactorSpec 리스트.
+
+        Raises:
+            ValueError: 계산 가능한 팩터가 하나도 없을 때.
+        """
         have = frozenset(self.subscribed)
-        specs = []
+        specs: list[FactorSpec] = []
         for name in self.factors:
             spec = REGISTRY.get(name)
             if spec.requires <= have:
@@ -110,26 +146,33 @@ class FactorPipeline:
     """컨텍스트 1개 위에서 여러 전략/파라미터를 평가하는 실행기."""
 
     def __init__(self, ctx: PanelContext) -> None:
+        """컨텍스트를 받아 빈 캐시들을 준비한다.
+
+        Args:
+            ctx: 평가 컨텍스트. daily 에 "close" 가 있어야 한다.
+
+        Raises:
+            ValueError: ctx.daily 에 close 가 없을 때.
+        """
         self.ctx = ctx
         if "close" not in ctx.daily:
             raise ValueError("파이프라인에는 daily close 가 필요합니다")
         self.close = ctx.daily["close"]
-        self._panel_cache: dict[tuple, pd.DataFrame] = {}
+        self._panel_cache: dict[_PanelKey, pd.DataFrame] = {}
         self._universe_cache: dict[UniverseConfig, pd.DataFrame] = {}
-        self._regime_cache: dict[tuple, pd.DataFrame] = {}
-        self._selection_cache: dict[tuple, list[str]] = {}
+        self._regime_cache: dict[_RegimeKey, pd.DataFrame] = {}
+        self._selection_cache: dict[_SelectionKey, list[str]] = {}
         #: 합성 스코어 — 탐색 공간에 w_ 키가 없으면 모든 시도가 같은 프레임을 쓴다.
         #: w_ 연속 파라미터면 시도마다 키가 달라지므로 작은 LRU 로 묶는다.
         #: 돌려준 프레임을 호출자끼리 공유한다 — 소비자(run_backtest·holdings)는 읽기만 한다.
-        self._score_cache: OrderedDict[tuple, pd.DataFrame] = OrderedDict()
+        self._score_cache: OrderedDict[_ScoreKey, pd.DataFrame] = OrderedDict()
         #: 신호일 그리드의 순방향 수익 — (signal_freq, horizon) 키. 폴드마다 다시 만들면
         #: D×N 프레임 세 장을 할당했다가 신호일 행만 남긴다.
         self._fwd_cache: dict[tuple[str, int], pd.DataFrame] = {}
 
     # ------------------------------------------------------------ 팩터 패널
     def factor_panel(self, spec: FactorSpec, signal_dates: pd.DatetimeIndex) -> pd.DataFrame:
-        """
-        스코어링 표현식(방향·역수·중립화 처리 완료)의 신호일 그리드 패널.
+        """스코어링 표현식(방향·역수·중립화 처리 완료)의 신호일 그리드 패널.
 
         **신호일 그리드만 캐시한다.** 엔진은 리밸런싱 신호만 쓰는데 일별
         패널(종목 × 전 거래일)을 들고 있으면 메모리가 21배 커진다 —
@@ -146,6 +189,14 @@ class FactorPipeline:
           전체에서 계산한 뒤 ffill 한다 — 그 날의 통제변수를 다른 날에서 읽지 않도록.
         - 분기 그리드는 꼬리를 분기 그리드에서 건 뒤 승격한다. 순서를 바꾸면 윈저의
           횡단면이 달라진다.
+
+        Args:
+            spec: 평가할 팩터 정의.
+            signal_dates: 신호일 그리드 (비어 있으면 안 된다 — 첫·끝 날짜를 키에 쓴다).
+
+        Returns:
+            (신호일 × ticker) 스코어 패널. (팩터명, 신호일 수, 첫·끝 신호일) 로 캐시되며
+            호출자끼리 같은 프레임을 공유한다.
         """
         key = (spec.name, len(signal_dates), signal_dates[0], signal_dates[-1])
         if key not in self._panel_cache:
@@ -162,6 +213,14 @@ class FactorPipeline:
         return self._panel_cache[key]
 
     def signal_dates(self, freq: str) -> pd.DatetimeIndex:
+        """주기마다 마지막 거래일을 신호일로 뽑는다.
+
+        Args:
+            freq: 리샘플 주기 (pandas offset, 예: "ME").
+
+        Returns:
+            각 주기에서 close 인덱스상 마지막 거래일들.
+        """
         cal = pd.DatetimeIndex(self.close.index)
         s = pd.Series(cal, index=cal)
         return pd.DatetimeIndex(s.resample(freq).last().dropna().to_numpy())
@@ -171,6 +230,15 @@ class FactorPipeline:
         config: StrategyConfig,
         factor_weights: dict[str, float] | None = None,
     ) -> pd.DataFrame:
+        """전략의 팩터들을 합성한 신호일 스코어.
+
+        Args:
+            config: 전략 설정. 팩터 목록과 signal_freq 를 쓴다.
+            factor_weights: {팩터명: 가중치}. 비었거나 None 이면 config.factor_weights.
+
+        Returns:
+            (신호일 × ticker) 합성 스코어 (LRU 캐시 공유 프레임).
+        """
         weights = factor_weights or config.factor_weights
         return self._composite(config.resolved_factors(), config.signal_freq, weights)
 
@@ -180,15 +248,22 @@ class FactorPipeline:
         freq: str,
         weights: dict[str, float] | None,
     ) -> pd.DataFrame:
-        """
-        `composite_score(신호일 패널들, weights)` 를 LRU 로 캐시한다.
+        """`composite_score(신호일 패널들, weights)` 를 LRU 로 캐시한다.
 
         키는 팩터 순서와 가중치 순서를 **그대로** 담는다 — composite_score 는 dict 순서대로
         패널을 더하고 가중치 합을 구하므로, 순서가 다르면 부동소수점 결과가 ulp 단위로
         달라질 수 있다. 정렬해서 합치면 다른 계산을 같은 키로 돌려주게 된다.
         패널 캐시는 지우지 않으므로 같은 키는 언제나 같은 입력이다.
+
+        Args:
+            specs: 합성할 팩터 정의들 (순서가 키에 들어간다).
+            freq: 신호일 주기.
+            weights: {팩터명: 가중치}. None 이면 균등.
+
+        Returns:
+            (신호일 × ticker) 합성 스코어. 캐시에서 나온 프레임은 호출자끼리 공유한다.
         """
-        key = (
+        key: _ScoreKey = (
             tuple(s.name for s in specs),
             freq,
             None if weights is None else tuple(weights.items()),
@@ -206,10 +281,16 @@ class FactorPipeline:
         return out
 
     def _forward_returns(self, freq: str, horizon: int) -> pd.DataFrame:
-        """
-        신호일 그리드의 순방향 수익 — `forward_returns(close, horizon).reindex(dates)` 와 같다.
+        """신호일 그리드의 순방향 수익 — `forward_returns(close, horizon).reindex(dates)` 와 같다.
 
         (freq, horizon) 으로 캐시한다. close 는 파이프라인 수명 내내 그대로다.
+
+        Args:
+            freq: 신호일 주기.
+            horizon: 보유기간(거래일).
+
+        Returns:
+            (신호일 × ticker) 순방향 수익률 (t+1 진입 → t+1+horizon 청산).
         """
         from opt_portfolio.factor.research.ic import forward_returns_at
 
@@ -226,8 +307,7 @@ class FactorPipeline:
         min_months: int = 60,
         horizon: int = 21,
     ) -> pd.DataFrame:
-        """
-        레짐 조건부 합성 스코어 — "지금과 비슷했던 때 통한 팩터"에 가중한다.
+        """레짐 조건부 합성 스코어 — "지금과 비슷했던 때 통한 팩터"에 가중한다.
 
         각 신호일 t 의 가중치는 **t 시점까지 관측 가능한 IC** 로만 정한다.
         IC 는 순방향 수익을 쓰므로 t 에서 계산된 IC 는 t+horizon 이 지나야
@@ -237,6 +317,18 @@ class FactorPipeline:
         관측이 `min_months` 에 못 미치거나 현재 레짐의 표본이 부족하면
         **균등 가중으로 후퇴한다.** 조건부 판단이 근거를 잃었을 때 돌아갈
         곳은 1/N 이다 (DeMiguel et al. 2009).
+
+        Args:
+            config: 전략 설정. 팩터 목록·벤치마크·signal_freq 를 쓴다.
+            min_months: 가중을 시작하기 전에 필요한 사용 가능 IC 관측(신호일) 수.
+            horizon: 순방향 수익 보유기간(거래일).
+
+        Returns:
+            (신호일 × ticker) 스코어 — 랭크 정규화 패널의 가중합.
+            (팩터들, 벤치마크, freq, min_months, horizon) 으로 캐시한다.
+
+        Raises:
+            ValueError: close 에 벤치마크 가격이 없을 때.
         """
         from opt_portfolio.factor.research.ic import rank_ic
         from opt_portfolio.factor.research.regime import classify
@@ -289,11 +381,18 @@ class FactorPipeline:
         *,
         horizon: int = 21,
     ) -> pd.DataFrame:
-        """
-        `train_end` 까지의 정보로만 팩터를 고른 뒤 합성한 스코어.
+        """`train_end` 까지의 정보로만 팩터를 고른 뒤 합성한 스코어.
 
         선택 결과는 (팩터 조합, train_end) 로 캐시한다 — 같은 폴드의 여러
         시도가 같은 선택을 공유하므로 재계산할 이유가 없다.
+
+        Args:
+            config: 전략 설정. select_top_k·select_method 로 선별한다.
+            train_end: 학습 구간의 끝 — 선택은 이 시점까지의 IC 만 본다.
+            horizon: 순방향 수익 보유기간(거래일).
+
+        Returns:
+            고른 팩터들의 균등 가중 합성 스코어 (신호일 × ticker).
         """
         from opt_portfolio.factor.research.selection import SELECTORS
 
@@ -319,6 +418,16 @@ class FactorPipeline:
         return self._composite(chosen, config.signal_freq, None)
 
     def universe(self, config: UniverseConfig) -> pd.DataFrame:
+        """유니버스 마스크를 만들고 설정별로 캐시한다.
+
+        처음 만들 때 승격 캐시를 비운다 (컨텍스트 상태를 바꾼다).
+
+        Args:
+            config: 유니버스 필터 설정.
+
+        Returns:
+            `build_universe` 의 (date × ticker) 마스크.
+        """
         if config not in self._universe_cache:
             self._universe_cache[config] = build_universe(self.ctx, config)
             # 마스크가 완성되면 거기 쓴 승격 프레임(Altman Z 등)은 다시 읽지 않는다.
@@ -326,6 +435,21 @@ class FactorPipeline:
         return self._universe_cache[config]
 
     def exposure(self, config: StrategyConfig) -> pd.Series | None:
+        """마켓타이밍·변동성 타게팅 익스포저 시계열.
+
+        벤치마크 가격은 meta 의 "benchmark_return" 이 있으면 그 누적곱으로, 없으면
+        close 의 벤치마크 열로 만든다. 둘 다 켜면 두 익스포저를 곱한다 (변동성 쪽
+        결측은 1.0).
+
+        Args:
+            config: 전략 설정.
+
+        Returns:
+            일자별 익스포저(0..1 범위의 비중 배수). 타이밍·타게팅 모두 꺼져 있으면 None.
+
+        Raises:
+            ValueError: 벤치마크 수익률도 가격도 없을 때.
+        """
         if config.timing_ma_days is None and config.target_vol is None:
             return None
         bench = self.ctx.meta.get("benchmark_return")
@@ -365,7 +489,18 @@ class FactorPipeline:
         start: pd.Timestamp | str | None = None,
         end: pd.Timestamp | str | None = None,
     ) -> BacktestResult:
-        """단일 백테스트. PO 가 아니라 확정 전략의 성과 확인용."""
+        """단일 백테스트. PO 가 아니라 확정 전략의 성과 확인용.
+
+        스코어를 만든 뒤 승격 캐시를 비운다.
+
+        Args:
+            config: 전략 설정. regime_conditional 이면 레짐 조건부 스코어를 쓴다.
+            start: 백테스트 시작일. None 이면 엔진 기본.
+            end: 백테스트 종료일. None 이면 엔진 기본.
+
+        Returns:
+            `run_backtest` 의 결과.
+        """
         scores = self.regime_scores(config) if config.regime_conditional else self.scores(config)
         self.ctx.clear_promote_cache()  # 패널을 다 만들었다 — 승격 프레임은 더 안 읽는다
         return run_backtest(
@@ -381,8 +516,7 @@ class FactorPipeline:
         )
 
     def evaluator(self, base: StrategyConfig) -> Evaluator:
-        """
-        run_walk_forward 용 클로저.
+        """run_walk_forward 용 클로저.
 
         파라미터 해석:
         - _BT_KEYS 에 있는 키 → BacktestConfig 필드 교체
@@ -391,6 +525,12 @@ class FactorPipeline:
 
         만들 때 팩터 패널을 전부 미리 계산하고 승격 캐시를 비운다(`ctx` 상태를 바꾼다).
         첫 evaluate 에서 하던 계산을 앞당길 뿐 같은 신호일·같은 키라 값은 같다.
+
+        Args:
+            base: 기준 전략 설정. 파라미터가 이 위에 덮어쓰인다.
+
+        Returns:
+            `evaluate(params, start, end, train_end=None) -> 일별 수익률` 클로저.
         """
         universe_mask = self.universe(base.universe)
         exposure = self.exposure(base)
@@ -414,6 +554,21 @@ class FactorPipeline:
             end: pd.Timestamp,
             train_end: pd.Timestamp | None = None,
         ) -> pd.Series:
+            """파라미터 한 조합으로 [start, end] 구간을 백테스트한다.
+
+            Args:
+                params: PO 파라미터. _BT_KEYS 키와 "w_<팩터명>" 키만 허용한다.
+                start: 평가 구간 시작일.
+                end: 평가 구간 종료일.
+                train_end: 그 폴드의 학습 끝. select_top_k > 0 일 때 팩터 선택 기준일이며,
+                    None 이면 start 를 쓴다.
+
+            Returns:
+                `run_backtest` 의 일별 수익률 시계열.
+
+            Raises:
+                KeyError: 알 수 없는 파라미터 키가 있을 때.
+            """
             bt_kwargs = {k: v for k, v in params.items() if k in _BT_KEYS}
             weight_overrides = {k[2:]: float(v) for k, v in params.items() if k.startswith("w_")}
             unknown = set(params) - _BT_KEYS - {f"w_{n}" for n in weight_overrides}

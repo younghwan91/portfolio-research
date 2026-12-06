@@ -19,42 +19,86 @@ from opt_portfolio.factor.library._quarterly_ops import avg_balance
 
 @dataclass(frozen=True)
 class Predicate(Expr):
-    """조건 충족 시 1.0, 미충족 시 0.0, 원본이 NaN 이면 NaN 을 유지한다."""
+    """조건 충족 시 1.0, 미충족 시 0.0, 원본이 NaN 이면 NaN 을 유지한다.
+
+    Attributes:
+        child: 조건을 검사할 표현식.
+        test: (date × ticker) 프레임을 받아 같은 모양의 불리언 프레임을 돌려주는 함수.
+        label: `describe()` 에 쓰는 조건 이름.
+    """
 
     child: Expr
     test: Callable[[pd.DataFrame], pd.DataFrame]
     label: str
 
     def eval(self, ctx: PanelContext) -> Panel:
+        """자식 표현식을 평가하고 조건을 0/1 플래그로 바꾼다.
+
+        Args:
+            ctx: 필드·메타를 공급하는 평가 컨텍스트.
+
+        Returns:
+            조건 충족 1.0, 미충족 0.0, 원본 NaN 은 NaN 인 (date × ticker) Panel.
+        """
         panel = self.child.eval(ctx)
         flags = self.test(panel.data).astype("float64")
         return panel.with_data(flags.where(panel.data.notna()))
 
     def describe(self) -> str:
+        """사람이 읽는 표현식 문자열을 만든다.
+
+        Returns:
+            `<label>(<child>)` 꼴의 문자열.
+        """
         return f"{self.label}({self.child.describe()})"
 
 
 def is_positive(expr: Expr) -> Expr:
+    """양수인가를 0/1 로 나타내는 조건 노드를 만든다.
+
+    Args:
+        expr: 검사할 표현식.
+
+    Returns:
+        `expr > 0` 이면 1.0 인 Predicate 표현식.
+    """
     return Predicate(expr, lambda df: df > 0, "positive")
 
 
 def increased_yoy(expr: Expr) -> Expr:
-    """전년동기 대비 증가했는가. 4분기 차분의 부호."""
+    """전년동기 대비 증가했는가. 4분기 차분의 부호.
+
+    Args:
+        expr: 분기 그리드 표현식.
+
+    Returns:
+        `expr - expr.lag(4) > 0` 이면 1.0 인 Predicate 표현식.
+    """
     return Predicate(expr - expr.lag(4), lambda df: df > 0, "increased")
 
 
 def decreased_yoy(expr: Expr) -> Expr:
+    """전년동기 대비 감소했는가. 4분기 차분의 부호.
+
+    Args:
+        expr: 분기 그리드 표현식.
+
+    Returns:
+        `expr - expr.lag(4) < 0` 이면 1.0 인 Predicate 표현식.
+    """
     return Predicate(expr - expr.lag(4), lambda df: df < 0, "decreased")
 
 
 def piotroski_f_expr() -> Expr:
-    """
-    Piotroski F-score (0~9).
+    """Piotroski F-score (0~9).
 
     수익성 4 + 레버리지/유동성 3 + 운영효율 2.
     각 항목은 독립적으로 NaN 이 될 수 있으므로, 합산 시 한 항목이라도
     NaN 이면 전체가 NaN 이 된다. 이는 의도된 동작이다 —
     일부만 계산된 F-score 는 다른 종목의 F-score 와 비교 불가능하다.
+
+    Returns:
+        9개 0/1 조건의 합 표현식 (0~9, 한 항목이라도 NaN 이면 NaN).
     """
     roa = F.netinc / avg_balance(F.assets)
     leverage = F.debtnc / avg_balance(F.assets)
@@ -79,8 +123,7 @@ def piotroski_f_expr() -> Expr:
 
 
 def altman_z_expr() -> Expr:
-    """
-    Altman Z-score (제조업 원식).
+    """Altman Z-score (제조업 원식).
 
         Z = 1.2·X1 + 1.4·X2 + 3.3·X3 + 0.6·X4 + 1.0·X5
 
@@ -94,6 +137,9 @@ def altman_z_expr() -> Expr:
 
     금융업은 자본구조가 근본적으로 달라 이 공식이 무의미하다.
     금융주 제외 유니버스를 전제로 한다.
+
+    Returns:
+        Altman Z-score 표현식 (무차원, 낮을수록 부실 위험).
     """
     x1 = F.workingcapital / F.assets
     x2 = F.retearn / F.assets
@@ -103,6 +149,5 @@ def altman_z_expr() -> Expr:
     return 1.2 * x1 + 1.4 * x2 + 3.3 * x3 + 0.6 * x4 + 1.0 * x5
 
 
-#: Altman Z 판정 구간 — 유니버스 필터('관리종목 제외' 대체)에서 참조
+#: Altman Z 부실 구간 하한 — 유니버스 필터('관리종목 제외' 대체)에서 참조
 ALTMAN_DISTRESS = 1.81
-ALTMAN_SAFE = 2.99

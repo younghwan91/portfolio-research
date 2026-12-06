@@ -35,6 +35,16 @@ END = "<!-- PERFORMANCE:END -->"
 
 
 def metrics(returns: pd.Series, ann: int = 252) -> dict[str, float]:
+    """수익률 시계열의 표 지표를 계산한다. 결측 수익률은 0 으로 본다.
+
+    Args:
+        returns: 기간별 수익률.
+        ann: 연간 기간 수(일별 252).
+
+    Returns:
+        ``cagr``·``mdd``(음수)·``vol``(연율)·``sharpe``·``calmar`` 와 관측 연수 ``years``.
+        Sharpe·Calmar 는 walk-forward 엔진의 연율화 함수로 잰다.
+    """
     from opt_portfolio.factor.optimize.walkforward import (
         annualized_calmar,
         annualized_sharpe,
@@ -54,6 +64,16 @@ def metrics(returns: pd.Series, ann: int = 252) -> dict[str, float]:
 
 
 def benchmark_returns(store_path: str, index: pd.DatetimeIndex, ticker: str) -> pd.Series | None:
+    """스토어 ``prices`` 에서 벤치마크 일별 수익률을 읽어 OOS 날짜에 맞춘다.
+
+    Args:
+        store_path: PIT 스토어(DuckDB) 경로.
+        index: 맞출 날짜 인덱스(OOS 구간).
+        ticker: 벤치마크 티커.
+
+    Returns:
+        ``index`` 에 맞춘 일별 수익률(없는 날은 0.0). 스토어에 해당 티커가 없으면 ``None``.
+    """
     from opt_portfolio.factor.data.store import PITStore
 
     with PITStore(store_path) as store:
@@ -108,6 +128,22 @@ def build_block(
     lang: str = "en",
     note: str | None = None,
 ) -> str:
+    """README 의 성과 마커 사이에 넣을 마크다운 블록을 만든다.
+
+    모듈 docstring 대로 이 함수는 아직 단일 열 표를 만든다 — 지금 README 의 손으로
+    늘린 표와 형태가 다르다.
+
+    Args:
+        oos: walk-forward OOS 일별 수익률.
+        bench: 같은 구간의 벤치마크 일별 수익률. ``None`` 이면 벤치마크 열을 뺀다.
+        label: 구간 설명 줄에 쓸 전략 이름.
+        trials: DSR 정산에 쓸 총 시도 횟수. ``None`` 이나 0 이면 DSR 행을 뺀다.
+        lang: ``STRINGS`` 의 언어 키(``"en"`` 또는 ``"ko"``).
+        note: 표 아래에 붙일 단서 문장. ``None`` 이면 붙이지 않는다.
+
+    Returns:
+        ``START`` 와 ``END`` 마커를 포함한 블록 문자열.
+    """
     s = STRINGS[lang]
     m = metrics(oos)
     rows = [
@@ -116,6 +152,16 @@ def build_block(
     ]
 
     def row(name: str, key: str, fmt: str) -> str:
+        """지표 하나의 표 행을 만든다. 전략 값은 굵게, 벤치마크가 있으면 옆 열에 둔다.
+
+        Args:
+            name: 행 이름(언어별 지표명).
+            key: ``metrics`` 결과의 키.
+            fmt: ``format`` 서식 문자열(예: ``".2%"``).
+
+        Returns:
+            마크다운 표 행 한 줄.
+        """
         cell = format(m[key], fmt)
         if bench is None:
             return f"| {name} | **{cell}** |"
@@ -156,6 +202,15 @@ def build_block(
 
 
 def splice(path: Path, block: str) -> bool:
+    """파일에서 ``START``~``END`` 마커 구간을 ``block`` 으로 바꿔 쓴다.
+
+    Args:
+        path: 갱신할 README 경로.
+        block: 마커를 포함한 새 블록.
+
+    Returns:
+        파일을 실제로 고쳐 썼으면 ``True``. 마커가 없거나 내용이 같으면 ``False``.
+    """
     text = path.read_text()
     if START not in text or END not in text:
         return False
@@ -169,6 +224,16 @@ def splice(path: Path, block: str) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """OOS 수익률을 읽어 지정한 README 들의 성과 블록을 갱신한다.
+
+    ``--readme`` 가 없으면 ``README.md``(영문) 하나만 본다. 없는 파일은 건너뛴다.
+
+    Args:
+        argv: 명령행 인자. ``None`` 이면 ``sys.argv`` 를 쓴다.
+
+    Returns:
+        종료 코드(항상 0).
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--oos", required=True, help="walk-forward OOS 수익률 JSON")
     ap.add_argument("--benchmark-store", default=None)

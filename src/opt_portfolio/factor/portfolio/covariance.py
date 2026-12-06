@@ -16,8 +16,7 @@ import pandas as pd
 
 
 def ledoit_wolf_cc(returns: pd.DataFrame) -> tuple[pd.DataFrame, float]:
-    """
-    상수상관 타깃 Ledoit-Wolf 수축 공분산.
+    """상수상관 타깃 Ledoit-Wolf 수축 공분산.
 
     Args:
         returns: (기간 × 자산) 수익률. NaN 포함 행은 제거된다 —
@@ -26,6 +25,9 @@ def ledoit_wolf_cc(returns: pd.DataFrame) -> tuple[pd.DataFrame, float]:
     Returns:
         (수축 공분산, 수축 강도 δ ∈ [0,1]).
         δ=0 이면 표본 그대로, δ=1 이면 타깃 그대로.
+
+    Raises:
+        ValueError: NaN 행을 뺀 관측이 2기간 미만이거나 자산이 2개 미만일 때.
     """
     clean = returns.dropna(how="any")
     t_obs, n = clean.shape
@@ -69,11 +71,28 @@ def ledoit_wolf_cc(returns: pd.DataFrame) -> tuple[pd.DataFrame, float]:
 
 
 def annualize(cov_daily: pd.DataFrame, periods: int = 252) -> pd.DataFrame:
+    """일별 공분산을 연율화한다.
+
+    Args:
+        cov_daily: 일별 수익률 공분산 (자산 × 자산).
+        periods: 연간 관측 수.
+
+    Returns:
+        cov_daily × periods.
+    """
     return cov_daily * periods
 
 
 def nearest_psd(cov: pd.DataFrame, eps: float = 1e-10) -> pd.DataFrame:
-    """음의 고유값을 잘라 PSD 를 보장한다 — 수치 오차 방어용."""
+    """음의 고유값을 잘라 PSD 를 보장한다 — 수치 오차 방어용.
+
+    Args:
+        cov: 대칭 공분산 행렬 (자산 × 자산).
+        eps: 고유값 하한. 이보다 작은 고유값은 eps 로 올린다.
+
+    Returns:
+        같은 인덱스·컬럼의 양의 (준)정부호 공분산.
+    """
     vals, vecs = np.linalg.eigh(cov.to_numpy())
     vals = np.clip(vals, eps, None)
     fixed = vecs @ np.diag(vals) @ vecs.T

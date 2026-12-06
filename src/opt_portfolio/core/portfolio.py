@@ -25,7 +25,14 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Position:
-    """Represents a single position in the portfolio."""
+    """Represents a single position in the portfolio.
+
+    Attributes:
+        ticker: 티커 심볼.
+        shares: 보유 주식 수(정수).
+        average_cost: 주당 평균 매입가(달러). 0 이면 모르는 것으로 보고 손익을 0 으로 낸다.
+        current_price: 주당 현재가(달러). `Portfolio.update_prices()` 가 채운다.
+    """
 
     ticker: str
     shares: int
@@ -34,19 +41,31 @@ class Position:
 
     @property
     def market_value(self) -> float:
-        """Calculate current market value."""
+        """Calculate current market value.
+
+        Returns:
+            `shares × current_price`(달러).
+        """
         return self.shares * self.current_price
 
     @property
     def unrealized_pnl(self) -> float:
-        """Calculate unrealized profit/loss."""
+        """Calculate unrealized profit/loss.
+
+        Returns:
+            `(current_price − average_cost) × shares`(달러). 평균 매입가가 0 이하면 0.0.
+        """
         if self.average_cost > 0:
             return (self.current_price - self.average_cost) * self.shares
         return 0.0
 
     @property
     def unrealized_pnl_pct(self) -> float:
-        """Calculate unrealized P&L percentage."""
+        """Calculate unrealized P&L percentage.
+
+        Returns:
+            `(current_price / average_cost − 1) × 100`(%). 평균 매입가가 0 이하면 0.0.
+        """
         if self.average_cost > 0:
             return ((self.current_price / self.average_cost) - 1) * 100
         return 0.0
@@ -54,7 +73,15 @@ class Position:
 
 @dataclass
 class Transaction:
-    """Represents a buy or sell transaction."""
+    """Represents a buy or sell transaction.
+
+    Attributes:
+        ticker: 티커 심볼.
+        action: `'BUY'` 또는 `'SELL'`.
+        shares: 거래 주식 수(양의 정수).
+        price: 주당 가격(달러).
+        timestamp: 거래 생성 시각. 기본값은 객체를 만든 시각(`datetime.now`).
+    """
 
     ticker: str
     action: str  # 'BUY' or 'SELL'
@@ -64,36 +91,52 @@ class Transaction:
 
     @property
     def value(self) -> float:
-        """Calculate transaction value."""
+        """Calculate transaction value.
+
+        Returns:
+            `shares × price`(달러). 매수·매도 모두 양수.
+        """
         return self.shares * self.price
 
     @property
     def cost(self) -> float:
-        """Calculate transaction cost (for BUY)."""
+        """Calculate transaction cost (for BUY).
+
+        Returns:
+            매수면 `value`, 매도면 0.0(달러).
+        """
         return self.value if self.action == "BUY" else 0.0
 
     @property
     def proceeds(self) -> float:
-        """Calculate transaction proceeds (for SELL)."""
+        """Calculate transaction proceeds (for SELL).
+
+        Returns:
+            매도면 `value`, 매수면 0.0(달러).
+        """
         return self.value if self.action == "SELL" else 0.0
 
 
 class Portfolio:
-    """
-    Portfolio management class.
+    """Portfolio management class.
 
     퀀트 조언:
     - 포트폴리오 관리의 핵심은 목표 배분 대비 현재 상태 추적
     - 정수 주식 제약으로 인한 오차는 불가피
     - 거래 비용을 고려한 최적화가 실제 수익에 중요
+
+    Attributes:
+        positions: 티커 → `Position`.
+        cash: 보유 현금(달러). 생성 시 0.0.
+        transactions: 거래 기록. 이 클래스 안에서는 채우지 않는다.
     """
 
-    def __init__(self, holdings: dict[str, int] | None = None):
-        """
-        Initialize portfolio with optional holdings.
+    def __init__(self, holdings: dict[str, int] | None = None) -> None:
+        """Initialize portfolio with optional holdings.
 
         Args:
-            holdings: Dictionary of {ticker: shares}
+            holdings: Dictionary of {ticker: shares}. 0 주 이하인 티커는 건너뛴다.
+                `None` 이면 빈 포트폴리오.
         """
         self.positions: dict[str, Position] = {}
         self.cash: float = 0.0
@@ -106,11 +149,22 @@ class Portfolio:
 
     @classmethod
     def from_dict(cls, holdings: dict[str, int]) -> "Portfolio":
-        """Create portfolio from holdings dictionary."""
+        """Create portfolio from holdings dictionary.
+
+        Args:
+            holdings: Dictionary of {ticker: shares}.
+
+        Returns:
+            `cls(holdings)` 로 만든 새 포트폴리오.
+        """
         return cls(holdings)
 
     def update_prices(self) -> None:
-        """Update current prices for all positions."""
+        """Update current prices for all positions.
+
+        yfinance 로 현재가를 가져와 `Position.current_price` 를 고친다. 가격을 못 가져온 티커는
+        이전 값을 그대로 둔다.
+        """
         if not self.positions:
             return
 
@@ -122,14 +176,16 @@ class Portfolio:
                 position.current_price = prices[ticker]
 
     def _fetch_current_prices(self, tickers: list[str]) -> dict[str, float]:
-        """
-        Fetch current prices for tickers.
+        """Fetch current prices for tickers.
+
+        `regularMarketPrice` 가 있으면 그 값, 없으면 최근 1일 종가를 쓴다. 실패한 티커는 경고만
+        남기고 결과에서 빠진다.
 
         Args:
             tickers: List of ticker symbols
 
         Returns:
-            Dictionary of {ticker: price}
+            Dictionary of {ticker: price}(달러). 가격을 얻은 티커만 담긴다.
         """
         price_data = {}
 
@@ -150,21 +206,31 @@ class Portfolio:
 
     @property
     def total_value(self) -> float:
-        """Calculate total portfolio value including cash."""
+        """Calculate total portfolio value including cash.
+
+        Returns:
+            포지션 시장가치 합 + 현금(달러). 마지막으로 갱신된 가격 기준.
+        """
         positions_value = sum(p.market_value for p in self.positions.values())
         return positions_value + self.cash
 
     @property
     def positions_value(self) -> float:
-        """Calculate total value of all positions."""
+        """Calculate total value of all positions.
+
+        Returns:
+            포지션 시장가치 합(달러, 현금 제외).
+        """
         return sum(p.market_value for p in self.positions.values())
 
     def get_allocation(self) -> pd.DataFrame:
-        """
-        Calculate current allocation percentages.
+        """Calculate current allocation percentages.
+
+        먼저 `update_prices()` 로 가격을 갱신한다. 현금이 있으면 `CASH` 행을 덧붙인다.
 
         Returns:
-            DataFrame with allocation details
+            DataFrame with allocation details: `Ticker` 인덱스, `Shares`·`Price`·`Value`·
+            `Weight (%)` 열. 포지션이 없으면 빈 DataFrame.
         """
         if not self.positions:
             return pd.DataFrame()
@@ -205,22 +271,30 @@ class Portfolio:
         selected_etf: str,
         additional_cash: float = 0.0,
         target_allocations: dict[str, float] | None = None,
-    ) -> dict:
-        """
-        Calculate rebalancing transactions to reach target allocation.
+    ) -> dict[str, Any]:
+        """Calculate rebalancing transactions to reach target allocation.
 
         퀀트 조언:
         - 정수 주식 제약으로 완벽한 배분은 불가능
         - 우선순위: 큰 편차 먼저 교정
         - 매도 후 매수 순서로 현금 흐름 최적화
 
+        목표에 없는 종목은 전량 매도, 목표보다 많은 종목은 초과분을 내림한 주식 수만큼 매도한다.
+        그다음 부족액이 큰 종목부터 남은 현금 안에서 매수한다. 주문을 실행하지 않고 추천만 낸다.
+
         Args:
-            selected_etf: ETF selected by VAA strategy (gets 50%)
-            additional_cash: Additional cash to invest
-            target_allocations: Custom target allocations (optional)
+            selected_etf: ETF selected by VAA strategy (gets 50%). 코어 종목(SPY·TLT·GLD·BIL)과
+                겹치면 그 코어 비중을 더한다.
+            additional_cash: Additional cash to invest(달러).
+            target_allocations: Custom target allocations (optional). 티커 → 비중(0~1).
+                `None` 이면 `ALLOCATION` 의 기본 비중을 쓴다.
 
         Returns:
-            Dictionary with rebalancing recommendations
+            Dictionary with rebalancing recommendations. 주요 키: `transactions`(티커 →
+            action·shares·price·cost 또는 proceeds), `optimized_portfolio`(티커 → 최종 주식 수),
+            `allocation_errors`(티커 → 목표·실제 % 와 오차), `remaining_cash`,
+            `final_portfolio_value`, `optimization_summary`. 가격을 하나도 못 가져오면
+            `{"error": ...}` 만 담는다.
         """
         self.update_prices()
 
@@ -414,10 +488,18 @@ class Portfolio:
         }
 
     def to_dict(self) -> dict[str, int]:
-        """Convert portfolio to holdings dictionary."""
+        """Convert portfolio to holdings dictionary.
+
+        Returns:
+            티커 → 보유 주식 수. 현금은 담지 않는다.
+        """
         return {ticker: pos.shares for ticker, pos in self.positions.items()}
 
     def __repr__(self) -> str:
-        """String representation of portfolio."""
+        """String representation of portfolio.
+
+        Returns:
+            `Portfolio(SPY: 10, ..., cash=0.00)` 형식의 문자열.
+        """
         positions_str = ", ".join(f"{t}: {p.shares}" for t, p in self.positions.items())
         return f"Portfolio({positions_str}, cash={self.cash:.2f})"

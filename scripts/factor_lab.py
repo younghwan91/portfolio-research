@@ -44,8 +44,23 @@ def evaluate(
     dates: pd.DatetimeIndex,
     fwd: pd.DataFrame,
     n_quantiles: int,
-) -> dict:
-    """한 팩터의 IC · 10분할 · 회전율."""
+) -> dict[str, str | float]:
+    """한 팩터의 IC · 10분할 · 회전율.
+
+    팩터 점수를 월말 그리드로 ffill 한 뒤 rank IC(21일 기준 요약), 분위 분석,
+    횡단면 순위 변화로 잰 회전율을 계산하고 ``PROMOTION`` 기준 통과 여부를 표시한다.
+
+    Args:
+        ctx: 일별 패널을 평가할 컨텍스트.
+        spec: 평가할 팩터 정의.
+        dates: 평가 날짜(월말 그리드).
+        fwd: ``dates`` × ticker 선행 수익률.
+        n_quantiles: 분위 수(기본 사용값 10).
+
+    Returns:
+        결과 한 행. ``factor``·``category``·``ic``·``ic_ir``·``spread``(%)·``spread_t``·
+        ``mono``·``turnover``·``coverage``(0~1)와 승격 기준을 모두 넘으면 ``"✓"`` 인 ``pass``.
+    """
     panel = ctx.eval_daily(spec.scoring_expr()).reindex(dates, method="ffill")
     ic = summarize_ic(rank_ic(panel, fwd), horizon=21)
     q = analyze_quantiles(panel, fwd, n_quantiles=n_quantiles)
@@ -70,6 +85,16 @@ def evaluate(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """후보 팩터를 평가해 스프레드 t 순으로 출력하고 승격 후보를 보고한다.
+
+    평가 중 예외가 난 팩터는 건너뛰고 개수만 보고한다.
+
+    Args:
+        argv: 명령행 인자. ``None`` 이면 ``sys.argv`` 를 쓴다.
+
+    Returns:
+        종료 코드(항상 0).
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--store", required=True)
     ap.add_argument("--tickers-file", default=None)

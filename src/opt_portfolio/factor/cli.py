@@ -35,6 +35,7 @@ import re
 import sys
 from dataclasses import fields as dc_fields
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -45,14 +46,30 @@ from opt_portfolio.factor.dsl.registry import REGISTRY
 from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
 from opt_portfolio.factor.universe.filters import UniverseConfig
 
+if TYPE_CHECKING:
+    from opt_portfolio.factor.optimize.search import ParamSpace
+
 logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------ 설정 로딩
 
 
-def _build_dataclass(cls: type, payload: dict) -> object:
-    """dict → dataclass. 모르는 키는 에러 (조용한 오타 무시 방지)."""
+def _build_dataclass(cls: type, payload: dict[str, object]) -> object:
+    """dict → dataclass. 모르는 키는 에러 (조용한 오타 무시 방지).
+
+    JSON 배열(list)로 온 값은 tuple 로 바꿔 넘긴다.
+
+    Args:
+        cls: 만들 dataclass 타입.
+        payload: 필드 이름 → 값. JSON 에서 읽은 설정 조각.
+
+    Returns:
+        `cls(**payload)` 로 만든 인스턴스.
+
+    Raises:
+        SystemExit: `payload` 에 `cls` 의 필드가 아닌 키가 있을 때.
+    """
     names = {f.name for f in dc_fields(cls)}
     unknown = set(payload) - names
     if unknown:
@@ -62,6 +79,18 @@ def _build_dataclass(cls: type, payload: dict) -> object:
 
 
 def load_strategy(path: str | Path) -> StrategyConfig:
+    """strategy.json 을 읽어 `StrategyConfig` 를 만든다.
+
+    `universe` → `UniverseConfig`, `backtest` → `BacktestConfig`, `backtest.cost`
+    → `CostModel` 로 각각 조립한다. `factors` 가 없으면 빈 목록으로 둔다.
+    모르는 키는 어느 단계에서든 `_build_dataclass` 가 막는다.
+
+    Args:
+        path: strategy.json 경로 (형식은 모듈 docstring 의 예시).
+
+    Returns:
+        조립된 전략 설정.
+    """
     raw = json.loads(Path(path).read_text())
     universe = _build_dataclass(UniverseConfig, raw.pop("universe", {}))
     bt_raw = raw.pop("backtest", {})
@@ -73,7 +102,16 @@ def load_strategy(path: str | Path) -> StrategyConfig:
     )
 
 
-def load_space(path: str | Path) -> dict:
+def load_space(path: str | Path) -> ParamSpace:
+    """space.json 을 읽어 walk-forward PO 탐색 공간을 만든다.
+
+    Args:
+        path: space.json 경로 (형식은 모듈 docstring 의 예시).
+
+    Returns:
+        파라미터 이름 → 축 정의. JSON 배열은 tuple 로 바꾼다
+        (예: `("int", 10, 50)`).
+    """
     raw = json.loads(Path(path).read_text())
     return {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
 
@@ -82,6 +120,14 @@ def load_space(path: str | Path) -> dict:
 
 
 def cmd_factors(args: argparse.Namespace) -> int:
+    """`factors` — 등록된 팩터 카탈로그를 표로 출력한다.
+
+    Args:
+        args: 파싱된 인자. `category` 가 있으면 그 카테고리만 보인다.
+
+    Returns:
+        종료 코드 0.
+    """
     import opt_portfolio.factor.library  # noqa: F401  (레지스트리 등록)
 
     specs = REGISTRY.by_category(args.category) if args.category else REGISTRY.all()
@@ -102,7 +148,17 @@ def cmd_factors(args: argparse.Namespace) -> int:
 
 
 def _open_existing(path: str) -> PITStore:
-    """읽기 커맨드용 — 없는 스토어는 트레이스백 대신 안내 메시지."""
+    """읽기 커맨드용 — 없는 스토어는 트레이스백 대신 안내 메시지.
+
+    Args:
+        path: DuckDB 스토어 경로. `":memory:"` 는 존재 검사를 건너뛴다.
+
+    Returns:
+        열린 `PITStore`.
+
+    Raises:
+        SystemExit: 스토어 파일이 없을 때.
+    """
     if path != ":memory:" and not Path(path).exists():
         raise SystemExit(
             f"스토어가 없습니다: {path}\n먼저 `opt-factor ingest` 로 데이터를 적재하세요."
@@ -111,12 +167,31 @@ def _open_existing(path: str) -> PITStore:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    """`status` — 스토어 테이블별 커버리지를 표로 출력한다.
+
+    Args:
+        args: 파싱된 인자. `store` 를 읽는다.
+
+    Returns:
+        종료 코드 0.
+    """
     with _open_existing(args.store) as store:
         print(store.coverage().to_string(index=False))
     return 0
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
+    """`ingest` — 프로바이더에 따라 CSV 또는 Sharadar API 적재로 넘긴다.
+
+    Args:
+        args: 파싱된 인자. `store`·`provider` 와 프로바이더별 옵션을 읽는다.
+
+    Returns:
+        하위 적재 함수의 종료 코드.
+
+    Raises:
+        SystemExit: `provider` 가 csv·sharadar 가 아닐 때.
+    """
     with PITStore(args.store) as store:
         if args.provider == "csv":
             return _ingest_csv(store, args)
@@ -126,6 +201,22 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def _ingest_csv(store: PITStore, args: argparse.Namespace) -> int:
+    """벌크 CSV 하나를 `--kind` 에 맞는 테이블로 청크 적재한다.
+
+    유니버스가 지정되면 그 밖의 티커 행은 적재 전에 버리고, 버린 행 수를
+    출력한다.
+
+    Args:
+        store: 쓰기 모드로 열린 스토어.
+        args: 파싱된 인자. `csv`·`kind` 와 유니버스 옵션
+            (`tickers`·`tickers_file`·`universe`)을 읽는다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: `--csv` 나 `--kind` 가 빠졌을 때.
+    """
     from opt_portfolio.factor.data.sharadar import SharadarProvider
 
     if not args.csv or not args.kind:
@@ -159,12 +250,21 @@ def _ingest_csv(store: PITStore, args: argparse.Namespace) -> int:
 
 
 def _read_ticker_file(path: Path) -> list[str]:
-    """
-    유니버스 파일 → 티커 목록.
+    """유니버스 파일 → 티커 목록.
 
     TICKERS 벌크 CSV(`ticker` 컬럼) 또는 줄/쉼표 구분 텍스트를 받는다.
     18,000종목을 명령줄 인자로 넘기는 것은 현실적이지 않으므로 이 경로가
     풀 유니버스 적재의 정규 입력이다.
+
+    Args:
+        path: 유니버스 파일. 확장자가 `.csv` 면 CSV 로, 아니면 텍스트로 읽는다.
+
+    Returns:
+        대문자로 바꾸고 중복을 없앤 뒤 정렬한 티커 목록 (비어 있지 않다).
+
+    Raises:
+        SystemExit: 파일이 없을 때, CSV 에 `ticker` 컬럼이 없을 때,
+            읽은 티커가 하나도 없을 때.
     """
     if not path.exists():
         raise SystemExit(f"유니버스 파일이 없습니다: {path}")
@@ -182,7 +282,20 @@ def _read_ticker_file(path: Path) -> list[str]:
 
 
 def _resolve_universe(store: PITStore, args: argparse.Namespace) -> list[str] | None:
-    """명시 유니버스를 우선 쓰고, 없으면 None (= 자동 탐색으로 폴백)."""
+    """명시 유니버스를 우선 쓰고, 없으면 None (= 자동 탐색으로 폴백).
+
+    우선순위는 `--tickers` → `--tickers-file` → `--universe store` 다.
+
+    Args:
+        store: 스토어. `--universe store` 일 때 `known_tickers()` 를 읽는다.
+        args: 파싱된 인자. `tickers`·`tickers_file`·`universe` 를 읽는다.
+
+    Returns:
+        대문자 티커 목록. 어느 옵션도 없으면(`--universe auto`) None.
+
+    Raises:
+        SystemExit: `--universe store` 인데 스토어에 티커가 없을 때.
+    """
     if args.tickers:
         return [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
     if args.tickers_file:
@@ -202,6 +315,23 @@ def _resolve_universe(store: PITStore, args: argparse.Namespace) -> list[str] | 
 
 
 def _ingest_sharadar(store: PITStore, args: argparse.Namespace) -> int:
+    """Sharadar API 에서 테이블을 차례로 받아 스토어에 적재한다.
+
+    기본 테이블은 sf1 → sep → daily → tickers 순서다. 직판(`--api direct`)에서
+    유니버스가 지정되지 않으면 접근 가능 유니버스를 먼저 확정해 티커 청크로
+    받는다. sep 적재 때는 벤더의 소급 수정주가 재조정을 감지해 저장된
+    히스토리를 먼저 맞춘다.
+
+    Args:
+        store: 쓰기 모드로 열린 스토어.
+        args: 파싱된 인자. `api`·`chunk`·`tables`·`since` 와 유니버스 옵션을 읽는다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: API 키가 없을 때, 알 수 없는 테이블 이름이 있을 때.
+    """
     from opt_portfolio.factor.data.sharadar import SharadarProvider
 
     provider = SharadarProvider(api=args.api, chunk_size=args.chunk)
@@ -270,6 +400,17 @@ def _ingest_sharadar(store: PITStore, args: argparse.Namespace) -> int:
 
 
 def _pipeline(args: argparse.Namespace) -> tuple[FactorPipeline, StrategyConfig]:
+    """전략 설정을 읽고 스토어에서 컨텍스트를 만들어 파이프라인을 꾸린다.
+
+    `--tickers-file` 이 있으면 후보 유니버스로 패널을 좁히고, 벤치마크는
+    유니버스 밖이라도 덧붙인다. 가격 필드는 팩터·엔진이 실제로 쓰는 넷만 싣는다.
+
+    Args:
+        args: 파싱된 인자. `config`·`store`·`start`·`end`·`tickers_file` 을 읽는다.
+
+    Returns:
+        `(파이프라인, 전략 설정)`.
+    """
     import opt_portfolio.factor.library  # noqa: F401
 
     config = load_strategy(args.config)
@@ -300,6 +441,16 @@ def _pipeline(args: argparse.Namespace) -> tuple[FactorPipeline, StrategyConfig]
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
+    """`validate` — 팩터별 Rank IC·5분위 분석 표를 출력한다.
+
+    신호일마다 21거래일 선행수익률과 비교하고 t 값 내림차순으로 정렬한다.
+
+    Args:
+        args: 파싱된 인자. `_pipeline` 의 인자와 `out`(JSON 저장 경로)을 읽는다.
+
+    Returns:
+        종료 코드 0.
+    """
     from opt_portfolio.factor.research.ic import forward_returns, rank_ic, summarize_ic
     from opt_portfolio.factor.research.quantiles import analyze_quantiles
 
@@ -332,6 +483,14 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_backtest(args: argparse.Namespace) -> int:
+    """`backtest` — 단일 백테스트 통계를 출력한다 (참고용, 공식 성과 아님).
+
+    Args:
+        args: 파싱된 인자. `_pipeline` 의 인자를 읽는다.
+
+    Returns:
+        종료 코드 0.
+    """
     pipeline, config = _pipeline(args)
     result = pipeline.run(config, start=args.start, end=args.end)
     stats = result.stats()
@@ -344,7 +503,14 @@ def cmd_backtest(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    """백테스트 + IC 검증을 실행해 자기완결 HTML 티어시트를 만든다."""
+    """백테스트 + IC 검증을 실행해 자기완결 HTML 티어시트를 만든다.
+
+    Args:
+        args: 파싱된 인자. `_pipeline` 의 인자와 `title`·`out` 을 읽는다.
+
+    Returns:
+        종료 코드 0.
+    """
     from opt_portfolio.factor.report import render_tearsheet
     from opt_portfolio.factor.research.ic import forward_returns, rank_ic, summarize_ic
 
@@ -393,7 +559,21 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_holdings(args: argparse.Namespace) -> int:
-    """오늘 무엇을 사는가 — 연구 결과를 실제 주문으로 옮기는 지점."""
+    """오늘 무엇을 사는가 — 연구 결과를 실제 주문으로 옮기는 지점.
+
+    선정 종목·비중과 마켓타이밍 익스포저를 출력하고, `--current` 가 있으면
+    현재 보유와의 매매 계획·편도 회전율을 함께 출력한다.
+
+    Args:
+        args: 파싱된 인자. `_pipeline` 의 인자와 `as_of`·`current`·`out` 을 읽는다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: 선정된 종목이 없을 때, 현재 보유 CSV 에
+            `ticker`·`weight` 컬럼이 없을 때.
+    """
     from opt_portfolio.factor.holdings import current_holdings, rebalance_plan
 
     pipeline, config = _pipeline(args)
@@ -452,8 +632,7 @@ def cmd_holdings(args: argparse.Namespace) -> int:
 
 
 def cmd_pbo(args: argparse.Namespace) -> int:
-    """
-    PBO (CSCV) — `05-math-spec.md` §5 의 승인 관문 ④.
+    """PBO (CSCV) — `05-math-spec.md` §5 의 승인 관문 ④.
 
     이 관문은 문서에 규정돼 있으면서 **한 번도 실행된 적이 없었다**
     (2026-08-15 전수 검토에서 발견). `probability_of_backtest_overfitting` 의
@@ -463,6 +642,12 @@ def cmd_pbo(args: argparse.Namespace) -> int:
     PBO 는 walk-forward 가 아니라 **탐색 공간 전체**를 요구한다 — 각 파라미터
     조합을 전 구간에 돌려 (기간 × 조합) 행렬을 만들고, 블록을 IS/OOS 로 갈라
     "IS 최적이 OOS 에서도 상위인가"를 센다. 그래서 별도 커맨드다.
+
+    Args:
+        args: 파싱된 인자. `_pipeline` 의 인자와 `space`·`grid_steps`·`blocks` 를 읽는다.
+
+    Returns:
+        종료 코드 0. PBO 관문 실패도 0 이다 — 판정은 출력으로만 알린다.
     """
     from opt_portfolio.factor.optimize.search import grid_params
     from opt_portfolio.factor.research.overfitting import probability_of_backtest_overfitting
@@ -489,6 +674,17 @@ def cmd_pbo(args: argparse.Namespace) -> int:
 
 
 def cmd_optimize(args: argparse.Namespace) -> int:
+    """`optimize` — walk-forward PO 를 돌려 OOS 성과를 출력한다 (공식 성과 경로).
+
+    OOS Sharpe·Deflated Sharpe(전체 시도 수 반영)·폴드별 선택 파라미터를 보인다.
+
+    Args:
+        args: 파싱된 인자. `_pipeline` 의 인자와 `space`·`objective`·`method`·
+            `trials`·`min_train_years`·`embargo`·`train_window`·`ensemble`·`out` 을 읽는다.
+
+    Returns:
+        종료 코드 0.
+    """
     from opt_portfolio.factor.optimize.walkforward import OBJECTIVES, run_walk_forward
 
     pipeline, config = _pipeline(args)
@@ -522,13 +718,15 @@ def cmd_optimize(args: argparse.Namespace) -> int:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    """
-    서브커맨드 파서 — main() 과 테스트가 같은 파서를 쓴다.
+    """서브커맨드 파서 — main() 과 테스트가 같은 파서를 쓴다.
 
     핸들러(와 `_pipeline` 같은 공용 헬퍼)가 읽는 `args.<속성>` 은 해당 서브파서가
     전부 정의해야 한다. `report` 에 `--tickers-file` 이 빠져 `_pipeline` 이
     AttributeError 로 죽던 일이 있었다 — `tests/factor/test_audit_fix_cli_search.py`
     가 모든 서브커맨드에 대해 이를 검사한다.
+
+    Returns:
+        서브파서마다 `fn`(핸들러)을 기본값으로 단 `opt-factor` 파서.
     """
     parser = argparse.ArgumentParser(prog="opt-factor", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -664,6 +862,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """`opt-factor` 진입점 — 로깅을 설정하고 서브커맨드 핸들러를 실행한다.
+
+    Args:
+        argv: 명령줄 인자. None 이면 `sys.argv[1:]` 을 쓴다.
+
+    Returns:
+        핸들러의 종료 코드.
+    """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
     return int(args.fn(args))

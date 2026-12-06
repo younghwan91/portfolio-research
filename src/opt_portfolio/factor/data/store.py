@@ -39,6 +39,14 @@ logger = logging.getLogger(__name__)
 
 
 def _quarterly_fields(sources: tuple[str, ...]) -> list[str]:
+    """주어진 원천 테이블에서 오는 분기 그리드 표준 필드명을 고른다.
+
+    Args:
+        sources: 원천 테이블 이름들 (`schema.SourceTable` 값, 예: `("SF1",)`).
+
+    Returns:
+        정렬된 필드명 목록.
+    """
     return sorted(
         s.name for s in schema.FIELDS.values() if s.grid == "quarterly" and s.source in sources
     )
@@ -55,20 +63,41 @@ META_FIELDS = sorted(s.name for s in schema.FIELDS.values() if s.kind == "meta")
 
 
 class PITStore:
-    """벤더 중립 point-in-time 저장소."""
+    """벤더 중립 point-in-time 저장소.
+
+    Attributes:
+        path: DuckDB 파일 경로 (문자열). `":memory:"` 면 인메모리.
+        conn: 열린 DuckDB 연결 (쓰기 모드).
+    """
 
     def __init__(self, path: str | Path = ":memory:") -> None:
+        """DuckDB 를 열고 테이블이 없으면 만든다 (없는 메타 컬럼도 붙인다).
+
+        Args:
+            path: DuckDB 파일 경로. 기본 `":memory:"` (인메모리).
+        """
         self.path = str(path)
         self.conn = duckdb.connect(self.path)
         self._init_schema()
 
     def close(self) -> None:
+        """DuckDB 연결을 닫는다."""
         self.conn.close()
 
     def __enter__(self) -> PITStore:
+        """컨텍스트 매니저 진입.
+
+        Returns:
+            이 스토어 자신.
+        """
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """컨텍스트 매니저 종료 — 예외 여부와 무관하게 연결을 닫는다.
+
+        Args:
+            *exc: 예외 타입·값·트레이스백 (쓰지 않는다).
+        """
         self.close()
 
     def _add_missing_columns(self, table: str, want: dict[str, str]) -> list[str]:
@@ -83,6 +112,13 @@ class PITStore:
         (`~/data/us_micro.duckdb` 는 Airflow DAG 가 날마다 통째로 새로 지으므로 이 경로를
         탈 일이 없다 — 이 함수가 값을 하는 곳은 로컬 연구용 DB·백업본처럼 **오래 사는**
         스토어다.)
+
+        Args:
+            table: 대상 테이블 이름.
+            want: 있어야 할 컬럼명 → DuckDB 타입 (`"VARCHAR"` 등).
+
+        Returns:
+            이번에 새로 붙인 컬럼명 목록. 붙인 것이 없으면 빈 목록.
         """
         have = {
             str(r[0])
@@ -110,7 +146,17 @@ class PITStore:
 
     # ------------------------------------------------------------------ DDL
     def _init_schema(self) -> None:
+        """모든 테이블을 `CREATE TABLE IF NOT EXISTS` 로 만들고 tickers 의 빠진 컬럼을 붙인다."""
+
         def cols(fields: list[str]) -> str:
+            """필드 목록 → `"f" DOUBLE, ...` DDL 조각.
+
+            Args:
+                fields: 컬럼으로 만들 필드명.
+
+            Returns:
+                쉼표로 이은 컬럼 정의 문자열.
+            """
             return ", ".join(f'"{f}" DOUBLE' for f in fields)
 
         self.conn.execute(
@@ -194,7 +240,14 @@ class PITStore:
 
     # ---------------------------------------------------------------- 업서트
     def upsert_fundamentals(self, df: pd.DataFrame) -> int:
-        """정규화된 분기 재무를 업서트. 필수 컬럼: ticker/calendardate/datekey."""
+        """정규화된 분기 재무를 업서트. 필수 컬럼: ticker/calendardate/datekey.
+
+        Args:
+            df: 정규화된 분기 재무. `dimension` 이 없으면 `ARQ` 로 채운다.
+
+        Returns:
+            새로 삽입한 행 수 (같은 키의 기존 행은 유지 — 최초 공시 우선).
+        """
         return self._upsert(
             "fundamentals",
             df,
@@ -204,19 +257,53 @@ class PITStore:
         )
 
     def upsert_institutions(self, df: pd.DataFrame) -> int:
+        """13F 분기 집계를 업서트. 필수 컬럼: ticker/calendardate/datekey.
+
+        Args:
+            df: inst_shares·inst_holders 를 담은 프레임.
+
+        Returns:
+            새로 삽입한 행 수 (같은 키의 기존 행은 유지).
+        """
         return self._upsert(
             "institutions", df, keys=("ticker", "calendardate"), fields=INSTITUTION_FIELDS
         )
 
     def upsert_insiders(self, df: pd.DataFrame) -> int:
+        """내부자 분기 집계를 업서트. 필수 컬럼: ticker/calendardate/datekey.
+
+        Args:
+            df: insider_net_shares 를 담은 프레임.
+
+        Returns:
+            새로 삽입한 행 수 (같은 키의 기존 행은 유지).
+        """
         return self._upsert("insiders", df, keys=("ticker", "calendardate"), fields=INSIDER_FIELDS)
 
     def upsert_estimates(self, df: pd.DataFrame) -> int:
+        """애널리스트 추정치를 업서트. 필수 컬럼: ticker/calendardate/datekey.
+
+        Args:
+            df: eps_growth_fwd·eps_est_fwd 를 담은 프레임.
+
+        Returns:
+            새로 삽입한 행 수 (같은 키의 기존 행은 유지).
+        """
         return self._upsert(
             "estimates", df, keys=("ticker", "calendardate"), fields=ESTIMATE_FIELDS
         )
 
     def upsert_prices(self, df: pd.DataFrame) -> int:
+        """일별 가격·시총을 업서트. 키는 (ticker, date), datekey 는 없다.
+
+        기존 행의 빈 컬럼은 들어온 값으로 채운다 — SEP 와 DAILY 가 같은 행을 나눠 채운다.
+
+        Args:
+            df: 정규화된 일별 프레임.
+
+        Returns:
+            새로 삽입한 행 수 (기존 행을 채운 것은 세지 않는다).
+        """
         return self._upsert(
             "prices",
             df,
@@ -227,7 +314,21 @@ class PITStore:
         )
 
     def _upsert_events(self, table: str, df: pd.DataFrame, keys: tuple[str, ...]) -> int:
-        """이벤트 테이블(actions/sp500) 업서트 — 같은 키의 중복은 최초 1건만."""
+        """이벤트 테이블(actions/sp500) 업서트 — 같은 키의 중복은 최초 1건만.
+
+        들어온 키와 같은 기존 행은 지우고 새로 넣는다 (일반 `_upsert` 와 달리 덮어쓴다).
+
+        Args:
+            table: `actions` 또는 `sp500`.
+            df: 이벤트 프레임 (ticker·date·action·value·name·contraticker 중 일부).
+            keys: 중복 판정 키 컬럼.
+
+        Returns:
+            넣은 행 수 (입력 안 중복 제거 후).
+
+        Raises:
+            ValueError: 키 컬럼이 빠졌을 때.
+        """
         if df.empty:
             return 0
         cols = [c for c in ("ticker", "date", "action", "value", "name", "contraticker") if c in df]
@@ -252,19 +353,32 @@ class PITStore:
         return len(frame)
 
     def upsert_actions(self, df: pd.DataFrame) -> int:
-        """기업 액션 — 분할·배당·상장·폐지. 폐지일이 시점별 유니버스의 근거다."""
+        """기업 액션 — 분할·배당·상장·폐지. 폐지일이 시점별 유니버스의 근거다.
+
+        Args:
+            df: 액션 프레임. 키는 (ticker, date, action).
+
+        Returns:
+            넣은 행 수.
+        """
         return self._upsert_events("actions", df, keys=("ticker", "date", "action"))
 
     def upsert_sp500(self, df: pd.DataFrame) -> int:
-        """S&P500 구성종목 이력 — current/historical/added/removed."""
+        """S&P500 구성종목 이력 — current/historical/added/removed.
+
+        Args:
+            df: 구성종목 이력 프레임. 키는 (date, action, ticker).
+
+        Returns:
+            넣은 행 수.
+        """
         return self._upsert_events("sp500", df, keys=("date", "action", "ticker"))
 
     # -------------------------------------------------- 수정주가 소급 재조정
     def detect_adjustment_factors(
         self, incoming: pd.DataFrame, tol: float = 1e-4
     ) -> dict[str, float]:
-        """
-        겹치는 날짜의 수정주가 비율 → 종목별 재조정 계수.
+        """겹치는 날짜의 수정주가 비율 → 종목별 재조정 계수.
 
         벤더의 `closeadj` 는 분할·배당이 생기면 과거 전체가 다시 계산된다.
         풀 히스토리를 받아두고 최근 구간만 증분 적재하면, 스토어의 옛 계수
@@ -273,6 +387,10 @@ class PITStore:
         겹치는 날짜에서 (새 값 / 옛 값) 이 1 이 아니면 재조정이 일어난 것이고,
         그 비율이 곧 계수다. 비율이 날짜마다 다르면(분할이 아니라 데이터 정정)
         판단 근거가 없으므로 보고하지 않는다 — 추측으로 과거를 고치지 않는다.
+
+        Args:
+            incoming: 새로 받은 일별 가격 (ticker·date·close).
+            tol: 비율의 표준편차와 1 로부터의 거리에 쓰는 허용 오차.
 
         Returns:
             {ticker: factor} — 1 에서 유의하게 벗어난 종목만. 겹침이 없으면 제외.
@@ -314,11 +432,16 @@ class PITStore:
         return factors
 
     def rescale_prices(self, factors: dict[str, float]) -> int:
-        """
-        저장된 수정주가에 계수를 곱해 재조정 이전 구간을 새 기준에 맞춘다.
+        """저장된 수정주가에 계수를 곱해 재조정 이전 구간을 새 기준에 맞춘다.
 
         `close`(=closeadj) 만 대상이다 — `closeunadj`·`open`/`high`/`low` 는
         벤더가 주는 원시값이라 재조정되지 않는다.
+
+        Args:
+            factors: {ticker: 계수} — `detect_adjustment_factors` 의 결과.
+
+        Returns:
+            DuckDB 가 보고한 갱신 행 수의 합. 계수가 없으면 0.
         """
         if not factors:
             return 0
@@ -338,6 +461,14 @@ class PITStore:
         return total
 
     def upsert_tickers(self, df: pd.DataFrame) -> int:
+        """티커 메타를 업서트. 값은 문자열로 저장하고, 이미 있는 티커 행은 건드리지 않는다.
+
+        Args:
+            df: 정규화된 티커 메타 프레임.
+
+        Returns:
+            새로 삽입한 행 수.
+        """
         return self._upsert(
             "tickers",
             df,
@@ -359,6 +490,28 @@ class PITStore:
         string_fields: bool = False,
         merge_fields: bool = False,
     ) -> int:
+        """공통 업서트 — 없는 키만 삽입한다 (같은 키의 기존 행은 유지, 최초 공시 우선).
+
+        키 결측 행은 버리되 경고로 남기고, 입력 안 같은 키는 (datekey 가 있으면 가장 이른
+        datekey 의) 첫 행만 남긴다.
+
+        Args:
+            table: 대상 테이블 이름.
+            df: 들어온 프레임.
+            keys: 중복 판정 키 컬럼.
+            fields: 저장할 값 필드. 프레임에 있는 것만 쓴다.
+            defaults: 프레임에 없을 때 채울 컬럼 → 값.
+            has_datekey: True 면 `datekey` 도 필수 컬럼이고 정렬 기준이 된다.
+            string_fields: True 면 값 필드를 숫자로 바꾸지 않는다.
+            merge_fields: True 면 기존 행의 컬럼을 들어온 값으로 채운다
+                (`COALESCE(새 값, 옛 값)`).
+
+        Returns:
+            새로 삽입한 행 수.
+
+        Raises:
+            ValueError: 필수 컬럼(키, datekey)이 빠졌을 때.
+        """
         if df.empty:
             return 0
         frame = df.copy()
@@ -432,15 +585,21 @@ class PITStore:
         benchmark: str | None = None,
         price_fields: tuple[str, ...] | None = None,
     ) -> PanelContext:
-        """
-        저장소 → PanelContext.
+        """저장소 → PanelContext.
 
         Args:
+            start: 일별 데이터 시작일. None 이면 처음부터.
+            end: 일별 데이터 종료일. None 이면 끝까지.
+            tickers: 실을 티커. None 이면 전부.
             benchmark: 지정 시 해당 티커의 일별 수익률을
                 meta['benchmark_return'] 으로 넣는다 (베타 팩터·타이밍용).
             price_fields: 실을 일별 필드. None 이면 전부.
                 패널 하나가 6,895종목 × 7,190일 기준 약 400MB 이므로,
                 안 쓰는 필드를 싣는 것만으로 GB 단위가 낭비된다.
+
+        Returns:
+            분기 패널(소스별 공시일 포함)·일별 패널(date × ticker)·티커 메타를 담은
+            `PanelContext`.
         """
         quarterly: dict[str, pd.DataFrame] = {}
         avail_by_source: dict[str, pd.DataFrame] = {}
@@ -494,6 +653,18 @@ class PITStore:
         tickers: list[str] | None,
         extra: str | None = None,
     ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | None]:
+        """분기 테이블 → 필드별 (calendardate × ticker) 패널과 공시일 패널.
+
+        Args:
+            table: 분기 테이블 이름.
+            fields: 피벗할 필드. 값이 전부 결측인 필드는 빠진다.
+            tickers: 실을 티커. None 이면 전부.
+            extra: WHERE 에 덧붙일 SQL 조건 (예: `"dimension = 'ARQ'"`).
+
+        Returns:
+            ({필드: calendardate × ticker 패널}, calendardate × ticker 의 최초 datekey 패널).
+            테이블이 비었으면 ({}, None).
+        """
         where, params = self._where(tickers=tickers, extra=extra)
         raw = self.conn.execute(
             f"SELECT * FROM {table} {where} ORDER BY ticker, calendardate", params
@@ -522,6 +693,17 @@ class PITStore:
         tickers: list[str] | None,
         fields: tuple[str, ...] | None = None,
     ) -> dict[str, pd.DataFrame]:
+        """prices 테이블 → 필드별 (date × ticker) 패널.
+
+        Args:
+            start: 시작일 (포함). None 이면 처음부터.
+            end: 종료일 (포함). None 이면 끝까지.
+            tickers: 실을 티커. None 이면 전부.
+            fields: 읽을 일별 필드. None 이면 `PRICE_FIELDS` 전부.
+
+        Returns:
+            {필드: date × ticker 패널}. 값이 전부 결측인 필드는 빠지고, 행이 없으면 빈 dict.
+        """
         clauses, params = [], []
         if tickers:
             clauses.append(f"ticker IN ({', '.join('?' * len(tickers))})")
@@ -553,6 +735,11 @@ class PITStore:
         }
 
     def _load_meta(self) -> dict[str, pd.Series]:
+        """tickers 테이블 → 메타 필드별 Series (index = ticker).
+
+        Returns:
+            {메타 필드: ticker 인덱스 Series}. 테이블이 비었으면 빈 dict.
+        """
         raw = self.conn.execute("SELECT * FROM tickers").df()
         if raw.empty:
             return {}
@@ -561,6 +748,15 @@ class PITStore:
 
     @staticmethod
     def _where(tickers: list[str] | None, extra: str | None) -> tuple[str, list[str]]:
+        """티커 필터와 추가 조건으로 WHERE 절과 바인드 파라미터를 만든다.
+
+        Args:
+            tickers: 티커 필터. None 이거나 비었으면 걸지 않는다.
+            extra: 덧붙일 SQL 조건. None 이면 없음.
+
+        Returns:
+            (`"WHERE ..."` 또는 빈 문자열, `?` 에 바인드할 티커 목록).
+        """
         clauses, params = [], []
         if tickers:
             clauses.append(f"ticker IN ({', '.join('?' * len(tickers))})")
@@ -571,14 +767,22 @@ class PITStore:
 
     # ------------------------------------------------------------------ 상태
     def known_tickers(self) -> list[str]:
-        """가격 또는 재무 데이터가 실제로 적재된 티커 — 메타 수집 대상."""
+        """가격 또는 재무 데이터가 실제로 적재된 티커 — 메타 수집 대상.
+
+        Returns:
+            prices ∪ fundamentals 의 티커, 정렬된 목록.
+        """
         rows = self.conn.execute(
             "SELECT ticker FROM prices UNION SELECT ticker FROM fundamentals ORDER BY ticker"
         ).fetchall()
         return [r[0] for r in rows]
 
     def coverage(self) -> pd.DataFrame:
-        """테이블별 행수·기간 — CLI status 와 수동 점검용."""
+        """테이블별 행수·기간 — CLI status 와 수동 점검용.
+
+        Returns:
+            테이블당 한 행 (table, rows, tickers, first, last). tickers 테이블은 기간이 None.
+        """
         rows = []
         for table, date_col in [
             ("fundamentals", "calendardate"),

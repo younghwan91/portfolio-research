@@ -40,11 +40,31 @@ TARGETS: list[tuple[str, list[str], dict[str, Any]]] = [
 _SECRET_PARAMS = {"api_key"}
 
 
-def _redact(params: dict) -> dict:
+def _redact(params: dict[str, Any]) -> dict[str, Any]:
+    """요청 파라미터에서 ``_SECRET_PARAMS`` 키를 뺀 사본을 만든다.
+
+    Args:
+        params: API 요청 파라미터.
+
+    Returns:
+        API 키 같은 비밀 키를 제거한 새 dict. 원본은 바꾸지 않는다.
+    """
     return {k: v for k, v in params.items() if k not in _SECRET_PARAMS}
 
 
 def record(limit: int, verbose: bool) -> int:
+    """``TARGETS`` 의 테이블마다 실응답을 받아 ``FIXTURE_DIR/<table>.json`` 으로 쓴다.
+
+    한 테이블의 요청이 실패해도 보고만 하고 다음 테이블로 넘어간다. 픽스처의
+    ``params`` 에는 API 키를 남기지 않는다.
+
+    Args:
+        limit: 테이블당 요청할 최대 행 수.
+        verbose: ``True`` 면 첫 행의 컬럼 목록도 출력한다.
+
+    Returns:
+        종료 코드. 0 은 전부 성공, 1 은 API 키가 없거나 한 테이블이라도 실패.
+    """
     from opt_portfolio.factor.data.sharadar import (
         _DIRECT_TABLES,
         _DIRECT_URL,
@@ -104,6 +124,11 @@ def record(limit: int, verbose: bool) -> int:
 
 
 def main() -> int:
+    """명령행 인자를 읽고 픽스처 녹화를 실행한다.
+
+    Returns:
+        ``record`` 의 종료 코드.
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--limit", type=int, default=200, help="테이블당 최대 행 수 (기본 200)")
     ap.add_argument("-v", "--verbose", action="store_true", help="컬럼 목록도 출력")

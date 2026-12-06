@@ -35,7 +35,15 @@ MIN_HISTORY = 504
 
 
 class Regime(str, Enum):
-    """추세 × 변동성 2×2. 값은 로그·설정에 그대로 쓰이는 문자열이다."""
+    """추세 × 변동성 2×2. 값은 로그·설정에 그대로 쓰이는 문자열이다.
+
+    Attributes:
+        BULL_CALM: 12개월 수익 양(+), 변동성 낮음.
+        BULL_TURBULENT: 12개월 수익 양(+), 변동성 높음.
+        BEAR_CALM: 12개월 수익 0 이하, 변동성 낮음.
+        BEAR_TURBULENT: 12개월 수익 0 이하, 변동성 높음.
+        UNKNOWN: 히스토리 부족으로 판정하지 않음.
+    """
 
     BULL_CALM = "bull_calm"
     BULL_TURBULENT = "bull_turbulent"
@@ -45,14 +53,13 @@ class Regime(str, Enum):
 
 
 def classify(benchmark_close: pd.Series) -> pd.Series:
-    """
-    벤치마크 종가 → 일자별 레짐.
+    """벤치마크 종가 → 일자별 레짐.
 
     Args:
-        benchmark_close: 벤치마크(예: SPY) 종가. 결측은 앞값으로 채운다.
+        benchmark_close: 벤치마크(예: SPY) 종가. 결측 행은 버린다(앞값으로 채우지 않는다).
 
     Returns:
-        같은 인덱스의 `Regime` 값 시리즈. 히스토리가 부족한 앞 구간은 UNKNOWN.
+        결측을 뺀 인덱스의 `Regime` 값 시리즈. 히스토리가 부족한 앞 구간은 UNKNOWN.
     """
     close = benchmark_close.dropna().astype(float)
     if close.empty:
@@ -79,11 +86,18 @@ def factor_ic_by_regime(
     forward_returns: pd.DataFrame,
     regimes: pd.Series,
 ) -> pd.DataFrame:
-    """
-    레짐별 팩터 Rank IC 평균.
+    """레짐별 팩터 Rank IC 평균.
 
     "지금과 비슷했던 때 무엇이 통했나"의 답을 만드는 표다.
     행=팩터, 열=레짐.
+
+    Args:
+        panels: {팩터명: (date × ticker) 스코어 패널}.
+        forward_returns: (date × ticker) 순방향 수익률. 이 인덱스가 날짜 그리드다.
+        regimes: 일자별 레짐 값(`classify` 의 결과). 그리드에 앞값으로 맞춘다.
+
+    Returns:
+        (팩터 × 레짐) 평균 IC 표. 그리드 위 관측이 12개 미만인 레짐은 열에서 빠진다.
     """
     from opt_portfolio.factor.research.ic import rank_ic
 
@@ -106,8 +120,7 @@ def weights_for_regime(
     *,
     floor: float = 0.0,
 ) -> dict[str, float]:
-    """
-    레짐별 IC → 팩터 가중치.
+    """레짐별 IC → 팩터 가중치.
 
     IC 가 양(+)인 팩터만 남기고 IC 에 비례해 배분한다. 음(−)인 팩터를
     부호 뒤집어 쓰지 않는 이유는, 그 반전이 표본 특유의 잡음일 가능성이
@@ -115,6 +128,15 @@ def weights_for_regime(
 
     해당 레짐에서 양의 IC 를 가진 팩터가 없으면 **균등 가중으로 후퇴**한다.
     조건부 판단이 근거를 잃었을 때 돌아갈 곳은 1/N 이다.
+
+    Args:
+        ic_table: `factor_ic_by_regime` 의 (팩터 × 레짐) 평균 IC 표.
+        regime: 가중치를 만들 레짐 값(열 이름).
+        floor: 이 값보다 큰 IC 만 남긴다. 기본 0.0.
+
+    Returns:
+        {팩터명: 가중치}. 남은 팩터의 가중치 합은 1. 레짐 열이 없으면 빈 dict,
+        floor 를 넘는 팩터가 없으면 모든 팩터에 1.0 (정규화하지 않은 균등 가중).
     """
     if regime not in ic_table.columns:
         return {}

@@ -58,7 +58,19 @@ THEME = {
 
 
 def load_daily(name: str) -> pd.Series:
-    """walk-forward 산출물(일별 수익률) 하나를 읽는다."""
+    """walk-forward 산출물(일별 수익률) 하나를 읽는다.
+
+    ``~/data/<name>.json`` 을 먼저, 없으면 ``~/data/results/<name>.json`` 을 본다.
+
+    Args:
+        name: 확장자를 뺀 산출물 이름(하위 경로 포함 가능).
+
+    Returns:
+        날짜순으로 정렬한 일별 수익률 Series. 키는 유닉스 초 타임스탬프에서 바꾼 날짜다.
+
+    Raises:
+        FileNotFoundError: 두 후보 경로에 모두 파일이 없을 때.
+    """
     for cand in (DATA / f"{name}.json", DATA / "results" / f"{name}.json"):
         if cand.exists():
             raw = json.loads(cand.read_text())
@@ -68,7 +80,12 @@ def load_daily(name: str) -> pd.Series:
 
 
 def _style(ax: plt.Axes, t: Mapping[str, Any]) -> None:
-    """축·격자를 뒤로 물린다 — 데이터가 앞에 오게."""
+    """축·격자를 뒤로 물린다 — 데이터가 앞에 오게.
+
+    Args:
+        ax: 꾸밀 축.
+        t: ``THEME`` 의 한 모드(``surface``·``grid``·``muted`` 색을 쓴다).
+    """
     ax.set_facecolor(str(t["surface"]))
     ax.grid(True, color=str(t["grid"]), linewidth=0.8, alpha=0.9)
     ax.set_axisbelow(True)
@@ -80,6 +97,17 @@ def _style(ax: plt.Axes, t: Mapping[str, Any]) -> None:
 
 
 def _save(fig: plt.Figure, name: str, mode: str, t: Mapping[str, Any]) -> Path:
+    """그림을 ``docs/images/<name>-<mode>.png`` 로 저장하고 닫는다.
+
+    Args:
+        fig: 저장할 그림.
+        name: 차트 이름(파일명 앞부분).
+        mode: ``"light"`` 또는 ``"dark"``.
+        t: ``THEME`` 의 한 모드(배경색 ``surface`` 를 쓴다).
+
+    Returns:
+        저장한 PNG 경로.
+    """
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"{name}-{mode}.png"
     fig.savefig(path, dpi=160, facecolor=str(t["surface"]), bbox_inches="tight")
@@ -88,7 +116,16 @@ def _save(fig: plt.Figure, name: str, mode: str, t: Mapping[str, Any]) -> Path:
 
 
 def chart_performance(mode: str) -> Path:
-    """E안 누적 성장 vs SPY vs 60/40 — 로그 스케일."""
+    """E안 누적 성장 vs SPY vs 60/40 — 로그 스케일.
+
+    실제로 그리는 선은 E안(15bps)·E안(슬립 50bps)·SPY 셋이다.
+
+    Args:
+        mode: ``"light"`` 또는 ``"dark"``.
+
+    Returns:
+        저장한 PNG 경로.
+    """
     t = THEME[mode]
     e15, e50 = load_daily("oos_lean_timed_train5"), load_daily("oos_lean_timed_slip50")
     spy = _spy_daily(e15.index)
@@ -130,7 +167,19 @@ def chart_performance(mode: str) -> Path:
 
 
 def _spy_daily(index: pd.DatetimeIndex) -> pd.Series:
-    """벤치마크 일별 수익률 — 스토어의 SPY 를 검증 구간에 맞춘다."""
+    """벤치마크 일별 수익률 — 스토어의 SPY 를 검증 구간에 맞춘다.
+
+    로컬 복사본 ``us_micro.local.duckdb`` 가 있으면 그것을, 없으면 원본을 읽기 전용으로 연다.
+
+    Args:
+        index: 맞출 날짜 인덱스(검증 구간).
+
+    Returns:
+        ``index`` 에 맞춘 SPY 일별 수익률. 없는 날은 0.0 이다.
+
+    Raises:
+        RuntimeError: 스토어에 SPY 행이 하나도 없을 때.
+    """
     import duckdb
 
     # SPY 는 로컬 복사본에만 적재돼 있다(CLAUDE.md "데이터 환경"). 원본은 SPY 가 0행이라
@@ -148,7 +197,16 @@ def _spy_daily(index: pd.DatetimeIndex) -> pd.Series:
 
 
 def chart_risk_return(mode: str) -> Path:
-    """오늘 잰 전부를 위험·수익 평면에 놓는다."""
+    """오늘 잰 전부를 위험·수익 평면에 놓는다.
+
+    점 값(CAGR %, 최대낙폭 %)은 2026-08 측정치를 코드에 직접 적어 둔 것이다.
+
+    Args:
+        mode: ``"light"`` 또는 ``"dark"``.
+
+    Returns:
+        저장한 PNG 경로.
+    """
     t = THEME[mode]
     pts = [
         ("E안 대형주", 16.34, -24.3, True),
@@ -199,7 +257,14 @@ def chart_risk_return(mode: str) -> Path:
 
 
 def chart_guards(mode: str) -> Path:
-    """같은 전략, 방어 장치만 켜고 끈 결과."""
+    """같은 전략, 방어 장치만 켜고 끈 결과.
+
+    Args:
+        mode: ``"light"`` 또는 ``"dark"``.
+
+    Returns:
+        저장한 PNG 경로.
+    """
     t = THEME[mode]
     off, on = load_daily("results/oos_quantus_train5"), load_daily("oos_cost_guards")
     fig, ax = plt.subplots(figsize=(9.5, 4.2))
@@ -242,6 +307,11 @@ def chart_guards(mode: str) -> Path:
 
 
 def main() -> int:
+    """한글 폰트를 고른 뒤 light/dark 각각 차트 세 장을 만들고 경로·크기를 출력한다.
+
+    Returns:
+        종료 코드(항상 0).
+    """
     font = _pick_korean_font()
     plt.rcParams["font.family"] = font
     # mathtext 는 본문 폰트를 따라가지 않는다 — 지정하지 않으면 축 라벨의
@@ -269,6 +339,12 @@ def _pick_korean_font() -> str:
        라는 이름으로 등록된다. 이름은 JP 지만 같은 파일에 한글 글리프가 있다.
        파일 경로로 골라놓고 이름을 `KR` 로 넘기면 조용히 폴백되어 라벨이
        두부(□)가 된다 — 실제로 한 번 그렇게 나왔다.
+
+    Returns:
+        한글 글리프 렌더링이 확인된 폰트 패밀리 이름.
+
+    Raises:
+        SystemExit: 후보 경로 중 한글을 렌더링하는 폰트가 없을 때.
     """
     from matplotlib import font_manager
 
@@ -292,7 +368,14 @@ def _pick_korean_font() -> str:
 
 
 def _renders_hangul(font_name: str) -> bool:
-    """이름만 믿지 않고 글리프가 실제로 있는지 본다."""
+    """이름만 믿지 않고 글리프가 실제로 있는지 본다.
+
+    Args:
+        font_name: matplotlib 에 등록된 폰트 패밀리 이름.
+
+    Returns:
+        폰트 파일에 '대' 글리프가 있으면 ``True``. 찾지 못하거나 오류가 나면 ``False``.
+    """
     from matplotlib import font_manager
     from matplotlib.ft2font import FT2Font
 

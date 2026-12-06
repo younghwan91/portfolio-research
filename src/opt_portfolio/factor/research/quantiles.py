@@ -21,11 +21,17 @@ from opt_portfolio.factor.research.ic import MIN_CROSS_SECTION
 
 
 def assign_quantiles(scores: pd.DataFrame, n_quantiles: int = 10) -> pd.DataFrame:
-    """
-    날짜별 횡단면 분위수 배정 (1 = 최하위, n = 최상위).
+    """날짜별 횡단면 분위수 배정 (1 = 최하위, n = 최상위).
 
     랭크 백분위를 등간격으로 자른다 — pd.qcut 의 중복 경계 문제를 피하고
     모든 날짜에서 분위 정의가 동일하게 유지된다.
+
+    Args:
+        scores: (date × ticker) 팩터 스코어 패널.
+        n_quantiles: 분위 수. 기본 10(십분위).
+
+    Returns:
+        scores 와 같은 모양의 분위 번호(1..n, float). 스코어가 NaN 인 칸은 NaN.
     """
     pct = scores.rank(axis=1, pct=True)
     q = np.ceil(pct * n_quantiles)
@@ -37,7 +43,19 @@ def quantile_returns(
     fwd: pd.DataFrame,
     n_quantiles: int = 10,
 ) -> pd.DataFrame:
-    """분위별 동일가중 평균 순방향 수익률 — (날짜 × 분위) 프레임."""
+    """분위별 동일가중 평균 순방향 수익률 — (날짜 × 분위) 프레임.
+
+    순방향 수익률이 관측된 종목만으로 분위를 매긴다.
+
+    Args:
+        scores: (date × ticker) 팩터 스코어 패널.
+        fwd: (date × ticker) 순방향 수익률 패널. scores 와 inner join 으로 맞춘다.
+        n_quantiles: 분위 수.
+
+    Returns:
+        (date × 분위 1..n) 평균 수익률. 그 분위 종목 수가
+        `MIN_CROSS_SECTION // n_quantiles` 미만인 날짜는 NaN.
+    """
     scores, fwd = scores.align(fwd, join="inner")
     q = assign_quantiles(scores.where(fwd.notna()), n_quantiles)
 
@@ -51,7 +69,15 @@ def quantile_returns(
 
 @dataclass(frozen=True)
 class QuantileReport:
-    """분위수 분석 종합."""
+    """분위수 분석 종합.
+
+    Attributes:
+        mean_by_quantile: 분위별 시간평균 수익률(기간당).
+        spread: 최상위 − 최하위 분위 평균 수익률(기간당).
+        spread_t: 스프레드 시계열의 t-통계(겹침 보정 없음).
+        monotonicity: 분위 순서 vs 평균수익 Spearman 상관(−1..1).
+        top_turnover: 최상위 분위 구성 회전율(기간당).
+    """
 
     mean_by_quantile: pd.Series  # 분위별 시간평균 수익률
     spread: float  # 최상위 − 최하위 (기간당)
@@ -65,6 +91,17 @@ def analyze_quantiles(
     fwd: pd.DataFrame,
     n_quantiles: int = 10,
 ) -> QuantileReport:
+    """분위별 수익·스프레드·단조성·최상위 회전율을 한 번에 계산한다.
+
+    Args:
+        scores: (date × ticker) 팩터 스코어 패널.
+        fwd: (date × ticker) 순방향 수익률 패널.
+        n_quantiles: 분위 수.
+
+    Returns:
+        `QuantileReport`. 스프레드 관측이 없으면 spread 는 NaN, 2개 미만이거나
+        표준편차가 0 이면 spread_t 는 NaN.
+    """
     qret = quantile_returns(scores, fwd, n_quantiles)
     mean_by_q = qret.mean()
 
@@ -94,13 +131,20 @@ def top_quantile_turnover(
     n_quantiles: int = 10,
     freq: str = "ME",
 ) -> float:
-    """
-    최상위 분위 구성종목의 기간당 평균 교체율.
+    """최상위 분위 구성종목의 기간당 평균 교체율.
 
         turnover = 1 − |A_t ∩ A_{t−1}| / |A_{t−1}|
 
     월말 스냅샷 기준. 0.5 면 매달 절반이 교체된다는 뜻 —
     비용 모델과 곱해 팩터의 실현 가능 알파를 추정하는 입력이 된다.
+
+    Args:
+        scores: (date × ticker) 팩터 스코어 패널.
+        n_quantiles: 분위 수. 최상위 분위 = n_quantiles.
+        freq: 스냅샷 리샘플 주기(pandas offset). 기본 "ME"(월말).
+
+    Returns:
+        스냅샷 간 평균 교체율(0..1). 비교할 스냅샷 쌍이 없으면 NaN.
     """
     q = assign_quantiles(scores, n_quantiles)
     snapshots = q.resample(freq).last()

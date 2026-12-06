@@ -11,6 +11,7 @@ Now supports dynamic VAA selection and portfolio weight optimization.
 - 동적 VAA 선택: 매월 모멘텀 기반 ETF 선택 변경
 """
 
+import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -29,20 +30,43 @@ from .risk import RiskAnalyzer
 if TYPE_CHECKING:
     from .optimizer import OptimizationResult
 
+logger = logging.getLogger(__name__)
+
 #: 이 모듈의 백테스트는 월 1회 리밸런싱이므로 수익률 시계열이 월별이다.
 PERIODS_PER_YEAR_MONTHLY = 12
 
 
 @dataclass
 class BacktestResult:
-    """Container for backtest results."""
+    """Container for backtest results.
+
+    지표 필드는 0 으로 시작하고 ``calculate_metrics`` 가 채운다.
+
+    Attributes:
+        strategy_name: 전략 이름(보고서·범례 라벨).
+        initial_capital: 시작 자본($).
+        final_capital: 마지막 자본($).
+        equity_curve: 날짜 → 자본($) 곡선. 첫 값은 시작 자본.
+        returns: 날짜 → 월 수익률(소수, 거래비용 차감 후).
+        transactions: 월별 거래 기록(date·선택 자산·mode·return 키를 가진 dict).
+        total_return: 총수익률(소수).
+        cagr: 연복리 수익률(소수).
+        volatility: 연환산 변동성(월 수익률 기준, 연 12회).
+        sharpe_ratio: 연환산 Sharpe(월 수익률 기준, 연 12회).
+        max_drawdown: 최대 낙폭(양수 소수).
+        calmar_ratio: CAGR / 최대 낙폭. 낙폭이 0 이면 0.
+        win_rate: 수익률이 양수인 달의 비율.
+        defensive_ratio: 방어 모드였던 달의 비율.
+        vaa_selections: 매달 VAA 로 선택한 티커 목록.
+        allocation_weights: 사용한 배분 비중(키 VAA·SPY·TLT·GLD·BIL). 없으면 None.
+    """
 
     strategy_name: str
     initial_capital: float
     final_capital: float
     equity_curve: pd.Series
     returns: pd.Series
-    transactions: list[dict]
+    transactions: list[dict[str, Any]]
 
     # Calculated metrics
     total_return: float = 0.0
@@ -61,7 +85,14 @@ class BacktestResult:
     allocation_weights: dict[str, float] | None = None
 
     def calculate_metrics(self, years: float) -> None:
-        """Calculate all performance metrics."""
+        """Calculate all performance metrics.
+
+        총수익률·CAGR·변동성·Sharpe·최대 낙폭·Calmar·승률을 계산해 필드에 채운다.
+        수익률이 비어 있으면 변동성·Sharpe·낙폭·Calmar 는 0 으로 남는다.
+
+        Args:
+            years: 백테스트 기간(년). CAGR 의 분모.
+        """
         self.total_return = (self.final_capital / self.initial_capital) - 1
         self.cagr = calculate_cagr(self.initial_capital, self.final_capital, years)
 
@@ -85,7 +116,11 @@ class BacktestResult:
         self.win_rate = winning_months / total_months if total_months > 0 else 0
 
     def get_selection_summary(self) -> pd.Series:
-        """Get summary of VAA selections."""
+        """Get summary of VAA selections.
+
+        Returns:
+            티커 → 선택 빈도 비율(합 1). 선택 기록이 없으면 빈 Series.
+        """
         if not self.vaa_selections:
             return pd.Series()
         return pd.Series(self.vaa_selections).value_counts(normalize=True)
@@ -108,7 +143,7 @@ class BacktestEngine:
         initial_capital: float = BACKTEST.INITIAL_CAPITAL,
         transaction_cost: float = BACKTEST.TRANSACTION_COST,
         allocation_config: AllocationConfig | None = None,
-    ):
+    ) -> None:
         """
         Initialize backtest engine.
 
@@ -145,9 +180,12 @@ class BacktestEngine:
 
         Returns:
             BacktestResult with comprehensive metrics
+
+        Raises:
+            ValueError: 가격 데이터를 하나도 받지 못했을 때.
         """
-        print(f"\n🚀 Starting Dynamic VAA Backtest ({years} years)")
-        print("=" * 60)
+        logger.info("\n🚀 Starting Dynamic VAA Backtest (%s years)", years)
+        logger.info("%s", "=" * 60)
 
         # Setup weights
         if allocation_weights:
@@ -161,12 +199,12 @@ class BacktestEngine:
                 "BIL": self.allocation_config.BIL_WEIGHT,
             }
 
-        print("📊 Portfolio Weights:")
-        print(f"   VAA Selected: {weights['VAA'] * 100:.1f}%")
-        print(f"   SPY: {weights['SPY'] * 100:.1f}%")
-        print(f"   TLT: {weights['TLT'] * 100:.1f}%")
-        print(f"   GLD: {weights['GLD'] * 100:.1f}%")
-        print(f"   BIL: {weights['BIL'] * 100:.1f}%")
+        logger.info("📊 Portfolio Weights:")
+        logger.info("   VAA Selected: %.1f%%", weights["VAA"] * 100)
+        logger.info("   SPY: %.1f%%", weights["SPY"] * 100)
+        logger.info("   TLT: %.1f%%", weights["TLT"] * 100)
+        logger.info("   GLD: %.1f%%", weights["GLD"] * 100)
+        logger.info("   BIL: %.1f%%", weights["BIL"] * 100)
 
         # All tickers needed
         agg_tickers = list(ASSETS.AGGRESSIVE_TICKERS)
@@ -179,18 +217,20 @@ class BacktestEngine:
         fetch_start = start_date - pd.DateOffset(days=400)
 
         # Fetch data
-        print(f"\n📥 Fetching data for {all_tickers}...")
+        logger.info("\n📥 Fetching data for %s...", all_tickers)
         price_data = self.cache.get_incremental_data(all_tickers, fetch_start, end_date)
 
         if price_data.empty:
-            print("❌ No data found")
-            raise ValueError("No price data available")
+            raise ValueError(
+                f"❌ No data found: no price data available for {sorted(all_tickers)} "
+                f"from {fetch_start:%Y-%m-%d} to {end_date:%Y-%m-%d}"
+            )
 
         # Setup timeline
         monthly_prices = price_data.resample("ME").last()
         monthly_dates = monthly_prices.index[monthly_prices.index >= start_date]
 
-        print(f"📅 Running backtest over {len(monthly_dates)} months...")
+        logger.info("📅 Running backtest over %d months...", len(monthly_dates))
 
         # Initialize tracking
         capital = self.initial_capital
@@ -306,11 +346,14 @@ class BacktestEngine:
 
         Returns:
             Tuple of (BacktestResult with optimal weights, OptimizationResult)
+
+        Raises:
+            ValueError: VAA 선택 수익률이나 핵심 자산 수익률을 계산하지 못했을 때.
         """
         from .optimizer import PortfolioOptimizer
 
-        print(f"\n🔬 Starting Optimized Backtest ({years} years)")
-        print("=" * 60)
+        logger.info("\n🔬 Starting Optimized Backtest (%s years)", years)
+        logger.info("%s", "=" * 60)
 
         # First, get VAA returns and core returns
         vaa_returns, core_returns = self._get_component_returns(years)
@@ -334,11 +377,22 @@ class BacktestEngine:
         Get VAA selected asset returns and core asset returns separately.
 
         Delegates to DataFetcher; kept for backward compatibility.
+
+        Args:
+            years: 기간(년).
+
+        Returns:
+            (VAA 선택 자산의 월 수익률 Series, 핵심 자산 월 수익률 DataFrame(date × ticker)).
         """
         return self._data_fetcher.get_component_returns(years)
 
     def _print_dynamic_summary(self, result: BacktestResult, years: int) -> None:
-        """Print summary of dynamic VAA backtest. Delegates to BacktestReporter."""
+        """Print summary of dynamic VAA backtest. Delegates to BacktestReporter.
+
+        Args:
+            result: 요약할 백테스트 결과.
+            years: 백테스트 기간(년).
+        """
         from .report import BacktestReporter
 
         BacktestReporter().print_dynamic_summary(result, years)
@@ -359,13 +413,14 @@ class BacktestEngine:
             strategies: List of strategy names to test
 
         Returns:
-            Dictionary of strategy_name -> BacktestResult
+            Dictionary of strategy_name -> BacktestResult. 가격 데이터를 받지 못하면
+            ERROR 로그를 남기고 빈 dict.
         """
         if strategies is None:
             strategies = ["Current", "Forecast_1M", "Forecast_3M", "Forecast_6M", "Delta"]
 
-        print(f"🚀 Starting VAA Backtest ({years} years)")
-        print("=" * 60)
+        logger.info("🚀 Starting VAA Backtest (%s years)", years)
+        logger.info("%s", "=" * 60)
 
         # Setup
         agg_tickers = list(ASSETS.AGGRESSIVE_TICKERS)
@@ -377,21 +432,21 @@ class BacktestEngine:
         fetch_start = start_date - pd.DateOffset(days=400)
 
         # Fetch data
-        print(f"📥 Fetching data for {all_tickers}...")
+        logger.info("📥 Fetching data for %s...", all_tickers)
         price_data = self.cache.get_incremental_data(all_tickers, fetch_start, end_date)
 
         if price_data.empty:
-            print("❌ No data found")
+            logger.error("❌ No data found")
             return {}
 
         # Setup timeline
         monthly_prices = price_data.resample("ME").last()
         monthly_dates = monthly_prices.index[monthly_prices.index >= start_date]
 
-        print(f"📅 Running backtest over {len(monthly_dates)} months...")
+        logger.info("📅 Running backtest over %d months...", len(monthly_dates))
 
         # Initialize results
-        results = {}
+        results: dict[str, BacktestResult] = {}
         capitals = dict.fromkeys(strategies, self.initial_capital)
         equity_curves = {s: [self.initial_capital] for s in strategies}
         monthly_returns: dict[str, list[float]] = {s: [] for s in strategies}
@@ -490,7 +545,17 @@ class BacktestEngine:
         return results
 
     def _get_universe_scores(self, momentum_df: pd.DataFrame) -> dict[str, pd.Series]:
-        """Calculate scores for all strategies."""
+        """Calculate scores for all strategies.
+
+        "Current" 는 마지막 모멘텀 점수, "Forecast_1M/3M/6M" 은 티커별 최근
+        ``MOMENTUM.CALIBRATION_WINDOW`` 관측의 OU 예측, "Delta" 는 1개월 예측 − 현재 점수다.
+
+        Args:
+            momentum_df: 날짜 × 티커 모멘텀 점수.
+
+        Returns:
+            전략 이름 → 티커별 점수 Series. 입력이 비면 빈 dict.
+        """
         if momentum_df.empty:
             return {}
 
@@ -519,7 +584,12 @@ class BacktestEngine:
         return scores
 
     def _print_backtest_summary(self, results: dict[str, BacktestResult], years: int) -> None:
-        """Print backtest results summary. Delegates to BacktestReporter."""
+        """Print backtest results summary. Delegates to BacktestReporter.
+
+        Args:
+            results: 전략 이름 → 백테스트 결과.
+            years: 백테스트 기간(년).
+        """
         from .report import BacktestReporter
 
         BacktestReporter().print_comparison_summary(results, years)
@@ -532,6 +602,8 @@ class BacktestEngine:
     ) -> None:
         """
         Plot backtest results.
+
+        자본 곡선·낙폭·월 수익률 분포·지표 비교 네 패널을 그리고 ``plt.show()`` 한다.
 
         Args:
             results: Backtest results dictionary
@@ -624,7 +696,8 @@ class BacktestEngine:
             benchmark_ticker: Benchmark ticker
 
         Returns:
-            Comparison metrics
+            Comparison metrics: strategy_cagr·benchmark_cagr·alpha·beta·tracking_error·
+            information_ratio·correlation. 벤치마크 데이터가 없으면 빈 dict.
         """
         # Get benchmark data
         start_date = result.equity_curve.index[0]

@@ -10,17 +10,31 @@ Supports dynamic VAA selection where the selected asset changes monthly.
 - 그리드 서치 + 경사하강법 조합으로 전역 최적해 탐색
 """
 
+import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from ..config import BACKTEST, RISK_FREE_RATE, AllocationConfig
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class OptimizationResult:
-    """Container for optimization results."""
+    """Container for optimization results.
+
+    Attributes:
+        best_weights: 최고 Sharpe 조합의 비중(키 VAA·SPY·TLT·GLD·BIL, 합 1).
+        best_sharpe: 그 조합의 연환산 Sharpe.
+        best_return: 그 조합의 연환산 수익률(소수).
+        best_volatility: 그 조합의 연환산 변동성(소수).
+        best_max_drawdown: 그 조합의 최대 낙폭(양수 소수). 자본 곡선을 안 넘기면 0.
+        all_results: 시험한 모든 조합(비중 열 + 지표 열), Sharpe 내림차순.
+        optimal_config: ``best_weights`` 로 만든 ``AllocationConfig``.
+    """
 
     best_weights: dict[str, float]
     best_sharpe: float
@@ -36,6 +50,10 @@ class OptimizationResult:
     optimal_config: AllocationConfig = field(init=False)
 
     def __post_init__(self) -> None:
+        """``best_weights`` 로 ``optimal_config`` 를 만든다.
+
+        빠진 키는 VAA 0.5, 나머지 0.125 로 채운다.
+        """
         self.optimal_config = AllocationConfig.from_weights(
             vaa=self.best_weights.get("VAA", 0.5),
             spy=self.best_weights.get("SPY", 0.125),
@@ -45,7 +63,11 @@ class OptimizationResult:
         )
 
     def get_summary(self) -> str:
-        """Get text summary of optimization result."""
+        """Get text summary of optimization result.
+
+        Returns:
+            최적 비중과 성과 지표를 담은 여러 줄 문자열.
+        """
         lines = [
             "=" * 60,
             "📊 PORTFOLIO WEIGHT OPTIMIZATION RESULT",
@@ -84,7 +106,7 @@ class PortfolioOptimizer:
         weight_max: float = BACKTEST.OPTIMIZATION_WEIGHT_MAX,
         weight_step: float = BACKTEST.OPTIMIZATION_STEP,
         risk_free_rate: float = RISK_FREE_RATE,
-    ):
+    ) -> None:
         """
         Initialize optimizer.
 
@@ -109,12 +131,12 @@ class PortfolioOptimizer:
         - 합이 100%가 되는 조합만 유효
 
         Returns:
-            List of weight dictionaries
+            List of weight dictionaries (키 VAA·SPY·TLT·GLD·BIL, 소수 셋째 자리 반올림).
         """
         vaa_weights = np.arange(0.20, self.weight_max + 0.01, self.weight_step)
         core_weights = np.arange(self.weight_min, 0.35, self.weight_step)
 
-        combinations = []
+        combinations: list[dict[str, float]] = []
 
         for vaa_w in vaa_weights:
             remaining = 1.0 - vaa_w
@@ -146,7 +168,7 @@ class PortfolioOptimizer:
                                     }
                                 )
 
-        print(f"📊 Generated {len(combinations)} weight combinations for optimization")
+        logger.info("📊 Generated %d weight combinations for optimization", len(combinations))
         return combinations
 
     def calculate_portfolio_returns(
@@ -186,7 +208,8 @@ class PortfolioOptimizer:
             returns: Monthly returns series
 
         Returns:
-            Tuple of (sharpe_ratio, annual_return, annual_volatility)
+            Tuple of (sharpe_ratio, annual_return, annual_volatility). 수익률이 비었거나
+            표준편차가 0 이면 (0.0, 0.0, 0.0).
         """
         if returns.empty or returns.std() == 0:
             return 0.0, 0.0, 0.0
@@ -202,7 +225,14 @@ class PortfolioOptimizer:
         return sharpe, annual_return, annual_volatility
 
     def calculate_max_drawdown(self, equity_curve: pd.Series) -> float:
-        """Calculate maximum drawdown from equity curve."""
+        """Calculate maximum drawdown from equity curve.
+
+        Args:
+            equity_curve: 날짜 → 자본(또는 누적 수익 배수) 곡선.
+
+        Returns:
+            최대 낙폭(양수 소수, 예: 0.2 = 20%).
+        """
         running_max = equity_curve.expanding().max()
         drawdown = (equity_curve - running_max) / running_max
         return float(abs(drawdown.min()))
@@ -224,24 +254,28 @@ class PortfolioOptimizer:
         Args:
             vaa_returns: Monthly returns from VAA selected asset
             core_returns: DataFrame with SPY, TLT, GLD, BIL returns
-            equity_curves: Optional dict of equity curves per asset
+            equity_curves: Optional dict of equity curves per asset. 내용은 쓰지 않고, None 이
+                아니면 조합마다 포트폴리오 자본 곡선을 만들어 최대 낙폭을 계산한다.
 
         Returns:
             OptimizationResult with best weights and metrics
+
+        Raises:
+            ValueError: 유효한 비중 조합이 하나도 없을 때.
         """
-        print("\n🔍 Starting Portfolio Weight Optimization...")
-        print("=" * 50)
+        logger.info("\n🔍 Starting Portfolio Weight Optimization...")
+        logger.info("%s", "=" * 50)
 
         combinations = self.generate_weight_combinations()
 
         if not combinations:
             raise ValueError("No valid weight combinations found")
 
-        results = []
+        results: list[dict[str, Any]] = []
 
         for i, weights in enumerate(combinations):
             if (i + 1) % 100 == 0:
-                print(f"   Testing combination {i + 1}/{len(combinations)}...")
+                logger.info("   Testing combination %d/%d...", i + 1, len(combinations))
 
             # Calculate portfolio returns
             port_returns = self.calculate_portfolio_returns(vaa_returns, core_returns, weights)
@@ -290,17 +324,21 @@ class PortfolioOptimizer:
             all_results=results_df,
         )
 
-        print("\n" + result.get_summary())
+        logger.info("\n%s", result.get_summary())
 
         # Print top 5 combinations
-        print("\n📋 Top 5 Weight Combinations:")
-        print("-" * 80)
+        logger.info("\n📋 Top 5 Weight Combinations:")
+        logger.info("%s", "-" * 80)
         top5 = results_df.head(5)
         for _, row in top5.iterrows():
-            print(
-                f"   VAA:{row['VAA'] * 100:4.0f}% SPY:{row['SPY'] * 100:4.0f}% "
-                f"TLT:{row['TLT'] * 100:4.0f}% GLD:{row['GLD'] * 100:4.0f}% "
-                f"BIL:{row['BIL'] * 100:4.0f}% | Sharpe:{row['sharpe_ratio']:.3f}"
+            logger.info(
+                "   VAA:%4.0f%% SPY:%4.0f%% TLT:%4.0f%% GLD:%4.0f%% BIL:%4.0f%% | Sharpe:%.3f",
+                row["VAA"] * 100,
+                row["SPY"] * 100,
+                row["TLT"] * 100,
+                row["GLD"] * 100,
+                row["BIL"] * 100,
+                row["sharpe_ratio"],
             )
 
         return result

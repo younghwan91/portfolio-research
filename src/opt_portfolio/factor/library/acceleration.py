@@ -33,8 +33,7 @@ ACCEL_FACTORS = {stem: derive_acceleration(expr, stem, label) for expr, stem, la
 
 
 def ma_momentum_accel(short: int, long: int, lookback: int) -> Expr:
-    """
-    이동평균 비율의 변화량.
+    """이동평균 비율의 변화량.
 
     `MA_short / MA_long` 이 추세의 강도라면, 그 lookback 일 변화량은
     추세가 강해지는 중인지 약해지는 중인지를 나타낸다.
@@ -43,6 +42,10 @@ def ma_momentum_accel(short: int, long: int, lookback: int) -> Expr:
         short: 단기 이평 기간 (개월 → 21영업일 환산)
         long: 장기 이평 기간 (개월 → 21영업일 환산)
         lookback: 변화량 관측 기간 (영업일)
+
+    Returns:
+        일별 그리드 표현식 `ratio - ratio.lag(lookback)`
+        (`ratio = MA(short·21) / MA(long·21)`, 종가 기준).
 
     Note:
         (a/b/c) 파라미터 해석은 (단기/장기/관측) 으로 **추정**한 것이다.

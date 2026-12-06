@@ -14,21 +14,6 @@ from __future__ import annotations
 
 import pandas as pd
 
-#: Sharadar/Morningstar 섹터 전체
-SECTORS = (
-    "Basic Materials",
-    "Communication Services",
-    "Consumer Cyclical",
-    "Consumer Defensive",
-    "Energy",
-    "Financial Services",
-    "Healthcare",
-    "Industrials",
-    "Real Estate",
-    "Technology",
-    "Utilities",
-)
-
 #: '금융주 제외' 필터 대상
 FINANCIAL_SECTORS = frozenset({"Financial Services", "Real Estate"})
 
@@ -69,12 +54,21 @@ def wics_mask(
     industry: pd.Series,
     selected: list[str],
 ) -> pd.Series:
-    """
-    선택된 WICS 산업명 목록 → 티커 불리언 마스크.
+    """선택된 WICS 산업명 목록 → 티커 불리언 마스크.
+
+    WICS 산업마다 대응 섹터에 속하고, 키워드가 있으면 industry 가 그중 하나를
+    부분일치(대소문자 무시)하는 티커를 True 로 하며, 산업들의 결과를 OR 한다.
 
     Args:
-        sector / industry: (ticker → 라벨) 시리즈 (PanelContext.meta)
+        sector: (ticker → 섹터 라벨) 시리즈 (PanelContext.meta).
+        industry: (ticker → industry 라벨) 시리즈 (PanelContext.meta). NaN 은 빈 문자열로 본다.
         selected: WICS 산업명. 전체 선택이면 이 함수를 부르지 말 것.
+
+    Returns:
+        sector 와 같은 인덱스(ticker)의 불리언 시리즈.
+
+    Raises:
+        KeyError: selected 에 WICS_TO_SECTOR 에 없는 산업명이 있을 때.
     """
     unknown = [w for w in selected if w not in WICS_TO_SECTOR]
     if unknown:

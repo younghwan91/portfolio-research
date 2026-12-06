@@ -8,6 +8,7 @@ with a mock for the ``use_forecasting=True`` tests.
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 import pandas as pd
@@ -203,12 +204,13 @@ class TestSelectCurrent:
         mocker: MockerFixture,
         strategy: VAAStrategy,
         defensive_rankings: tuple[pd.DataFrame, pd.DataFrame],
-        capsys: pytest.CaptureFixture[str],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        caplog.set_level(logging.INFO, logger="opt_portfolio.strategies.vaa")
         patch_rankings(mocker, strategy, *defensive_rankings)
         strategy.select(AS_OF)
 
-        out = capsys.readouterr().out
+        out = caplog.text
         assert "DEFENSIVE MODE" in out
         assert "Selected ETF: IEF" in out
         assert "Strategy Recommendations" not in out
@@ -404,8 +406,9 @@ class TestWithForecasting:
         mocker: MockerFixture,
         fc_strategy: VAAStrategy,
         growth_rankings: tuple[pd.DataFrame, pd.DataFrame],
-        capsys: pytest.CaptureFixture[str],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
+        caplog.set_level(logging.INFO, logger="opt_portfolio.strategies.vaa")
         patch_rankings(mocker, fc_strategy, *growth_rankings)
         hist = make_hist_momentum({"SPY": 120.0, "EFA": 80.0, "EEM": 40.0, "AGG": 5.0}, rows=60)
         mocker.patch.object(
@@ -413,7 +416,7 @@ class TestWithForecasting:
         )
 
         fc_strategy.select(AS_OF, StrategyType.FORECAST_1M)
-        out = capsys.readouterr().out
+        out = caplog.text
         assert "Strategy Recommendations" in out
         assert "Forecast_1M: EFA" in out
         assert "Selected ETF: EFA" in out

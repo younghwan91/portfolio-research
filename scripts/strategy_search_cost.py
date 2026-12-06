@@ -79,12 +79,31 @@ VARIANTS = {"15bps": "oos_lean_timed_train5", "50bps": "oos_lean_timed_slip50"}
 
 
 def load(path: Path) -> pd.Series:
+    """walk-forward 산출물 JSON 하나를 일별 수익률 Series 로 읽는다.
+
+    Args:
+        path: ``{유닉스 초: 수익률}`` 형태의 JSON 파일 경로.
+
+    Returns:
+        날짜순으로 정렬한 float 일별 수익률 Series.
+    """
     raw = json.loads(path.read_text())
     idx = pd.DatetimeIndex([pd.Timestamp(int(k), unit="s") for k in raw])
     return pd.Series(list(raw.values()), index=idx, dtype=float).sort_index()
 
 
 def main() -> int:
+    """``results/oos/`` 산출물을 공통 구간으로 자르고 일별·월별 PBO 와 채택 전략의 DSR 을 출력한다.
+
+    공통 구간으로 자르며 버린 행 수를 항상 출력하고, 마지막에 표제값(월별 · S=16)을
+    따로 낸다.
+
+    Returns:
+        종료 코드(정상이면 0).
+
+    Raises:
+        SystemExit: 산출물이 없거나, 공통 구간이 비었거나, 채택 전략 산출물이 없을 때.
+    """
     paths = sorted(OOS.glob("oos_*.json"))
     if not paths:
         raise SystemExit(f"산출물이 없다: {OOS}")
@@ -141,6 +160,10 @@ def _headline(monthly: pd.DataFrame, n_trials: int) -> None:
 
     월 경계도 함께 흔든다. 달력 월말 하나만 재면 그 경계를 고른 것이 곧
     결론을 고른 것이 되고, 이 저장소는 이미 그 실수를 한 번 했다.
+
+    Args:
+        monthly: 공통 구간의 월별 수익률(월 × 구성).
+        n_trials: DSR 에 넣을 시도 횟수(구성 개수).
     """
     print("\n=== 표제값 — 월별 · S=16 (CSCV 논문 권장) ===")
     # C(16,8)=12,870 조합을 **전수** 돈다. 기본값 252 는 표본추출이라

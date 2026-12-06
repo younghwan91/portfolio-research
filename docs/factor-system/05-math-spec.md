@@ -31,9 +31,11 @@ IC 는 좋은데 백테스트가 안 되는(또는 그 반대) 원인 불명의 
 ## 3. 스코어 합성 (portfolio/score.py)
 
 - 정규화: **rank-normal** (rank → Φ⁻¹). z-score 대비 극단값 강건.
-- 합성: 2단계 — 카테고리 내 균등 평균 → 카테고리 간 가중.
-  (가치 31개 팩터가 31표를 갖는 왜곡 방지)
-- IC 가중은 **트레일링만** (`trailing_ic_weights(as_of=...)`), 음수 IC 는 0 클립.
+- 합성: 1단계 — 팩터마다 정규화한 뒤 팩터 가중치로 가중 평균(`composite_score`).
+  카테고리 묶음은 없으므로 같은 카테고리 팩터를 여러 개 넣으면 그만큼 표가 늘어난다 — 가중치로
+  조정한다. (2단계 카테고리 합성 `composite_by_category` 는 호출처가 없어 2026-12 에 지웠다.)
+- 가중치에 IC 를 쓸 때는 **트레일링 IC 만**, 음수 IC 는 0 클립(`trailing_ic_weights` 도 호출처가
+  없어 지웠다 — 레짐 경로는 `pipeline.regime_scores` 가 직접 계산한다).
 - `min_coverage`: 관측 팩터 가중치 합이 50% 미만인 종목은 랭킹에서 제외.
 
 ## 4. 비중 결정 (portfolio/weights.py)

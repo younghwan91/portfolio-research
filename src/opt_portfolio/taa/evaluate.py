@@ -45,6 +45,14 @@ def summarize(name: str, returns: pd.Series) -> dict[str, float | str]:
     이 함수는 공통 구간으로 자른 `returns`(`evaluate_all` 의 `matrix`)만
     받으므로 여기서 다시 붙여야 한다. 실측: `baa_bal_tranche` 는 이 누락으로
     MDD 가 −9.72%로 보고됐으나 실제는 −11.33%다 (Calmar 0.835 → 0.716).
+
+    Args:
+        name: 구성 이름 (결과의 `name` 값).
+        returns: 월별 수익률 시리즈 (소수, 연율화하지 않은 값).
+
+    Returns:
+        `name`·`cagr`·`mdd`(음수)·`vol`(연율)·`calmar`·`sharpe`(연율)·`dsr`·
+        `months`(기간 수) 사전. 변동성이나 MDD 가 0 이면 해당 비율은 NaN.
     """
     equity = pd.concat([pd.Series([1.0]), (1 + returns).cumprod()], ignore_index=True)
     years = len(returns) / _MONTHS_PER_YEAR
@@ -72,6 +80,15 @@ def common_window(returns: dict[str, pd.Series]) -> pd.DatetimeIndex:
     구성(BAA 계열)과 일찍 시작하는 구성(spy·60/40·vaa_g4)이 서로 다른 길이의
     구간에서 비교되고, 그중 하나가 2008년 폭락처럼 결과를 지배하는 구간을
     빼먹은 채 "이겼다"고 판정될 수 있다.
+
+    Args:
+        returns: 구성 이름 → 월별 수익률 시리즈.
+
+    Returns:
+        모든 시리즈에 공통인 날짜 인덱스 (오름차순). 겹치지 않으면 빈 인덱스.
+
+    Raises:
+        ValueError: `returns` 가 비었으면.
     """
     if not returns:
         raise ValueError("공통 구간을 계산할 수익률이 없다")
@@ -90,8 +107,21 @@ def evaluate_all(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """등록된 9개 구성을 모두 돌리고, 공통 구간으로 자른 뒤 지표를 계산한다.
 
+    `TRANCHE` 구성은 트랜치로(`MA_OVERLAY` 에도 있으면 이평 오버레이를 같이),
+    `MA_OVERLAY` 구성은 이평 오버레이로, 나머지는 기본 백테스트로 돌린다.
+
+    Args:
+        daily: 일별 배당조정 가격 패널 (거래일 × 티커).
+        start: 검증 구간 시작 (None 이면 데이터 처음부터).
+        end: 검증 구간 끝 (None 이면 데이터 끝까지).
+        cost_bps: 편도 거래비용 (bp). 회전한 비중에만 적용된다.
+
     Returns:
         (지표표, 수익률 행렬) — 행렬은 공통 구간 × 9개 구성, PBO 입력용.
+        지표표는 구성 이름 인덱스에 `summarize` 열과 `defensive`(방어 비율) 열.
+
+    Raises:
+        ValueError: 공통 구간이 비었거나, 공통 구간 안에 결측이 남았으면.
     """
     rets: dict[str, pd.Series] = {}
     defensive: dict[str, float] = {}
@@ -140,6 +170,15 @@ def verdict(
     베이스라인 자신에게 늘 참이라(자기 자신과 "초과"가 성립할 수 없다)
     이 예외가 없으면 static_60_40 은 다른 성적과 무관하게 항상 기각된다.
     지정하지 않으면(`None`) 전 행에 동일하게 적용된다 — 기존 동작 그대로다.
+
+    Args:
+        metrics: `evaluate_all` 의 지표표 (구성 이름 인덱스, `mdd`·`dsr`·`calmar` 열).
+        pbo: 9개 구성 전체의 PBO (0~1). 모든 행에 같은 값으로 적용된다.
+        baseline_calmar: 비교 기준선(보통 60/40)의 Calmar.
+        baseline_name: 기준선 행 이름. 이 행은 Calmar 관문을 건너뛴다.
+
+    Returns:
+        구성 이름 인덱스에 `adopted`(bool)·`reason`(기각 사유, 없으면 "—") 열.
     """
     rows = []
     for name, row in metrics.iterrows():
