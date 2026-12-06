@@ -70,7 +70,8 @@ class TestQuantiles:
         fwd = forward_returns(close, horizon=21)
         # 스코어 = 미래수익 + 약한 노이즈 → 강한 단조성 기대
         scores = fwd + RNG.normal(0, fwd.std().mean() * 0.3, fwd.shape)
-        report = analyze_quantiles(scores, fwd, n_quantiles=5)
+        # 일별 그리드·21일 보유 — 겹침 배수 21 을 넘긴다(QT-2: 안 넘기면 거부된다)
+        report = analyze_quantiles(scores, fwd, n_quantiles=5, horizon=21)
         assert report.spread > 0
         assert report.monotonicity == pytest.approx(1.0)
         assert report.spread_t > 5

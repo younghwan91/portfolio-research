@@ -13,11 +13,16 @@
 
 퀀트 관점:
 - 파라미터 최적화(PO)는 반드시 이 모듈을 통과한 결과만 신뢰한다.
-  optimize/ 레이어는 모든 시도를 기록해 n_trials 를 여기로 넘긴다.
+  optimize/ 레이어는 모든 시도를 기록해 n_trials 를 여기로 넘긴다(DSR).
+  PBO 의 (기간 × 조합) 수익률 행렬은 `opt-factor pbo`(`cli.cmd_pbo`)가 탐색 공간
+  전체를 전 구간에 돌려 따로 만든다 — 탐색 로그는 목적값만 남긴다.
+- 승인 관문 문턱(`05-math-spec.md` §5)은 아래 두 상수가 단일 출처다.
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import combinations
 
@@ -25,8 +30,20 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+logger = logging.getLogger(__name__)
+
 #: Euler–Mascheroni 상수 — 최대값 기댓값 근사에 사용
 _EULER_GAMMA = 0.5772156649015329
+
+#: 관문 ② — DSR 이 이 값 **이상**이면 "우연과 구분된다"(`dsr >= DSR_GATE_THRESHOLD`).
+DSR_GATE_THRESHOLD = 0.95
+
+#: 관문 ④ — PBO 가 이 값 **미만**이면 통과(`pbo < PBO_GATE_THRESHOLD`). 운용 관문이다.
+#: `PBOResult.is_overfit` 의 0.5 는 "선택이 동전 던지기보다 나쁘다"는 이론 경계일 뿐이다.
+PBO_GATE_THRESHOLD = 0.3
+
+#: PBO 목적함수 — 한 구간의 수익률 시계열 → 클수록 좋은 값.
+PBOObjective = Callable[[pd.Series], float]
 
 
 def expected_max_sharpe(n_trials: int, sr_var: float) -> float:
@@ -62,8 +79,10 @@ def deflated_sharpe_ratio(
         returns: 선택된 전략의 기간 수익률 (일별이면 일별 그대로 — 연율화 금지.
             공식의 왜도/첨도 보정이 기간 단위 SR 을 전제한다)
         n_trials: 이 전략을 고르기까지 탐색한 총 조합 수
-        sr_var_across_trials: 시도들 간 SR 분산. 미지정 시 보수적으로
-            선택 전략 SR 분산의 추정치(1/T)를 사용
+        sr_var_across_trials: 시도들 간 SR 분산(기간 단위). 미지정 시 선택 전략 SR
+            추정량의 분산 (1 + SR²/2)/T 를 쓴다. 이 값은 **보수적이지 않다** — 시도
+            간 분산이 추정 오차뿐이라는 귀무 하의 최소값이라 SR₀ 를 가장 작게,
+            즉 디플레이션을 가장 약하게 잡는다(OF-5). 실측 분산이 있으면 넘긴다.
         risk_free_rate_per_period: 수익률에서 뺄 기간당 무위험수익률
             (일별이면 연 rf / 252). SR 을 초과수익 기준으로 잰다 — 팩터 엔진의
             다른 Sharpe 는 모두 ``RISK_FREE_RATE`` 를 빼므로 그 규약과 맞추려면
@@ -71,7 +90,7 @@ def deflated_sharpe_ratio(
             기본 0 은 원시 수익률 SR(이전 동작)이다.
 
     Returns:
-        DSR ∈ [0,1]. 0.95 이상이면 다중검정을 감안해도 유의.
+        DSR ∈ [0,1]. `DSR_GATE_THRESHOLD`(0.95) 이상이면 다중검정을 감안해도 유의.
         관측이 10개 미만이거나 표준편차가 0 이면 NaN.
     """
     r = returns.dropna() - risk_free_rate_per_period
@@ -100,25 +119,37 @@ class PBOResult:
     """CSCV 로 추정한 백테스트 과적합 확률(PBO) 결과.
 
     Attributes:
-        pbo: IS 최적 전략의 OOS 순위가 중앙값 미만인 조합의 비율(0..1).
+        pbo: IS 최적 전략의 OOS 순위가 중앙값 이하(λ ≤ 0)인 조합의 비율(0..1).
         logits: 조합별 λ = ln(ω/(1−ω)). ω 는 OOS 상대순위.
         n_splits: 평가한 IS/OOS 조합 수.
-        oos_sharpe_of_is_best: 조합별 IS 최적 전략의 OOS Sharpe(기간 단위) 분포.
+        oos_sharpe_of_is_best: 조합별 IS 최적 전략의 OOS 목적값 분포. 기본 목적은
+            기간 단위 (초과수익) Sharpe, `objective` 를 넘겼으면 그 값이다.
     """
 
-    pbo: float  # OOS 순위가 중앙값 미만인 빈도
+    pbo: float  # OOS 순위가 중앙값 이하인 빈도
     logits: np.ndarray  # 조합별 λ = ln(ω/(1−ω))
     n_splits: int
-    oos_sharpe_of_is_best: np.ndarray  # IS 최적 전략의 OOS Sharpe 분포
+    oos_sharpe_of_is_best: np.ndarray  # IS 최적 전략의 OOS 목적값 분포
 
     @property
     def is_overfit(self) -> bool:
-        """PBO 가 0.5 를 넘는지 — 선택 과정 자체가 노이즈 피팅이라는 판정.
+        """PBO 가 0.5 를 넘는지 — 이론 경계(선택이 동전 던지기보다 나쁘다).
+
+        운용 관문이 아니다. 승인 관문 ④ 는 `passes_gate`(`PBO_GATE_THRESHOLD`)다.
 
         Returns:
             pbo > 0.5 이면 True.
         """
         return self.pbo > 0.5
+
+    @property
+    def passes_gate(self) -> bool:
+        """승인 관문 ④ 통과 여부 — `pbo < PBO_GATE_THRESHOLD`(0.3).
+
+        Returns:
+            pbo 가 관문 문턱 미만이면 True. pbo 가 NaN 이면 False.
+        """
+        return self.pbo < PBO_GATE_THRESHOLD
 
 
 def probability_of_backtest_overfitting(
@@ -126,28 +157,65 @@ def probability_of_backtest_overfitting(
     n_blocks: int = 10,
     max_splits: int = 252,
     seed: int = 0,
+    *,
+    objective: PBOObjective | None = None,
+    risk_free_rate_per_period: float = 0.0,
 ) -> PBOResult:
     """CSCV 로 백테스트 과적합 확률을 추정한다.
 
-    구현 노트: 각 조합에서 IS Sharpe 최댓값 전략을 뽑고, 그 전략의
-    OOS 상대순위 ω 를 구한다. ω < 0.5 (중앙값 미만) 빈도가 PBO.
+    구현 노트: 각 조합에서 IS 목적값 최댓값 전략을 뽑고, 그 전략의 OOS 상대순위 ω 를
+    구한다. ω ≤ 0.5 (중앙값 이하, λ ≤ 0) 빈도가 PBO.
+
+    - **순위 기준 = 탐색 목적함수(OF-2).** PBO 는 "실제 선택 규칙"의 과적합을 재야
+      한다. 탐색은 초과수익 Sharpe 나 Calmar 로 고르므로, 원시 Sharpe 로 순위를 매기면
+      σ 가 다른 후보 사이에서 IS 최적이 바뀌어 다른 규칙을 재게 된다. 호출자는
+      탐색에 쓴 목적함수(`walkforward.OBJECTIVES[...]`)를 `objective` 로 넘기거나,
+      Sharpe 탐색이면 `risk_free_rate_per_period` 를 넘긴다.
+    - **동률 규약(OF-3).** 후보 수가 홀수면 IS 최적이 OOS 에서 정확히 중앙이 될 수
+      있다(ω = 0.5, λ = 0). 이 경우를 과적합 쪽으로 센다 — 중앙 성적은 "IS 최적이
+      OOS 에서도 위"라는 증거가 아니고, 반대로 세면 PBO 가 낮아지는 낙관 쪽이다.
 
     Args:
-        trial_returns: (기간 × 전략구성) — 탐색한 각 파라미터 조합의
-            수익률 시계열. optimize/ 레이어가 자동으로 쌓아준다.
-            전부 NaN 인 행은 버리고 나머지 NaN 은 0 으로 채운다.
-        n_blocks: 시계열을 자를 블록 수 (짝수). 블록 단위로 자르는 이유는
+        trial_returns: (기간 × 전략구성) — 탐색한 각 파라미터 조합의 수익률 시계열.
+            `opt-factor pbo`(`cli.cmd_pbo`)가 탐색 공간을 전 구간에 돌려 만든다.
+            전부 NaN 인 행은 버리고 나머지 NaN 은 0 으로 채운다(채운 칸 수를 경고로 남긴다).
+        n_blocks: 시계열을 자를 블록 수 (2 이상 짝수). 블록 단위로 자르는 이유는
             일별 셔플이 자기상관을 파괴해 PBO 를 과소평가하기 때문.
         max_splits: 평가할 IS/OOS 조합 수 상한 (C(10,5)=252 는 전수)
         seed: 조합 수가 상한을 넘을 때 표본 조합을 고르는 난수 시드.
+        objective: 순위에 쓸 목적함수 — 한 구간 수익률 Series → 값(클수록 좋음).
+            NaN 은 −inf 로 본다. None 이면 기간 단위 초과수익 Sharpe
+            mean(r − rf)/std(r) (표준편차 0 이면 0).
+        risk_free_rate_per_period: 기본 Sharpe 순위에서 뺄 기간당 무위험수익률.
+            기본 0 은 원시 Sharpe(이전 동작). `objective` 와 함께 쓰지 않는다.
 
     Returns:
-        PBO·조합별 logit·조합 수·IS 최적 전략의 OOS Sharpe 분포를 담은 `PBOResult`.
+        PBO·조합별 logit·조합 수·IS 최적 전략의 OOS 목적값 분포를 담은 `PBOResult`.
 
     Raises:
-        ValueError: 전략이 2개 미만이거나 관측치가 n_blocks × 2 개 미만일 때.
+        ValueError: 전략이 2개 미만이거나 관측치가 n_blocks × 2 개 미만일 때,
+            `n_blocks` 가 2 미만이거나 홀수일 때, `objective` 와 0 아닌
+            `risk_free_rate_per_period` 를 함께 넘겼을 때.
     """
-    m = trial_returns.dropna(how="all").fillna(0.0).to_numpy()
+    if objective is not None and risk_free_rate_per_period != 0.0:
+        raise ValueError(
+            "objective 와 risk_free_rate_per_period 는 함께 쓰지 않습니다 — "
+            "rf 차감은 목적함수가 맡습니다"
+        )
+    if n_blocks < 2 or n_blocks % 2:
+        raise ValueError(
+            f"n_blocks 는 2 이상 짝수여야 합니다 (현재 {n_blocks}) — "
+            "홀수면 IS/OOS 블록 수가 비대칭이 됩니다"
+        )
+    frame = trial_returns.dropna(how="all")
+    n_filled = int(frame.isna().to_numpy().sum())
+    if n_filled:
+        logger.warning(
+            "PBO: 부분 결측 %d칸(전체 %d칸)을 수익 0 으로 채웁니다 — 그 기간 현금 보유 가정",
+            n_filled,
+            frame.size,
+        )
+    m = frame.fillna(0.0).to_numpy()
     t_obs, n_cfg = m.shape
     if n_cfg < 2 or t_obs < n_blocks * 2:
         raise ValueError(
@@ -162,25 +230,32 @@ def probability_of_backtest_overfitting(
         idx = rng.choice(len(all_combos), size=max_splits, replace=False)
         all_combos = [all_combos[i] for i in idx]
 
-    def _sharpe(block: np.ndarray) -> np.ndarray:
-        """열(전략)별 기간 Sharpe.
+    def _score(block: np.ndarray) -> np.ndarray:
+        """열(전략)별 목적값.
 
         Args:
             block: (기간 × 전략) 수익률 배열.
 
         Returns:
-            전략별 mean / std(ddof=1). 표준편차가 0 인 전략은 0.
+            `objective` 가 없으면 전략별 mean(r − rf) / std(r, ddof=1)(표준편차 0 이면 0),
+            있으면 열마다 `objective` 값(NaN 은 −inf).
         """
-        mu = block.mean(axis=0)
-        sd = block.std(axis=0, ddof=1)
-        return np.asarray(np.divide(mu, sd, out=np.zeros_like(mu), where=sd > 0))
+        if objective is None:
+            mu = block.mean(axis=0) - risk_free_rate_per_period
+            sd = block.std(axis=0, ddof=1)
+            return np.asarray(np.divide(mu, sd, out=np.zeros_like(mu), where=sd > 0))
+        vals = np.array(
+            [objective(pd.Series(block[:, j])) for j in range(block.shape[1])], dtype=float
+        )
+        vals[np.isnan(vals)] = -np.inf
+        return vals
 
     logits, oos_sr_best = [], []
     for combo in all_combos:
         is_rows = np.concatenate([blocks[b] for b in combo])
         oos_rows = np.concatenate([blocks[b] for b in range(n_blocks) if b not in combo])
-        best = int(np.argmax(_sharpe(m[is_rows])))
-        oos_sr = _sharpe(m[oos_rows])
+        best = int(np.argmax(_score(m[is_rows])))
+        oos_sr = _score(m[oos_rows])
         # OOS 상대순위 ω ∈ (0,1): 1 이면 OOS 에서도 1등
         omega = (stats.rankdata(oos_sr)[best]) / (n_cfg + 1.0)
         logits.append(np.log(omega / (1.0 - omega)))
@@ -188,7 +263,7 @@ def probability_of_backtest_overfitting(
 
     logits_arr = np.asarray(logits)
     return PBOResult(
-        pbo=float((logits_arr < 0).mean()),
+        pbo=float((logits_arr <= 0).mean()),  # OF-3: 중앙(λ = 0)은 과적합 쪽
         logits=logits_arr,
         n_splits=len(all_combos),
         oos_sharpe_of_is_best=np.asarray(oos_sr_best),
