@@ -23,9 +23,7 @@ Closes #
 
 ## 체크리스트
 
-- [ ] `make lint` 통과
-- [ ] `make typecheck` 통과
-- [ ] `make test` 통과
+- [ ] `make ci` 통과 (lint · typecheck · 테스트(커버리지 하한) · build — CI 와 같은 관문)
 - [ ] 관련 테스트 추가 또는 기존 테스트 업데이트
 - [ ] 필요한 경우 문서(README, docstring) 업데이트
 

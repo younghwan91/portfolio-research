@@ -47,7 +47,9 @@ make test-one T=tests/test_config.py::TestAllocationConfig::test_default_validat
 # Code quality
 make lint              # ruff check + ruff format --check
 make format            # ruff (auto-fix lint + format)
-make typecheck         # mypy src/
+make typecheck         # mypy src/ scripts/ + run.py
+make build             # uv build + twine check + wheel install smoke test
+make ci                # every CI gate, same order as .github/workflows/ci.yml
 
 # Cleanup
 make clean             # removes __pycache__, .coverage, htmlcov/, dist/, *.db

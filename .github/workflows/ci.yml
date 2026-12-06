@@ -6,10 +6,22 @@ on:
   pull_request:
     branches: [main]
 
+# 이 워크플로는 읽기만 한다. 토큰 권한을 최소로 둔다 — 잡이 따로 늘리지 않는 한
+# 서드파티 액션이 저장소에 쓸 수 없다.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# 액션은 커밋 SHA 로 고정한다(태그는 옮겨질 수 있다). 주석의 버전은 dependabot
+# (github-actions 생태계)이 SHA 와 함께 올린다.
+#
+# 의존성 설치는 `uv sync --locked` — uv.lock 이 pyproject.toml 과 어긋나면 조용히
+# 다시 잠그지 않고 실패한다. CI 가 잠금 파일에 없는 버전으로 통과하는 일을 막는다.
+#
+# `make ci` 가 이 잡들을 로컬에서 같은 순서로 돈다. 여기를 고치면 Makefile 도 고친다.
 jobs:
   # 로컬 pre-commit 훅은 `git clone` 한 순간 사라진다 — 실제로 이 저장소가
   # 그렇게 잃었고, 비공개 전략 설정 차단 룰이 몇 달간 꺼진 채로 있었다.
@@ -17,20 +29,21 @@ jobs:
   pre-commit:
     name: Pre-commit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install dev dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
 
       - name: pre-commit (전체 파일)
         run: uv run pre-commit run --all-files --show-diff-on-failure
@@ -38,44 +51,46 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install dev dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
 
       - name: ruff lint
-        run: uv run ruff check src/ tests/ scripts/
+        run: uv run ruff check src/ tests/ scripts/ run.py
 
       - name: ruff format check
-        run: uv run ruff format --check src/ tests/ scripts/
+        run: uv run ruff format --check src/ tests/ scripts/ run.py
 
   typecheck:
     name: Type Check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install dev dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
 
       # 트리 전체를 엄격하게 막는다. CLAUDE.md 의 "신규 함수에는 타입 힌트가
       # 필수" 규칙이 실제로 강제되는 지점이다. 구 VAA 코드의 63건은 2026-10-05 에
@@ -92,33 +107,68 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+    # uv 는 setup-python 이 아니라 .python-version(3.13)을 따른다. 고정하지 않으면 네 칸
+    # 모두 3.13 으로 돈다 — 2026-12-07 까지 실제로 그랬다.
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
 
+      - name: Check interpreter matches the matrix
+        run: >-
+          uv run python -c "import sys; v = '${{ matrix.python-version }}';
+          assert sys.version.startswith(v + '.'), (v, sys.version); print(sys.version)"
+
+      # 커버리지 하한 65% — 2026-12-07 실측 69%(브랜치 포함). 하한은 여기와 `make ci` 에만
+      # 둔다. pyproject 에 두면 `make test-one` 이 테스트 하나로 전체 하한에 걸려 실패한다.
       - name: Run tests
-        run: uv run pytest tests/ -v --cov=src/opt_portfolio --cov-report=xml --cov-report=html --cov-report=term-missing
+        run: uv run pytest tests/ -v --cov=src/opt_portfolio --cov-report=xml --cov-report=html --cov-report=term-missing --cov-fail-under=65
 
       - name: Upload coverage report
         if: matrix.python-version == '3.12'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: htmlcov/
           retention-days: 7
+
+  # 테스트는 편집 가능 설치로 돈다 — wheel 에서 모듈이 빠지거나 [project.scripts] 가
+  # 틀려도 테스트는 통과한다. 여기서 sdist·wheel 을 실제로 만들고, 메타데이터를
+  # 검사하고, 깨끗한 venv 에 wheel 을 깔아 콘솔 스크립트가 뜨는지 본다.
+  build:
+    name: Build & install check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+
+      - name: Build sdist + wheel
+        run: uv build
+
+      - name: Check package metadata (twine)
+        run: uvx twine check --strict dist/*.whl dist/*.tar.gz
+
+      - name: Install wheel in a clean venv and start console scripts
+        run: sh scripts/check_wheel.sh dist
