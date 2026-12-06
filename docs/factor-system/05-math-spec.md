@@ -134,10 +134,9 @@ Sharpe = mean(r − rf/ann) / std(r, ddof=1) × √ann        rf = constants.RIS
 ### 지표 규약 — Sortino · MDD · Calmar (프로젝트 전역)
 
 새 코드와 보고서는 아래 정의를 따른다. 엔진 `BacktestResult.stats`(#113), 가격 팩터
-`DownsideStd`(#107), `analysis/metrics.py`·`analysis/risk.py` 는 옮겼다. 예외는 하나 —
-`RiskAnalyzer.calculate_max_drawdown` 은 레거시 VAA(`BacktestResult` 의 Calmar, 시각화)가
-양수를 전제해 양수로 남긴다. `walkforward.annualized_calmar` 와 `report.py` 낙폭 그림은
-옮기는 중이다(원장 WF-11·RP-14 행).
+`DownsideStd`(#107), `analysis/metrics.py`·`analysis/risk.py`, `walkforward.annualized_calmar`(#116),
+`report.py` 낙폭 그림(#118)은 옮겼다. 예외는 하나 — `RiskAnalyzer.calculate_max_drawdown` 은
+레거시 VAA(`BacktestResult` 의 Calmar, 시각화)가 양수를 전제해 양수로 남긴다.
 
 ```
 r_t   : 기간 수익률, t = 1..T          ann : 연간 관측 수 (일별 252, 월별 12)
