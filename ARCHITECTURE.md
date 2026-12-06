@@ -84,9 +84,10 @@ flowchart LR
 2. **Normalise and validate.** `normalize_columns(df, "sharadar")` renames vendor
    columns to the `schema.FIELDS` names (`data/schema.py`). `validate_pit_frame()`
    (`data/provider.py`) rejects any frame that breaks the PIT contract. It runs on
-   fundamentals, institutions and insiders. The CSV fundamentals reader
-   (`_csv_fundamentals`) drops `datekey < reportperiod` rows when they are ≤1% of the
-   chunk, logs them, and raises when they are more than that. DAILY `mcap`/`ev` are
+   fundamentals, institutions and insiders. Both the API and bulk-CSV paths apply one
+   rule, `drop_pit_violations()` (`data/provider.py`): rows that break PIT (including a
+   missing `datekey`) are dropped with a warning while they stay ≤1% of the whole run,
+   and loading stops once they exceed that. DAILY `mcap`/`ev` are
    multiplied by 1e6 (the vendor sends millions of dollars).
 3. **Store.** `PITStore` (`data/store.py`) uses `upsert_fundamentals` /
    `upsert_institutions` / `upsert_insiders` / `upsert_estimates` / `upsert_prices` /
