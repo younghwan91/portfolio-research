@@ -13,7 +13,7 @@ HEADER = "ticker,date,open,high,low,close,volume,closeadj,closeunadj,lastupdated
 
 def _make_zip(tmp_path: Path, rows: list[str]) -> Path:
     csv = tmp_path / "funds.csv"
-    csv.write_text("\n".join([HEADER, *rows]) + "\n")
+    csv.write_text("\n".join([HEADER, *rows]) + "\n", encoding="utf-8")
     zp = tmp_path / "funds.csv.zip"
     with zipfile.ZipFile(zp, "w") as zf:
         zf.write(csv, arcname="funds.csv")

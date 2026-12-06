@@ -131,6 +131,6 @@ def read_oos_returns(path: str | Path) -> pd.Series:
     Returns:
         날짜순으로 정렬한 float 일별 수익률. 인덱스는 시간대 없는 DatetimeIndex.
     """
-    raw = json.loads(Path(path).read_text())
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
     index = pd.DatetimeIndex([pd.Timestamp(int(key), unit=OOS_KEY_UNIT) for key in raw])
     return pd.Series(list(raw.values()), index=index, dtype=float).sort_index()

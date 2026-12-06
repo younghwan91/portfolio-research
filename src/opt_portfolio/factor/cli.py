@@ -259,7 +259,7 @@ def _read_ticker_file(path: Path) -> list[str]:
             raise SystemExit(f"{path} 에 'ticker' 컬럼이 없습니다: {list(frame.columns)[:8]}")
         names = frame["ticker"].dropna().astype(str)
     else:
-        names = pd.Series(re.split(r"[,\s]+", path.read_text()))
+        names = pd.Series(re.split(r"[,\s]+", path.read_text(encoding="utf-8")))
     out = sorted({t.strip().upper() for t in names if t and t.strip()})
     if not out:
         raise SystemExit(f"유니버스 파일이 비었습니다: {path}")
@@ -538,7 +538,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         universe_avg=universe_avg,
     )
     out = Path(args.out)
-    out.write_text(html)
+    out.write_text(html, encoding="utf-8")
     print(f"티어시트 저장: {out}  ({out.stat().st_size / 1024:.0f} KB)")
     return 0
 
