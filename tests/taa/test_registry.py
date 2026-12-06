@@ -62,6 +62,29 @@ class TestRegistry:
         assert MA_OVERLAY <= set(REGISTERED)
         assert TRANCHE <= set(REGISTERED)
 
+    def test_variants_live_on_the_spec(self) -> None:
+        """TR-3 회귀: 오버레이·트랜치는 스펙 필드다 — 구성 9 는 둘 다 가진다.
+
+        이름 집합 디스패치는 구성 9 가 구성 8 의 복제본이 된 결함의 구조적 원인이었다.
+        `MA_OVERLAY`·`TRANCHE` 는 이제 스펙에서 유도한 요약이다.
+        """
+        assert MA_OVERLAY == {"baa_agg_ma", "baa_bal_ma", "baa_bal_ma_tranche"}
+        assert TRANCHE == {"baa_bal_tranche", "baa_bal_ma_tranche"}
+        both = REGISTERED["baa_bal_ma_tranche"]
+        assert both.ma_overlay and both.n_tranches == 4
+        assert not REGISTERED["baa_bal"].ma_overlay
+        assert REGISTERED["baa_bal"].n_tranches == 1
+
+    def test_variants_share_the_base_selection_rules(self) -> None:
+        """변형은 오버레이·트랜치 필드만 다르다 — 나머지 선언이 같아야 비교가 성립한다."""
+        base = REGISTERED["baa_bal"]
+        for name in ("baa_bal_ma", "baa_bal_tranche", "baa_bal_ma_tranche"):
+            variant = REGISTERED[name]
+            assert variant.tickers() == base.tickers()
+            assert variant.offensive == base.offensive
+            assert variant.top_n_offensive == base.top_n_offensive
+            assert variant.top_n_defensive == base.top_n_defensive
+
     def test_static_baseline_has_no_signals(self) -> None:
         assert REGISTERED["static_60_40"].static_weights == {"SPY": 0.6, "IEF": 0.4}
         assert REGISTERED["spy"].static_weights == {"SPY": 1.0}

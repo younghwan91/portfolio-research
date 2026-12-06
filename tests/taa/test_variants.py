@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import dataclasses
+import logging
 from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import opt_portfolio.taa.backtest as bt_mod
 from opt_portfolio.taa.backtest import (
+    CASH_LABEL,
     BacktestOutput,
     _build_tranche_sleeves,
     run_backtest,
+    run_spec,
     run_with_ma_overlay,
     run_with_tranches,
 )
@@ -97,7 +102,74 @@ def _dual_asset_noisy(seed: int = 27, noise: float = 5.0) -> pd.DataFrame:
     return pd.DataFrame({"A": a, "B": b}, index=idx)
 
 
+def _dip_and_recover() -> pd.DataFrame:
+    """16개월 상승 → 8개월 하락 → 16개월 반등. 이평 오버레이가 현금으로 갔다가 돌아온다."""
+    up = np.linspace(100, 200, 16 * 21)
+    down = np.linspace(200, 120, 8 * 21)
+    rebound = np.linspace(120, 260, 16 * 21)
+    px = np.concatenate([up, down, rebound])
+    idx = pd.date_range("2010-01-01", periods=len(px), freq="B")
+    return pd.DataFrame({"SPY": px, "IEF": np.full(len(px), 100.0)}, index=idx)
+
+
+def _always_up() -> pd.DataFrame:
+    """처음부터 끝까지 오르기만 한다 — 이평 오버레이가 한 번도 현금으로 가면 안 된다."""
+    n = 40 * 21
+    idx = pd.date_range("2010-01-01", periods=n, freq="B")
+    return pd.DataFrame({"SPY": np.linspace(100, 300, n), "IEF": np.full(n, 100.0)}, index=idx)
+
+
 class TestMaOverlay:
+    def test_switching_to_and_from_cash_pays_full_turnover(self) -> None:
+        """A 1-12 회귀: 현금 전환·복귀는 전량 매매다 — 각각 회전 1 의 비용을 문다.
+
+        예전 구현은 계산을 끝낸 수익을 현금 달에 0 으로 덮어써서 전환 비용이 없었고
+        (현금 첫 달 수익이 정확히 0), 복귀 달 회전도 "현금 직전 비중 → 복귀 비중" 으로
+        세어 0 이었다.
+        """
+        daily = _dip_and_recover()
+        free = run_with_ma_overlay(SPEC, daily, cost_bps=0.0)
+        costly = run_with_ma_overlay(SPEC, daily, cost_bps=100.0)
+
+        cash = (costly.selections == CASH_LABEL).to_numpy()
+        prev = np.r_[False, cash[:-1]]
+        entering = cash & ~prev
+        leaving = ~cash & prev
+        assert entering.any() and leaving.any()
+
+        gap = (free.returns - costly.returns).to_numpy()
+        np.testing.assert_allclose(gap[entering], 0.01)  # 전량 매도
+        np.testing.assert_allclose(gap[leaving], 0.01)  # 전량 매수
+        np.testing.assert_allclose(gap[cash & prev], 0.0, atol=1e-15)  # 현금 유지는 무비용
+
+    def test_overlay_cash_months_count_as_defensive(self) -> None:
+        """TB-6 회귀: 오버레이 현금 달도 방어 비율에 들어간다 (예전엔 base 값 그대로)."""
+        daily = _dip_and_recover()
+        plain = run_backtest(SPEC, daily, cost_bps=0.0)
+        overlaid = run_with_ma_overlay(SPEC, daily, cost_bps=0.0)
+
+        cash = overlaid.selections == CASH_LABEL
+        assert plain.defensive_ratio == 0.0
+        assert (overlaid.defensive_by_month[cash] == 1.0).all()
+        assert overlaid.defensive_ratio == pytest.approx(float(cash.mean()))
+
+    def test_one_missing_benchmark_day_does_not_force_cash(self) -> None:
+        """TB-4 회귀: 벤치마크 결측 하루가 약 200 거래일을 현금으로 만들면 안 된다.
+
+        예전 구현은 합집합 달력 위에서 `rolling(min_periods=200)` 을 돌려 결측 하루가
+        이후 200 행의 이평을 NaN 으로 만들었고, `close > NaN` 이 False 라 그 구간이
+        경고 없이 현금이었다. 월 중간의 결측이라 월말가·실현 수익은 그대로다.
+        """
+        daily = _always_up()
+        idx = daily.index
+        daily.loc[idx[(idx.year == 2011) & (idx.month == 6)][10], "SPY"] = np.nan
+
+        plain = run_backtest(SPEC, daily, cost_bps=0.0)
+        overlaid = run_with_ma_overlay(SPEC, daily, cost_bps=0.0)
+
+        assert not (overlaid.selections == CASH_LABEL).any()
+        pd.testing.assert_series_equal(plain.returns, overlaid.returns)
+
     def test_overlay_reduces_drawdown_in_a_crash(self) -> None:
         daily = _crash_then_recover()
         plain = run_backtest(SPEC, daily, cost_bps=0.0)
@@ -109,9 +181,7 @@ class TestMaOverlay:
         assert mdd(overlaid.equity) > mdd(plain.equity)
 
     def test_overlay_is_flat_when_always_above_ma(self) -> None:
-        n = 40 * 21
-        idx = pd.date_range("2010-01-01", periods=n, freq="B")
-        daily = pd.DataFrame({"SPY": np.linspace(100, 300, n), "IEF": np.full(n, 100.0)}, index=idx)
+        daily = _always_up()
         plain = run_backtest(SPEC, daily, cost_bps=0.0)
         overlaid = run_with_ma_overlay(SPEC, daily, cost_bps=0.0)
 
@@ -171,6 +241,68 @@ class TestTranches:
         spread = run_with_tranches(SPEC, daily, cost_bps=0.0)
 
         assert spread.returns.index.equals(plain.returns.index)
+
+    def test_late_sleeves_trim_the_window_with_a_log_and_entry_follows(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """TB-7 회귀: 슬리브 교집합으로 잘린 행은 로그로 남고, 진입 시점은 공통 구간을 따른다.
+
+        데이터가 1월 말 닷새로 시작하면 오프셋 5·10·15 슬리브는 1월이 통째로 비어
+        한 달 늦게 시작한다. 예전에는 잘린 행을 로그하지 않았고, 진입 시점을 슬리브 0
+        에서 가져와 원금과 첫 수익 사이가 두 달로 벌어졌다.
+        """
+        caplog.set_level(logging.INFO, logger="opt_portfolio.taa.backtest")
+        n = 40 * 21
+        idx = pd.date_range("2010-01-25", periods=n, freq="B")
+        daily = pd.DataFrame({"SPY": np.linspace(100, 300, n), "IEF": np.full(n, 100.0)}, index=idx)
+
+        plain = run_backtest(SPEC, daily, cost_bps=0.0)
+        spread = run_with_tranches(SPEC, daily, cost_bps=0.0)
+
+        assert len(spread.returns) == len(plain.returns) - 1
+        assert "슬리브 공통 구간" in caplog.text
+        assert spread.equity.index[0] == spread.returns.index[0] - pd.offsets.MonthEnd(1)
+
+    def test_non_positive_tranche_count_raises(self) -> None:
+        with pytest.raises(ValueError, match="n_tranches"):
+            run_with_tranches(SPEC, _crash_then_recover(), n_tranches=0)
+
+
+class TestRunSpec:
+    """TR-3 회귀: 변형은 이름 집합이 아니라 스펙 필드로 디스패치된다.
+
+    트랜치와 이평을 함께 요구하는 스펙이 트랜치만 받으면 구성 9 가 구성 8 의
+    복제본이 된다(`docs/taa/01-results.md` §4-3). 디스패치가 스펙 필드를 읽으므로
+    이름 목록·`if` 순서와 무관하게 둘 다 적용되는지 확인한다.
+    """
+
+    def test_dispatch_follows_spec_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        def _fake(kind: str) -> Callable[..., str]:
+            def run(spec: StrategySpec, daily: object, **kw: object) -> str:
+                calls.append((kind, kw))
+                return kind
+
+            return run
+
+        monkeypatch.setattr(bt_mod, "run_backtest", _fake("plain"))
+        monkeypatch.setattr(bt_mod, "run_with_ma_overlay", _fake("ma"))
+        monkeypatch.setattr(bt_mod, "run_with_tranches", _fake("tranche"))
+
+        plain = dataclasses.replace(SPEC, name="p")
+        ma = dataclasses.replace(SPEC, name="m", ma_overlay=True)
+        tranche = dataclasses.replace(SPEC, name="t", n_tranches=4)
+        both = dataclasses.replace(SPEC, name="b", ma_overlay=True, n_tranches=4)
+
+        daily = pd.DataFrame()
+        assert run_spec(plain, daily) == "plain"
+        assert run_spec(ma, daily) == "ma"
+        assert run_spec(tranche, daily) == "tranche"
+        assert calls[-1][1]["ma_overlay"] is False
+        assert run_spec(both, daily) == "tranche"
+        assert calls[-1][1]["ma_overlay"] is True
+        assert calls[-1][1]["n_tranches"] == 4
 
 
 class TestTrancheSleeveCorrelation:
