@@ -199,6 +199,7 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 | [Research Journal](docs/journal/README.md) | Full trail of 20+ rejected candidates and PBO fixes |
 | [Factor System Specs](docs/factor-system/) | Design specs, data contract, walk-forward math, experiment log (Korean) |
 | [Rules & Constraints](docs/rules.md) | Absolute rules and known constraints (Korean) |
+| [Roadmap](ROADMAP.md) | What comes next: remaining audit fixes, blocked items, keyless use and PyPI packaging |
 
 ## More from the same author
 
