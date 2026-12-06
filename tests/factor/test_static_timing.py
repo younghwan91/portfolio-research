@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -68,6 +70,29 @@ class TestMomentumExposure:
         with pytest.raises(AttributeError):
             momentum_exposure([1.0, 2.0, 3.0], ma_days=2)  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("reentry", [0, 2])
+    def test_interior_nan_carries_previous_state(
+        self, reentry: int, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """리뷰 TM-2: 중간 NaN 하나가 ma_days 행 동안 노출을 1.0 으로 강제하면 안 된다."""
+        values = list(np.linspace(100.0, 50.0, 30))  # 꾸준한 하락 — 워밍업 뒤 0
+        clean = momentum_exposure(_series(values), ma_days=5, reentry_days=reentry)
+        values[15] = float("nan")
+        with caplog.at_level(logging.WARNING, logger="opt_portfolio.factor.backtest.timing"):
+            gapped = momentum_exposure(_series(values), ma_days=5, reentry_days=reentry)
+
+        assert (clean.iloc[4:] == 0.0).all()
+        # 옛 구현은 idx 15~19 가 1.0 (rolling 창 NaN → 워밍업 취급)
+        assert (gapped.iloc[4:] == 0.0).all()
+        assert "결측 1일" in caplog.text
+
+    def test_leading_and_trailing_nan(self) -> None:
+        close = _series([np.nan, np.nan, 1.0, 2.0, 3.0, 1.0, np.nan])
+        out = momentum_exposure(close, ma_days=2)
+        # 관측 1,2,3,1 → 2일 이평 [nan, 1.5, 2.5, 2] → [1, 1, 1, 0]
+        # 앞 NaN 은 워밍업 1.0, 끝 NaN 은 직전 판정 0.0
+        assert out.tolist() == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+
 
 class TestMacroExposure:
     def test_no_signals_rejected(self) -> None:
@@ -88,21 +113,38 @@ class TestMacroExposure:
         out = macro_exposure({"x": pd.Series([True, False], index=idx)}, reduction=0.0)
         assert out.tolist() == pytest.approx([0.0, 1.0])
 
-    def test_misaligned_signals_treat_gaps_as_inactive(self) -> None:
+    def test_misaligned_signals_treat_gaps_as_risk(self, caplog: pytest.LogCaptureFixture) -> None:
+        """리뷰 TM-4: 모르는 날을 '위험 없음'으로 채우면 낙관 쪽이다 — 위험으로 본다."""
         d = pd.date_range("2024-01-31", periods=3, freq="ME")
         signals = {
             "a": pd.Series([True, True], index=d[:2]),
             "b": pd.Series([True, False], index=d[1:]),
         }
-        out = macro_exposure(signals, reduction=0.5)
+        with caplog.at_level(logging.WARNING, logger="opt_portfolio.factor.backtest.timing"):
+            out = macro_exposure(signals, reduction=0.5)
         assert list(out.index) == list(d)
-        assert [float(v) for v in out] == pytest.approx([0.5, 0.25, 1.0])
+        # 1월: a=T, b=결측(위험) → 0.25 / 2월: T, T → 0.25 / 3월: a=결측(위험), b=F → 0.5
+        assert [float(v) for v in out] == pytest.approx([0.25, 0.25, 0.5])
+        assert "2칸" in caplog.text
+
+    @pytest.mark.parametrize("reduction", [-0.1, 1.5])
+    def test_reduction_outside_unit_interval_rejected(self, reduction: float) -> None:
+        idx = pd.date_range("2024-01-31", periods=2, freq="ME")
+        with pytest.raises(ValueError, match="reduction"):
+            macro_exposure({"x": pd.Series([True, False], index=idx)}, reduction=reduction)
 
 
 class TestCombineExposures:
-    def test_single_exposure_is_clipped(self) -> None:
-        out = combine_exposures(_series([1.5, -0.2, 0.4]))
-        assert out.tolist() == pytest.approx([1.0, 0.0, 0.4])
+    """D-3: `combine_exposures` 가 유일한 결합 규칙 — 곱, 결측 1.0, 클립 없음, 음수 거부."""
+
+    def test_single_exposure_passes_through_unclipped(self) -> None:
+        # 옛 구현은 [0, 1] 로 클립해 vol_max_exposure > 1 의 레버리지를 조용히 잘랐다
+        out = combine_exposures(_series([1.5, 0.0, 0.4]))
+        assert out.tolist() == pytest.approx([1.5, 0.0, 0.4])
+
+    def test_negative_exposure_rejected(self) -> None:
+        with pytest.raises(ValueError, match="0 이상"):
+            combine_exposures(_series([1.0, -0.2, 0.4]))
 
     def test_product_of_overlays(self) -> None:
         a = _series([1.0, 0.5, 0.0])
@@ -115,12 +157,49 @@ class TestCombineExposures:
         out = combine_exposures(full, partial)
         assert out.tolist() == pytest.approx([0.1, 0.5, 0.5])
 
+    def test_matches_operational_pipeline_formula(self) -> None:
+        """운용 경로(`pipeline.FactorPipeline.exposure`)의 현재 식과 같다 — 옮겨도 숫자 불변."""
+        rng = np.random.default_rng(3)
+        bench = _series(list(100 * np.exp(np.cumsum(rng.normal(0, 0.003, 300)))))
+        timing = momentum_exposure(bench, ma_days=50, reentry_days=3)
+        vol = volatility_target_exposure(
+            bench.pct_change(), target_vol=0.1, window=20, max_exposure=1.5
+        )
+        pipeline_formula = timing * vol.reindex(timing.index).fillna(1.0)
+        pd.testing.assert_series_equal(
+            combine_exposures(timing, vol), pipeline_formula, check_names=False, check_freq=False
+        )
+        assert vol.max() > 1.0  # 레버리지 구간이 실제로 있어 클립 차이를 잡는다
+
     def test_no_exposures_rejected(self) -> None:
-        with pytest.raises(IndexError):
+        with pytest.raises(ValueError, match="익스포저"):
             combine_exposures()
 
 
 class TestVolatilityTargetEdges:
+    def test_warmup_respects_bounds(self) -> None:
+        """리뷰 TM-3: 워밍업 중립값도 [min, max] 안이다 (옛 구현은 클립 뒤 1.0 을 채웠다)."""
+        rng = np.random.default_rng(9)
+        returns = _series(list(rng.normal(0, 0.05, 20)))
+        capped = volatility_target_exposure(returns, window=10, max_exposure=0.6)
+        floored = volatility_target_exposure(returns, window=10, min_exposure=1.2, max_exposure=2.0)
+        assert capped.iloc[:9].tolist() == [0.6] * 9
+        assert floored.iloc[:9].tolist() == [1.2] * 9
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"target_vol": 0.0}, "target_vol"),
+            ({"target_vol": -0.1}, "target_vol"),
+            ({"window": 1}, "window"),
+            ({"min_exposure": -0.1}, "min_exposure"),
+            ({"min_exposure": 0.8, "max_exposure": 0.5}, "min_exposure"),
+        ],
+    )
+    def test_invalid_arguments_rejected(self, kwargs: dict[str, float], match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            volatility_target_exposure(_series([0.01, -0.01] * 10), **kwargs)
+
     def test_zero_volatility_is_neutral_not_max(self) -> None:
         # 실현변동성 0 → 비율이 발산하므로 NaN 처리 후 중립 1.0 (상한 2.0 이 아니다)
         out = volatility_target_exposure(_series([0.0] * 30), window=5, max_exposure=2.0)
