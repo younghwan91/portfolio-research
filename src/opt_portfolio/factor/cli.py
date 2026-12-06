@@ -1028,6 +1028,10 @@ def cmd_pbo(args: argparse.Namespace) -> int:
 
     Returns:
         종료 코드 0. PBO 관문 실패도 0 이다 — 판정은 출력으로만 알린다.
+
+    Raises:
+        SystemExit: 격자가 `MAX_GRID_POINTS` 를 넘거나 `--grid-steps` 가 1 미만일 때 —
+            패널을 만들기 전에 한 줄 메시지로 멈춘다.
     """
     from opt_portfolio.factor.optimize.search import grid_params
     from opt_portfolio.factor.optimize.walkforward import OBJECTIVES
@@ -1036,8 +1040,12 @@ def cmd_pbo(args: argparse.Namespace) -> int:
         probability_of_backtest_overfitting,
     )
 
-    pipeline, config = _pipeline(args)
     space = load_space(args.space)
+    try:
+        candidates = grid_params(space, args.grid_steps)
+    except ValueError as exc:
+        raise SystemExit(f"pbo 탐색 공간 오류: {exc}") from exc
+    pipeline, config = _pipeline(args)
     evaluate = pipeline.evaluator(config)
     calendar = pd.DatetimeIndex(pipeline.close.index)
     start, end = calendar[0], calendar[-1]
@@ -1051,7 +1059,6 @@ def cmd_pbo(args: argparse.Namespace) -> int:
             "    선택 자체의 과적합은 이 PBO 에 들어가지 않는다 (파라미터 선택만 잰다)."
         )
 
-    candidates = grid_params(space, args.grid_steps)
     print(f"탐색 조합 {len(candidates)}개 — 전 구간 {start.date()} ~ {end.date()}")
     columns = {}
     for i, params in enumerate(candidates, 1):
@@ -1089,6 +1096,35 @@ def cmd_pbo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_optimize_args(args: argparse.Namespace, space: ParamSpace) -> None:
+    """optimize 인자를 패널을 만들기 전에 검사한다 — 몇 분짜리 적재 뒤 트레이스백 대신.
+
+    `run_walk_forward` 가 거절하는 입력을 같은 함수로 미리 확인한다 (규칙을 복제하지
+    않는다): 월 단위로 나눠떨어지지 않는 연수(`--min-train-years 1.3` = 15.6개월),
+    `MAX_GRID_POINTS` 를 넘는 grid 격자, 1 미만의 `--ensemble`.
+
+    Args:
+        args: 파싱된 인자. `min_train_years`·`train_window`·`method`·`ensemble` 을 읽는다.
+        space: 탐색 공간.
+
+    Raises:
+        SystemExit: 위 조건 중 하나라도 어길 때 — 원인 한 줄.
+    """
+    from opt_portfolio.factor.optimize.search import grid_params
+    from opt_portfolio.factor.optimize.walkforward import _years_to_months
+
+    try:
+        _years_to_months(args.min_train_years, "--min-train-years")
+        if args.train_window is not None:
+            _years_to_months(args.train_window, "--train-window")
+        if args.method == "grid":
+            grid_params(space)  # run_walk_forward 와 같은 기본 단계 수
+        if args.ensemble < 1:
+            raise ValueError(f"--ensemble 은 1 이상이어야 합니다: {args.ensemble}")
+    except ValueError as exc:
+        raise SystemExit(f"optimize 인자 오류: {exc}") from exc
+
+
 def cmd_optimize(args: argparse.Namespace) -> int:
     """`optimize` — walk-forward PO 를 돌려 OOS 성과를 출력한다 (공식 성과 경로).
 
@@ -1100,12 +1136,16 @@ def cmd_optimize(args: argparse.Namespace) -> int:
 
     Returns:
         종료 코드 0.
+
+    Raises:
+        SystemExit: 인자가 walk-forward 규칙에 맞지 않을 때 (`_check_optimize_args`).
     """
     from opt_portfolio.factor.optimize.walkforward import OBJECTIVES, run_walk_forward
     from opt_portfolio.factor.research.overfitting import DSR_GATE_THRESHOLD
 
-    pipeline, config = _pipeline(args)
     space = load_space(args.space)
+    _check_optimize_args(args, space)
+    pipeline, config = _pipeline(args)
     result = run_walk_forward(
         pipeline.evaluator(config),
         space,

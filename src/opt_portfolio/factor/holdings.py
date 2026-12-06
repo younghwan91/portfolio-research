@@ -23,6 +23,8 @@ from opt_portfolio.factor.backtest.engine import (
     BacktestConfig,
     _select,
     _weights_for,
+    band_rank,
+    close_to_close_returns,
     select_with_band,
 )
 from opt_portfolio.factor.io_schema import (
@@ -222,7 +224,9 @@ def current_holdings(
         mask = universe.iloc[[u_pos]].set_axis(pd.DatetimeIndex([trade_date]))
 
     # 엔진(`run_backtest`)과 같은 후보 풀 — n 만 뽑으면 밴드 안 보유 종목이 잘린다.
-    pool_size = max(bt.n_stocks, int(bt.n_stocks * bt.hold_multiple))
+    # 풀 크기와 밴드 폭은 같은 반올림 규칙(`band_rank`)이다 (EN-9: `int()` 내림이면
+    # n=9, ×1.5 에서 풀 13·밴드 14 라 밴드 안 14위 보유 종목이 풀에서 잘렸다).
+    pool_size = max(bt.n_stocks, band_rank(bt.n_stocks, bt.hold_multiple))
     pool = _select(latest, close, mask, trade_date, pool_size)
     if pool.empty:
         return pd.DataFrame(columns=list(HOLDINGS_COLUMNS))
@@ -230,9 +234,12 @@ def current_holdings(
     selected = select_with_band(pool, incumbents, bt.n_stocks, bt.hold_multiple)
     names = selected.index
 
-    # 엔진은 전 구간 `close.pct_change(fill_method=None)` 에서 신호일까지 꼬리
-    # cov_window 행을 쓴다. 선정 종목·꼬리 구간만 잘라 같은 값을 만든다.
-    rets = close.loc[:trade_date, names].tail(bt.cov_window + 1).pct_change(fill_method=None)
+    # 엔진은 전 구간 `close_to_close_returns(close)` 에서 신호일까지 꼬리 cov_window
+    # 행을 쓴다. 이 수익률은 공백 뒤 재개일을 마지막 관측가 대비로 재므로(A 1-13) 꼬리만
+    # 잘라 계산하면 창 첫 행이 달라질 수 있다 — 선정 종목의 신호일까지 전 이력으로 잰다.
+    # 공분산 퇴화(DegenerateCovarianceError)·짧은 창의 동일가중 폴백은 `_weights_for`
+    # 안에서 엔진과 같이 일어난다.
+    rets = close_to_close_returns(close.loc[:trade_date, names])
     weights = _weights_for(selected, rets, market_caps, trade_date, bt, sectors).reindex(names)
     validate_target_weights(weights)
 

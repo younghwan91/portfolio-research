@@ -13,7 +13,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from opt_portfolio.factor.backtest.engine import BacktestConfig
+from opt_portfolio.factor.backtest.engine import (
+    BacktestConfig,
+    _weights_for,
+    close_to_close_returns,
+)
 from opt_portfolio.factor.holdings import (
     current_holdings,
     exposure_at,
@@ -211,7 +215,7 @@ class TestEngineParity:
     """
 
     @pytest.mark.parametrize("weighting", ["inverse_vol", "value"])
-    @pytest.mark.parametrize("hold_multiple", [1.0, 1.6])
+    @pytest.mark.parametrize("hold_multiple", [1.0, 1.5, 1.6])
     def test_matches_last_engine_rebalance(
         self, synth_pipeline: FactorPipeline, weighting: str, hold_multiple: float
     ) -> None:
@@ -249,6 +253,60 @@ class TestEngineParity:
         )
         # 과거 as_of 다 — 마지막 시총 행을 쓰면 value 비중이 달라진다 (A 1-7(e))
         assert last_date < synth_pipeline.close.index[-1]
+
+    def test_pool_size_follows_band_rank(self) -> None:
+        """EN-9: 풀을 `int()` 로 내림하면 n=3, ×1.5 에서 풀 4·밴드 5 라 5위 보유가 팔렸다."""
+        days = pd.bdate_range("2024-01-01", periods=5)
+        names = ["A", "B", "C", "D", "E", "F"]
+        scores = pd.DataFrame([[6.0, 5.0, 4.0, 3.0, 2.0, 1.0]], index=days[-1:], columns=names)
+        close = pd.DataFrame(10.0, index=days, columns=names)
+        config = BacktestConfig(n_stocks=3, weighting="equal", max_weight=0.5, hold_multiple=1.5)
+
+        held = current_holdings(scores, close, config=config, held=["E"])
+
+        assert sorted(held.index) == ["A", "B", "E"]
+
+    def test_gap_returns_match_engine(self) -> None:
+        """A 1-13: 공백 뒤 재개일 수익률을 엔진(`close_to_close_returns`)과 같이 잰다.
+
+        옛 holdings 는 `pct_change(fill_method=None)` 라 재개일을 NaN 으로 버려, 공분산
+        스킴의 비중이 같은 날 엔진 리밸런싱과 달랐다.
+        """
+        days = pd.bdate_range("2024-01-01", periods=150)
+        rng = np.random.default_rng(3)
+        close = pd.DataFrame(
+            100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.02, (150, 3)), axis=0)),
+            index=days,
+            columns=["A", "B", "C"],
+        )
+        close.iloc[140, 1] = np.nan  # B 하루 거래정지 → 141일이 재개일
+        scores = pd.DataFrame([[3.0, 2.0, 1.0]], index=days[-1:], columns=close.columns)
+        config = BacktestConfig(n_stocks=3, weighting="inverse_vol", max_weight=0.5)
+
+        held = current_holdings(scores, close, config=config)
+
+        selected = scores.iloc[-1]
+        expected = _weights_for(selected, close_to_close_returns(close), None, days[-1], config)
+        pd.testing.assert_series_equal(
+            held["weight"].sort_index(), expected.sort_index(), check_names=False, rtol=1e-12
+        )
+
+    def test_degenerate_covariance_falls_back_to_equal(self) -> None:
+        """A 1-10: 무변동 종목이 있으면 holdings 도 엔진처럼 동일가중으로 폴백한다."""
+        days = pd.bdate_range("2024-01-01", periods=100)
+        rng = np.random.default_rng(4)
+        close = pd.DataFrame(
+            100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.02, (100, 3)), axis=0)),
+            index=days,
+            columns=["A", "B", "C"],
+        )
+        close["C"] = 50.0  # 가격이 한 번도 안 움직인 종목 — 공분산이 정의되지 않는다
+        scores = pd.DataFrame([[3.0, 2.0, 1.0]], index=days[-1:], columns=close.columns)
+        config = BacktestConfig(n_stocks=3, weighting="risk_parity", max_weight=0.5)
+
+        held = current_holdings(scores, close, config=config)
+
+        assert held["weight"].to_numpy() == pytest.approx([1 / 3] * 3)
 
 
 class TestPriceFieldSelection:

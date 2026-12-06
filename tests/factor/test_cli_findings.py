@@ -323,6 +323,63 @@ class TestHoldingsCommand:
         assert "현금 60%" in cli._exposure_state(0.4)
 
 
+# ------------------------------------------------------------------ 입력 오류는 패널 전에
+
+
+def _no_pipeline(*_: object, **__: object) -> None:
+    raise AssertionError("인자 오류는 패널을 만들기 전에 드러나야 한다")
+
+
+def _space(tmp_path: Path, n_axes: int) -> str:
+    path = tmp_path / "space.json"
+    axes = {f"w_F{i}": ["float", 0.0, 1.0] for i in range(n_axes)}
+    path.write_text(json.dumps(axes), encoding="utf-8")
+    return str(path)
+
+
+class TestFailFast:
+    """G-optimize 가 거절하는 입력은 트레이스백이 아니라 한 줄 SystemExit 이다."""
+
+    def _optimize(self, tmp_path: Path, *extra: str) -> int:
+        argv = ["optimize", "--store", "s", "--config", "c.json", "--space", _space(tmp_path, 1)]
+        return cli.main([*argv, *extra])
+
+    @pytest.mark.parametrize(
+        ("flag", "value", "months"),
+        [("--min-train-years", "1.3", "15.6"), ("--train-window", "0.7", "8.4")],
+    )
+    def test_fractional_years_exit_cleanly(
+        self, tmp_path: Path, monkeypatch, flag: str, value: str, months: str
+    ) -> None:
+        """A 1-20: 월 단위로 나눠떨어지지 않는 연수는 몇 분짜리 적재 전에 멈춘다."""
+        monkeypatch.setattr(cli, "_pipeline", _no_pipeline)
+
+        with pytest.raises(SystemExit, match=f"{flag}={value} 는 {months}개월"):
+            self._optimize(tmp_path, flag, value)
+
+    def test_oversized_grid_exits_cleanly(self, tmp_path: Path, monkeypatch) -> None:
+        """격자가 MAX_GRID_POINTS 를 넘으면 (4^7 = 16384) 한 줄로 멈춘다 (G-optimize #116)."""
+        monkeypatch.setattr(cli, "_pipeline", _no_pipeline)
+        argv = ["optimize", "--store", "s", "--config", "c.json", "--method", "grid"]
+
+        with pytest.raises(SystemExit, match="상한"):
+            cli.main([*argv, "--space", _space(tmp_path, 7)])
+
+    def test_oversized_pbo_grid_exits_cleanly(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(cli, "_pipeline", _no_pipeline)
+        argv = ["pbo", "--store", "s", "--config", "c.json", "--space", _space(tmp_path, 7)]
+
+        with pytest.raises(SystemExit, match="pbo 탐색 공간 오류"):
+            cli.main(argv)
+
+    def test_zero_grid_steps_exits_cleanly(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(cli, "_pipeline", _no_pipeline)
+        argv = ["pbo", "--store", "s", "--config", "c.json", "--space", _space(tmp_path, 1)]
+
+        with pytest.raises(SystemExit, match="grid_steps"):
+            cli.main([*argv, "--grid-steps", "0"])
+
+
 # ------------------------------------------------------------------ pbo
 
 
