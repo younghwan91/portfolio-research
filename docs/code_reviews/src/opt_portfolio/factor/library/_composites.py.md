@@ -196,7 +196,7 @@ Z (거래일 × ticker)
 
 | 심각도 | 위치 | 내용 | AUDIT ID |
 |---|---|---|---|
-| High | `factor/library/_composites.py::altman_z_expr` | X3(EBIT/TA)·X5(매출/TA)가 `.ttm()` 없이 **한 분기** 플로우를 쓴다. 연간 값으로 보정된 판정 경계 `ALTMAN_DISTRESS=1.81` 과 기간이 맞지 않아 Z 가 체계적으로 낮게 나온다(예: 매출/자산 1.0, EBIT/자산 0.08 이면 ≈0.95 낮음). `universe/filters.py::build_universe` 의 부실 제외가 이 값을 쓰고 E안(`strategy_lean_timed.json`) 등 전략 설정 30개 전부와 `UniverseConfig` 기본값이 켜 두었으므로, **운용 후보의 유니버스가 의도보다 좁고 자산회전율이 높은 업종을 더 많이 뺀다.** 수정: `F.ebit.ttm()`·`F.revenue.ttm()` 로 바꾸고 제외 비율을 전후 비교한다. 게시 성과 수치가 바뀔 수 있다. (CM-1) | 신규 |
+| High | `factor/library/_composites.py::altman_z_expr` | X3(EBIT/TA)·X5(매출/TA)가 `.ttm()` 없이 **한 분기** 플로우를 쓴다. 연간 값으로 보정된 판정 경계 `ALTMAN_DISTRESS=1.81` 과 기간이 맞지 않아 Z 가 체계적으로 낮게 나온다(예: 매출/자산 1.0, EBIT/자산 0.08 이면 ≈0.95 낮음). `universe/filters.py::build_universe` 의 부실 제외가 이 값을 쓰고 E안(`strategy_lean_timed.json`) 등 전략 설정 30개 전부와 `UniverseConfig` 기본값이 켜 두었으므로, **운용 후보의 유니버스가 의도보다 좁고 자산회전율이 높은 업종을 더 많이 뺀다.** 수정: `F.ebit.ttm()`·`F.revenue.ttm()` 로 바꾸고 제외 비율을 전후 비교한다. 게시 성과 수치가 바뀔 수 있다. (CM-1) | 신규 — 수정됨(PR fix/pit-tail-altman-ttm, `tests/factor/test_altman_ttm.py`). 제외 비율 전후 비교는 실데이터로 아직 안 쟀다 |
 | Medium | `factor/library/_composites.py::piotroski_f_expr` | 7번 항목(신주발행 없음)이 코드상 분할 조정을 거치지 않는 `sharesbas` 의 4분기 차분을 쓴다. 벤더 값이 공시 당시 주식수라면 분할이 발행으로 읽힌다. 벤더 실측 필요. (CM-2, 원인은 `experimental.py` EX-1 과 같다) | 신규(EX-1 과 동일 원인, 중복 집계 안 함) |
 | Low | `factor/library/_composites.py::piotroski_f_expr` | 1·2번(ROA>0, CFO>0)과 9번(회전율)이 연간이 아닌 **한 분기** 값이다. 한 분기 적자·현금유출만으로 점수가 깎여 원 논문 F 보다 잡음이 크다. 스펙(`01-factor-spec.md` §3.6)은 기간을 정하지 않는다. (CM-3) | 신규 |
 | Low | `factor/library/_composites.py::altman_z_expr` | 제조업 원식을 비제조업(서비스·소프트웨어)에도 그대로 쓴다. 스펙 각주는 비제조업에 Z'' 가 필요하다고 적지만 유니버스는 금융주만 뺀다. (CM-4) | 신규 |

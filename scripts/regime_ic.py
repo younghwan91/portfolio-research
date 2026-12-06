@@ -50,9 +50,7 @@ print()
 panels = {}
 for name in FACTORS:
     try:
-        panels[name] = ctx.eval_daily(REGISTRY.get(name).scoring_expr()).reindex(
-            dates, method="ffill"
-        )
+        panels[name] = REGISTRY.get(name).score_panel(ctx, dates)
     except Exception as exc:  # noqa: BLE001
         print(f"  (건너뜀: {name} — {type(exc).__name__})")
 

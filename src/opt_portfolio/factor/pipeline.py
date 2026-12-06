@@ -34,7 +34,6 @@ from opt_portfolio.factor.backtest.timing import (
     volatility_target_exposure,
 )
 from opt_portfolio.factor.dsl.context import PanelContext
-from opt_portfolio.factor.dsl.expr import Given
 from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec
 from opt_portfolio.factor.optimize.search import Params
 from opt_portfolio.factor.optimize.walkforward import Evaluator
@@ -179,16 +178,17 @@ class FactorPipeline:
         6,895종목 실적재에서 이 낭비가 OOM 을 두 번 냈다 (RSS 11.8GB).
         일별 원본은 계산 직후 버린다.
 
-        스코어링 꼬리(역수 → 윈저 → 중립화 → 부호, `FactorSpec.scoring_expr`)는 전부
-        행(날짜) 단위다 — 출력의 각 행은 같은 날짜의 행과 정적 데이터(섹터 라벨)만 읽는다
-        (중립화의 size·beta 통제변수도 같은 날짜 행을 reindex 로 읽는다). 그래서 기본
-        표현식이 일별 그리드이고 신호일이 그 인덱스에 전부 있으면, 신호일로 먼저 줄인 뒤
-        꼬리를 걸어도 값이 비트 단위로 같다. 일별 D행 대신 신호일 행만 계산하므로
-        중립화 더미를 D×N 으로 타일링하지 않는다.
-        - 신호일이 인덱스에 빠져 있으면(예: 전부 NaN 인 날을 버린 mcap 피벗) 지금처럼
+        계산은 `FactorSpec.score_panel` 이 한다. 스코어링 꼬리(역수 → 윈저 → 중립화 →
+        부호)는 전부 행(날짜) 단위라 — 출력의 각 행은 같은 날짜의 행과 정적 데이터(섹터
+        라벨)만 읽는다(중립화의 size·beta 통제변수도 같은 날짜 행을 reindex 로 읽는다) —
+        기본 표현식을 신호일 행으로 먼저 줄인 뒤 꼬리를 걸어도 전 거래일에서 건 결과와
+        비트 단위로 같다. 일별 D행 대신 신호일 행만 계산하므로 중립화 더미를 D×N 으로
+        타일링하지 않는다.
+        - 일별 그리드: 신호일이 인덱스에 빠져 있으면(예: 전부 NaN 인 날을 버린 mcap 피벗)
           전체에서 계산한 뒤 ffill 한다 — 그 날의 통제변수를 다른 날에서 읽지 않도록.
-        - 분기 그리드는 꼬리를 분기 그리드에서 건 뒤 승격한다. 순서를 바꾸면 윈저의
-          횡단면이 달라진다.
+        - 분기 그리드: 신호일에서 공시일 기준으로 먼저 승격한 뒤 꼬리를 건다. 꼬리를 분기
+          그리드(calendardate 행)에서 걸면 늦게 공시한 종목의 같은 분기 값이 먼저 공시한
+          종목의 윈저 분위수·섹터 평균에 들어간다(CLAUDE.md §3, 리뷰 QL-1).
 
         Args:
             spec: 평가할 팩터 정의.
@@ -200,16 +200,7 @@ class FactorPipeline:
         """
         key = (spec.name, len(signal_dates), signal_dates[0], signal_dates[-1])
         if key not in self._panel_cache:
-            base = spec.expr.eval(self.ctx)
-            if base.grid == "daily" and bool(signal_dates.isin(base.data.index).all()):
-                base = base.with_data(base.data.reindex(signal_dates))
-            # 기본 표현식은 한 번만 평가하고, 꼬리는 Given 리프 위에 같은 정의로 다시 건다.
-            scoring = replace(spec, expr=Given(base)).scoring_expr()
-            del base
-            daily = self.ctx.eval_daily(scoring)
-            del scoring
-            self._panel_cache[key] = daily.reindex(signal_dates, method="ffill")
-            del daily
+            self._panel_cache[key] = spec.score_panel(self.ctx, signal_dates)
         return self._panel_cache[key]
 
     def signal_dates(self, freq: str) -> pd.DatetimeIndex:
