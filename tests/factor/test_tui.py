@@ -12,7 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from opt_portfolio.factor.tui import Session, _describe, run
+from opt_portfolio.factor.tui import (
+    CONFIG_DIR_ENV,
+    Session,
+    _describe,
+    main,
+    resolve_config_dir,
+    run,
+)
 
 
 class TestStrategySummary:
@@ -76,11 +83,13 @@ class TestMenuLoop:
 
 
 class TestDelegation:
+    # 가짜 핸들러는 `cache=` 키워드를 받는다 — 화면은 세션 패널 캐시를 넘긴다 (TUI-4).
+
     def test_holdings_menu_calls_cmd_holdings(self, monkeypatch) -> None:
         """화면은 계산하지 않는다 — cmd_holdings 에 그대로 넘긴다."""
         seen: dict = {}
 
-        def fake(args) -> int:
+        def fake(args, **_: object) -> int:
             seen.update(vars(args))
             return 0
 
@@ -98,7 +107,7 @@ class TestDelegation:
         seen: dict = {}
         monkeypatch.setattr(
             "opt_portfolio.factor.cli.cmd_holdings",
-            lambda args: (seen.update(vars(args)), 0)[1],
+            lambda args, **_: (seen.update(vars(args)), 0)[1],
         )
         answers = iter(["2", "보유.csv", "0"])
         monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -106,6 +115,108 @@ class TestDelegation:
         run(Session("my.duckdb", "my.json"))
 
         assert seen["current"] == "보유.csv"
+
+    def test_namespace_comes_from_cli_parser(self, monkeypatch) -> None:
+        """TUI-8: 손으로 만든 Namespace 는 핸들러가 새 속성을 읽으면 조용히 어긋난다.
+
+        화면이 넘기는 인자는 `opt-factor holdings` 파서가 만든 것과 속성 집합·기본값이 같다.
+        """
+        from opt_portfolio.factor.cli import _build_parser
+
+        seen: dict = {}
+        monkeypatch.setattr(
+            "opt_portfolio.factor.cli.cmd_holdings",
+            lambda args, **_: (seen.update(vars(args)), 0)[1],
+        )
+        answers = iter(["1", "0"])
+        monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+
+        run(Session("-odd.duckdb", "my.json"))
+
+        expected = vars(_build_parser().parse_args(["holdings", "--store=x", "--config=y"]))
+        assert set(seen) == set(expected)
+        assert seen["store"] == "-odd.duckdb"  # '-' 로 시작하는 경로도 옵션으로 읽히지 않는다
+        assert seen["as_of"] is None and seen["out"] is None
+
+    def test_session_cache_is_shared_across_menus(self, monkeypatch) -> None:
+        """TUI-4: 메뉴마다 패널을 다시 만들지 않도록 같은 세션 캐시를 넘긴다."""
+        caches: list = []
+        monkeypatch.setattr(
+            "opt_portfolio.factor.cli.cmd_holdings",
+            lambda args, cache=None: (caches.append(cache), 0)[1],
+        )
+        monkeypatch.setattr(
+            "opt_portfolio.factor.cli.cmd_backtest",
+            lambda args, cache=None: (caches.append(cache), 0)[1],
+        )
+        answers = iter(["1", "3", "1", "0"])
+        monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+        session = Session("my.duckdb", "my.json")
+
+        run(session)
+
+        assert len(caches) == 3
+        assert all(c is session.cache for c in caches)
+
+
+class TestRobustness:
+    def test_memory_error_is_not_swallowed(self, monkeypatch) -> None:
+        """TUI-3: 메모리가 바닥난 프로세스로 메뉴 루프를 계속 돌리지 않는다."""
+
+        def oom(*_: object, **__: object) -> int:
+            raise MemoryError
+
+        monkeypatch.setattr("opt_portfolio.factor.cli.cmd_backtest", oom)
+        answers = iter(["3", "0"])
+        monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+
+        with pytest.raises(MemoryError):
+            run(Session("my.duckdb", "my.json"))
+
+    def test_other_errors_are_logged_with_traceback(self, monkeypatch, caplog) -> None:
+        def boom(*_: object, **__: object) -> int:
+            raise RuntimeError("계산 실패")
+
+        monkeypatch.setattr("opt_portfolio.factor.cli.cmd_backtest", boom)
+        answers = iter(["3", "0"])
+        monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+
+        assert run(Session("my.duckdb", "my.json")) == 0
+        assert any(r.exc_info for r in caplog.records)
+
+    @pytest.mark.parametrize("payload", [b"[1, 2]", b"\xff\xfe not utf-8", b'{"backtest": 3}'])
+    def test_describe_survives_odd_files(self, tmp_path: Path, payload: bytes) -> None:
+        """TUI-5: 한 파일의 인코딩·형식 문제가 목록 전체를 막지 않는다."""
+        path = tmp_path / "strategy_odd.json"
+        path.write_bytes(payload)
+
+        text = _describe(path)
+
+        assert isinstance(text, str)
+
+    def test_main_rejects_missing_config(self, tmp_path: Path) -> None:
+        """TUI-6: 잘못된 --config 는 첫 메뉴 동작이 아니라 시작할 때 드러난다."""
+        store = tmp_path / "s.duckdb"
+        store.write_bytes(b"")
+
+        with pytest.raises(SystemExit, match="전략 설정이 없습니다"):
+            main(["--store", str(store), "--config", str(tmp_path / "없음.json")])
+
+
+class TestConfigDir:
+    """TUI-7: 전략 목록 디렉터리가 소스 트리 배치(`parents[3]`)에 묶이지 않는다."""
+
+    def test_override_wins(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv(CONFIG_DIR_ENV, str(tmp_path / "env"))
+
+        assert resolve_config_dir("a/b.json", str(tmp_path / "arg")) == tmp_path / "arg"
+
+    def test_env_then_config_parent(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv(CONFIG_DIR_ENV, str(tmp_path / "env"))
+        assert resolve_config_dir(str(tmp_path / "c.json")) == tmp_path / "env"
+
+        monkeypatch.delenv(CONFIG_DIR_ENV)
+        assert resolve_config_dir(str(tmp_path / "c.json")) == tmp_path.resolve()
 
 
 @pytest.mark.parametrize("choice", ["1", "3", "4"])

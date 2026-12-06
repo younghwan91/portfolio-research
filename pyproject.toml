@@ -116,6 +116,9 @@ known-first-party = ["opt_portfolio"]
 # numpy >= 2.3 stubs use the PEP 695 `type` statement, which mypy rejects below 3.12.
 # requires-python and ruff target-version still guard the 3.10 minimum.
 python_version = "3.12"
+# run.py 는 `opt_portfolio` 를 `src/` 에서 찾는다(sys.path 조작은 mypy 가 못 본다). 이게 없으면
+# `mypy run.py` 에서 패키지가 missing import → Any 로 풀려 no-any-return 이 난다.
+mypy_path = "src"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true

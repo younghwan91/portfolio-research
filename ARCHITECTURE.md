@@ -351,7 +351,7 @@ explicit `api_key=` argument to a provider still wins over the environment.
 | `opt-factor optimize --store --config --space` | `cmd_optimize` | **Official result**: walk-forward + DSR (`--method bayesian`, `--trials 24`, `--min-train-years 5`, `--embargo 21`, `--objective {sharpe,calmar}`, `--train-window`, `--ensemble`) |
 | `opt-factor-tui --store --config` | `factor/tui.py: main` | Menu for the monthly routine: holdings, backtest, store status (read-only, never places orders) |
 | `opt-portfolio` | `ui/cli.py: main` | VAA interactive menu |
-| `python run.py [--cli\|--backtest\|--optimize]` / `make run` | `run.py` | VAA entry. Imports `src.opt_portfolio.*`, so run it from the repo root |
+| `python run.py [--cli\|--backtest\|--optimize]` / `make run` | `run.py` | VAA entry. Imports `opt_portfolio.*` (adds `src/` to `sys.path`, so it also runs without installing) |
 | `scripts/run_taa.py` | | Nine TAA configurations, metrics, PBO, verdict |
 | `scripts/factor_lab.py` | | Factor screen: decile spread, monotonicity, turnover, IC |
 | `scripts/regime_ic.py` | | Factor IC split by market regime |
