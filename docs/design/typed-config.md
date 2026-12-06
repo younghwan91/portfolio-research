@@ -56,7 +56,7 @@
 - 타입 힌트에서 검사를 끌어내므로, dataclass 에 필드를 더하면 로더가 따라온다. 지원하지
   않는 힌트(예: `Literal`, 여러 타입의 Union)를 쓰는 필드가 생기면 왕복 시험
   (`TestRoundTrip`)이 CI 에서 깨진다 — 그때 `_coerce` 에 분기를 더한다.
-- space.json 은 이제 적재 시점에 키 이름(`pipeline._BT_KEYS` 또는 `w_<팩터명>`)과
+- space.json 은 이제 적재 시점에 키 이름(`pipeline.BACKTEST_PARAM_KEYS` 또는 `w_<팩터명>`)과
   축 형식을 검사한다. 예전에는 walk-forward 안쪽에서 `KeyError` 가 났다.
 
 ## 산출물 형식
@@ -79,7 +79,7 @@
 
 | 파일 | 남은 일 |
 |---|---|
-| `factor/pipeline.py` | `horizon: int = 21` 두 곳과 `horizon // 21` → `TRADING_DAYS_PER_MONTH`. `_BT_KEYS` 를 공개 이름으로 (지금은 `config_schema` 가 비공개 이름을 import 한다). `select_method` 를 `Literal["ic", "residual"]` 로 좁히면 로더에 `Literal` 분기를 더해야 한다 |
+| `factor/pipeline.py` | 처리됨(findings G-after-PIT b): horizon 기본값은 `TRADING_DAYS_PER_MONTH`, `_BT_KEYS` 는 공개 이름 `BACKTEST_PARAM_KEYS`, `select_method` 는 `__post_init__` 의 `validate_select_method` 가 검사한다(`Literal` 로 좁히지는 않았다) |
 | `factor/universe/filters.py` | ADV 창 `rolling(20, min_periods=5)` 에 이름 붙이기. `UniverseConfig` 기본값(5.0 USD·1,000,000 USD)은 이미 한 곳이다 |
 | `factor/library/_composites.py` | `ALTMAN_DISTRESS = 1.81` 은 이미 이름이 있다 — 변경 없음 |
 | `factor/dsl/expr.py` | docstring 의 `mom(252, skip=21)` 예시뿐 — 변경 없음 |

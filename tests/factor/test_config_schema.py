@@ -148,7 +148,8 @@ def _every_field_set() -> StrategyConfig:
         vol_max_exposure=1.0,
         benchmark="QQQ",
         signal_freq="ME",
-        regime_conditional=True,
+        # select_top_k 와 함께 켤 수 없다(리뷰 PL-15) — 레짐 쪽 왕복은 기본값(False)으로 본다
+        regime_conditional=False,
         select_top_k=3,
         select_method="residual",
         subscribed=("SF1", "SEP", "DAILY"),
