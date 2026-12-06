@@ -4,6 +4,8 @@ Unit tests for PerformanceAnalyzer — rolling returns, statistics, and drawdown
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -34,9 +36,11 @@ class TestCalculateCagr:
         result = perf.calculate_cagr(100.0, 121.0, years=2)
         assert abs(result - 0.10) < 1e-6
 
-    def test_zero_years_returns_zero(self, perf: PerformanceAnalyzer) -> None:
+    def test_zero_years_is_nan(self, perf: PerformanceAnalyzer) -> None:
+        # `analysis/metrics.py::calculate_cagr` 로 위임한다 — 계산할 수 없는 입력은 NaN
+        # (MET-4). 예전의 0.0 은 "수익 0%" 와 구분되지 않았다.
         result = perf.calculate_cagr(100.0, 200.0, years=0)
-        assert result == 0.0
+        assert math.isnan(result)
 
     def test_flat_growth_returns_zero(self, perf: PerformanceAnalyzer) -> None:
         result = perf.calculate_cagr(100.0, 100.0, years=3)
