@@ -53,8 +53,8 @@ dev = [
     "mypy>=1.20.0",
     "ruff>=0.16.3",
     "types-requests>=2.31.0",
-    # 비공개 전략 설정 차단 룰(.pre-commit-config.yaml)을 CI 가 돌리기 위해 필요하다.
-    # 각자 기계에 깔린 것에 의존하면, 안 깔린 기계에서 방어가 조용히 사라진다.
+    # CI 의 pre-commit 잡이 `.pre-commit-config.yaml`(ruff·워크플로 스키마·비밀키 검사 등)을
+    # 돌리기 위해 필요하다. 각자 기계에 깔린 것에 의존하면 안 깔린 기계에서 검사가 사라진다.
     "pre-commit>=4.0.0",
 ]
 

@@ -10,7 +10,11 @@ jobs:
   auto-merge:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.actor == 'dependabot[bot]'
+    # `github.actor` 가 아니라 PR 작성자로 거른다 — actor 는 그 실행을 일으킨 사용자라
+    # PR 작성자와 다를 수 있다(GitHub 권고, 감사 A 3-5). 포크에서 온 PR 은 제외한다.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
