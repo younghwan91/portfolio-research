@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 원장 밖 후속 (#120)
+
+- **DAILY(mcap·ev) 미적재를 조립 단계에서 잡는다(SC-4 잔여).** 팩터 `requires` 는 mcap 을 "SEP" 로
+  묶어 구독 검사가 DAILY 누락을 못 봤고, 시총 팩터·시총 가중이 빈 시총 위에서 조용히 빠졌다. 이제
+  `PITStore.build_context` 가 요청 범위에 가격은 있는데 DAILY 값이 한 칸도 없으면 `MissingDataError` 를
+  던지고, DAILY 가 가격보다 일찍 끝나면 경고한다. `requires` 는 바꾸지 않았다 — 바꾸면 `subscribed` 가
+  SF1·SEP 뿐인 설정에서 팩터가 빠져 게시 수치가 움직인다. 배치 사이 '최초 공시 우선'이 적재 순서에
+  의존한다는 것(ST-13)과 운영 수칙을 `04-data-contract.md` §2 에 적었다.
+
 ### Fixed — 감사·리뷰 잔여 발견 (2026-12-07, #103~#119)
 
 [발견 원장](docs/superpowers/plans/2026-12-07-findings-ledger.md) 318행을 모두 닫았다 — fixed 280(앞선
