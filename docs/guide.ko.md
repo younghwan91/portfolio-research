@@ -5,7 +5,9 @@
 <!-- toc -->
 - [기각 이력](#기각-이력)
 - [아키텍처](#아키텍처)
+  - [디렉터리 구조](#디렉터리-구조)
 - [사용법](#사용법)
+- [설정](#설정)
 - [개발](#개발)
 <!-- /toc -->
 
@@ -15,7 +17,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/guards-dark.png">
-  <img alt="초소형주 전략의 누적 성장 — 방어 장치를 끄면 153배, 켜면 0.040배로 원금의 96%를 잃는다. 세로축 로그" src="images/guards-light.png">
+  <img alt="초소형주 전략의 누적 성장 — 방어 장치를 끄면 153배, 켜면 0.040배로 원금의 96%를 잃는다. 세로축 로그" src="images/guards-light.png" width="100%">
 </picture>
 
 *같은 전략, 같은 구간. 차이는 슬리피지·최소 주가·최소 거래대금뿐이다. 파란 선이
@@ -49,7 +51,7 @@ flowchart LR
     subgraph Factor engine["팩터 엔진 (factor/)"]
         SH[(Sharadar<br/>sf1 · sep · daily · actions)] -->|"opt-factor ingest"| STORE[(PITStore<br/>us.duckdb)]
         STORE --> CTX["PanelContext<br/>(datekey 정렬, look-ahead 차단)"]
-        CTX --> DSL["Factor DSL<br/>158개 팩터, factor/library"]
+        CTX --> DSL["Factor DSL<br/>155개 팩터, factor/library"]
         DSL --> UNIV["유니버스 필터<br/>가격 · 거래대금 · 섹터"]
         UNIV --> PIPE["FactorPipeline.run<br/>factor/pipeline.py"]
         PIPE --> BT["백테스트 엔진<br/>factor/backtest"]
@@ -72,33 +74,87 @@ flowchart LR
     end
 ```
 
+### 디렉터리 구조
+
+```text
+src/opt_portfolio/
+├── factor/            # 팩터 엔진 — 주 서브시스템
+│   ├── data/          #   벤더 어댑터(Sharadar·FMP), PIT 검증, DuckDB PITStore
+│   ├── dsl/           #   팩터 표현식 언어와 PanelContext(미래 참조 차단)
+│   ├── library/       #   팩터 정의 155개
+│   ├── universe/      #   주가·거래대금·섹터·시총 필터
+│   ├── portfolio/     #   점수화·가중 방식
+│   ├── backtest/      #   백테스트 엔진, 비용 모델, 200일 타이밍
+│   ├── optimize/      #   walk-forward 탐색
+│   ├── research/      #   IC·분위·국면·Deflated Sharpe + PBO
+│   ├── pipeline.py    #   StrategyConfig → 점수 → 백테스트
+│   └── cli.py · tui.py · holdings.py · report.py
+├── taa/               # ETF 전술적 배분 (factor.research.overfitting 만 import)
+├── strategies/ · analysis/ · core/ · ui/   # 구 VAA 시스템, 기록으로 보존
+└── config.py · utils/
+configs/    # 전략마다 JSON 하나 (채택·기각·폐기) + 탐색 공간
+results/    # 공개한 walk-forward 수익률·IC 표
+scripts/    # 연구·재현 스크립트
+tests/      # 오프라인 테스트 (엔진은 tests/factor/)
+docs/       # 가이드·팩터 라이브러리·설계 문서·저널
+```
+
+모듈 의존성·데이터 흐름·스토어 스키마는 [ARCHITECTURE.md](../ARCHITECTURE.md)(영문)에 있다.
+
 ## 사용법
 
-> 아래 적재·최적화 명령을 다시 돌리려면 [Sharadar](https://sharadar.com) 구독이
-> 필요하다. PIT 재무제표와 폐지 종목 커버리지를 함께 주는 유일한 소매 가격 소스다.
-> 어댑터는 중립적인 `Provider` 프로토콜 뒤에 격리돼 있어 소스 교체는 파일 하나를
-> 다시 쓰는 일이다.
+> 이 문서의 모든 수치는 2026-08-14까지의 데이터로 측정했으며 산출물은
+> [`results/`](../results/)에 함께 커밋되어 있다. 아래 적재·최적화 명령을 다시 돌리려면
+> [Sharadar](https://sharadar.com) 구독이 필요하다. PIT 재무제표와 폐지 종목 커버리지를
+> 함께 주는 유일한 소매 가격 소스다. 어댑터는 중립적인 `Provider` 프로토콜 뒤에
+> 격리돼 있어 소스 교체는 파일 하나를 다시 쓰는 일이다.
 
 ```bash
 # 데이터 적재 (Sharadar 구독 필요)
 export SHARADAR_API_KEY=...
-opt-factor ingest --store us.duckdb --provider sharadar \
+uv run opt-factor ingest --store us.duckdb --provider sharadar \
   --tables sf1,sep,daily,actions,sp500,tickers
 
 # 팩터 예측력 검증 — 10분할 · IC · 회전율
 uv run python scripts/factor_lab.py --store us.duckdb --factors GP_A,PER,SIZE
 
 # 공식 성과 (walk-forward + DSR)
-opt-factor optimize --store us.duckdb --config configs/strategy_lean_timed.json \
+uv run opt-factor optimize --store us.duckdb --config configs/strategy_lean_timed.json \
   --space configs/space.json --objective calmar
 
 # 오늘 살 종목 (현재 보유를 주면 매매 계획까지)
-opt-factor holdings --store us.duckdb \
+uv run opt-factor holdings --store us.duckdb \
   --config configs/strategy_lean_timed.json --current my_holdings.csv
 
 # TAA: 9개 구성 · PBO · 판정표
 uv run python scripts/run_taa.py
 ```
+
+풀 히스토리 `optimize` 는 메모리를 5~12GB 쓴다. walk-forward 는 한 번에 하나씩 돌린다.
+
+## 설정
+
+전략은 `opt-factor` 가 읽는 JSON 파일 하나다(모르는 키가 있으면 중단한다). 자주 손대는 필드는 다음과 같다.
+
+| 키 | 기본값 | 의미 |
+|---|---|---|
+| `factors` / `factor_weights` | — / 동일 가중 | `opt-factor factors` 에 나오는 팩터 이름 |
+| `timing_ma_days` | `null` | 예: `200` — 벤치마크가 이동평균 아래면 현금 보유 |
+| `universe.min_price_usd` | **5.0** | 방어 장치 — 최소 주가(수정 전) |
+| `universe.min_adv_usd` | **1,000,000** | 방어 장치 — 20일 평균 거래대금 하한 |
+| `universe.min_mcap_usd` / `max_mcap_usd` | `null` | 시총 밴드 |
+| `backtest.n_stocks` · `rebalance` · `weighting` · `max_weight` | 20 · `ME` · `equal` · 0.10 | 포트폴리오 구성 |
+| `backtest.cost.commission_bps` | **5.0** | 편도, 정가 기준 |
+| `backtest.cost.slippage_bps` | **10.0** | 방어 장치 |
+
+방어 장치를 끌 때(`0`/`null`)는 그 이유를 설정 파일이나 커밋에 남긴다 — 방어가 조용히 꺼진 채로 초소형주 표제 수치가 선 적이 있다. `space.json` 은 walk-forward 탐색 공간을 `["int"|"float", lo, hi]` 또는 `["cat", [...]]` 로 정의한다. 전체 스키마는 [ARCHITECTURE.md §6](../ARCHITECTURE.md#6-strategy-and-search-space-config)에 있다.
+
+| 환경 변수 | 필요한 경우 |
+|---|---|
+| `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (없으면 `NASDAQ_DATA_LINK_API_KEY` 를 씀) |
+| `FMP_API_KEY` | 선택 — FMP 어댑터(공매도 잔고·추정치). 아직 이를 쓰는 CLI 명령은 없음 |
+
+다른 환경 변수는 읽지 않는다. 테스트와 읽기 전용 명령은 키 없이 돈다.
 
 ## 개발
 
