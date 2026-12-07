@@ -48,7 +48,8 @@ from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
 from opt_portfolio.factor.backtest.costs import CostModel
 from opt_portfolio.factor.config_schema import ConfigError, load_space_file, load_strategy_file
 from opt_portfolio.factor.data.store import PITStore
-from opt_portfolio.factor.dsl.registry import REGISTRY
+from opt_portfolio.factor.dsl.expr import Expr, F
+from opt_portfolio.factor.dsl.registry import REGISTRY, context_fields
 from opt_portfolio.factor.io_schema import (
     COL_DIFF,
     COL_WEIGHT,
@@ -57,6 +58,7 @@ from opt_portfolio.factor.io_schema import (
     write_holdings_csv,
     write_oos_returns,
 )
+from opt_portfolio.factor.library._composites import altman_z_expr
 from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
 
 if TYPE_CHECKING:
@@ -610,14 +612,41 @@ def _pipeline_key(args: argparse.Namespace) -> tuple[object, ...]:
     )
 
 
+def strategy_fields(config: StrategyConfig) -> frozenset[str] | None:
+    """전략 하나를 돌리는 데 필요한 필드 이름 — `build_context(quarterly_fields=...)` 용.
+
+    파이프라인이 같은 컨텍스트로 평가하는 표현식은 둘이다: 구독 안의 팩터
+    (`resolved_factors()` — 선택·레짐 전략도 이 목록 안에서 고른다)와
+    `universe.filters.build_universe` 의 재무 필터(적자 → `netinc`, 부실 → Altman Z).
+    타이밍·익스포저·ADV·섹터 상한은 일별·메타만 읽는다. `build_universe` 에 분기 필드를
+    읽는 필터를 더하면 여기에도 더해야 한다 — 빠지면 그 필터가 `MissingDataError` 로
+    멈추고(Altman Z 는 경고 후 생략), `tests/factor/test_context_fields.py` 가 모든 재무
+    필터를 켠 유니버스로 이를 검사한다.
+
+    Args:
+        config: 전략 설정.
+
+    Returns:
+        필드 이름 집합(분기·일별·메타가 섞여 있다 — 스토어는 분기 필드만 고른다).
+        무엇을 읽는지 알 수 없는 팩터가 있으면 None (전 필드).
+    """
+    universe = config.universe
+    extra: list[Expr] = []
+    if universe.exclude_deficit_quarter or universe.exclude_deficit_ttm:
+        extra.append(F.netinc)
+    if universe.exclude_distressed:
+        extra.append(altman_z_expr())
+    return context_fields(config.resolved_factors(), extra)
+
+
 def _pipeline(
     args: argparse.Namespace, cache: PipelineCache | None = None
 ) -> tuple[FactorPipeline, StrategyConfig]:
     """전략 설정을 읽고 스토어에서 컨텍스트를 만들어 파이프라인을 꾸린다.
 
     `--tickers-file` 이 있으면 후보 유니버스로 패널을 좁히고, 벤치마크는
-    유니버스 밖이라도 덧붙인다. 가격 필드는 팩터·엔진이 실제로 쓰는 넷만 싣는다.
-    스토어는 읽기 전용으로 연다.
+    유니버스 밖이라도 덧붙인다. 가격 필드는 팩터·엔진이 실제로 쓰는 넷만, 분기 필드는
+    팩터·유니버스 필터가 읽는 것만(`strategy_fields`) 싣는다. 스토어는 읽기 전용으로 연다.
 
     Args:
         args: 파싱된 인자. `config`·`store`·`start`·`end`·`tickers_file` 을 읽는다.
@@ -649,6 +678,7 @@ def _pipeline(
         # 기억하게 만드는 설계는 틀렸다.
         if config.benchmark and config.benchmark not in tickers:
             tickers = [*tickers, config.benchmark]
+    quarterly_fields = strategy_fields(config)
     with _open_existing(args.store) as store:
         ctx = store.build_context(
             start=args.start,
@@ -659,6 +689,8 @@ def _pipeline(
             # 어디서도 참조되지 않는데 패널 하나가 수백 MB 라 GB 단위가 낭비된다
             # (EV 팩터도 벤더 ev 대신 mcap+debt-cashneq 로 직접 계산한다).
             price_fields=("close", "closeunadj", "volume", "mcap"),
+            # 분기 필드도 팩터·유니버스 필터가 읽는 것만 (감사 B-9). None 이면 전부.
+            quarterly_fields=quarterly_fields,
         )
     built = (FactorPipeline(ctx), config)
     if cache is not None and key is not None:

@@ -40,7 +40,7 @@ import opt_portfolio.factor.library  # noqa: F401,E402  (레지스트리 등록)
 from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402
 from opt_portfolio.factor.data.store import PITStore  # noqa: E402
 from opt_portfolio.factor.dsl.context import PanelContext  # noqa: E402
-from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec  # noqa: E402
+from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec, context_fields  # noqa: E402
 from opt_portfolio.factor.research.ic import (  # noqa: E402
     forward_returns,
     rank_ic,
@@ -128,18 +128,19 @@ def main(argv: list[str] | None = None) -> int:
         tickers = sorted({t.strip().upper() for t in text if t.strip()})
         print(f"후보 유니버스: {len(tickers)}종목")
 
-    store = PITStore(args.store)
-    ctx = store.build_context(tickers=tickers)
-    close = ctx.daily["close"]
-    grid = pd.Series(close.index, index=close.index).resample("ME").last().dropna()
-    dates = pd.DatetimeIndex(grid.to_numpy())
-    fwd = forward_returns(close, horizon=args.horizon).reindex(dates)
-
     if args.factors:
         specs = [REGISTRY.get(n.strip()) for n in args.factors.split(",") if n.strip()]
     else:
         have = {"SF1", "SEP"}
         specs = [s for s in REGISTRY.all() if set(s.requires) <= have]
+
+    store = PITStore(args.store)
+    # 평가할 팩터가 읽는 분기 필드만 싣는다 (감사 B-9). 알 수 없으면 None — 전부.
+    ctx = store.build_context(tickers=tickers, quarterly_fields=context_fields(specs))
+    close = ctx.daily["close"]
+    grid = pd.Series(close.index, index=close.index).resample("ME").last().dropna()
+    dates = pd.DatetimeIndex(grid.to_numpy())
+    fwd = forward_returns(close, horizon=args.horizon).reindex(dates)
     print(f"{len(specs)}개 팩터 × {args.quantiles}분할 · 보유 {args.horizon}일\n")
 
     rows, skipped = [], []

@@ -14,6 +14,10 @@
 - 횡단면 연산(winsor·zscore·rank·neutralize)은 종목을 섞으므로 언제나 일별 행에서 돈다.
   분기 자식은 먼저 공시일로 승격된다 — 결과는 일별 그리드이고, 그 뒤에 분기 전용
   트랜스폼(ttm 등)을 걸면 GridError 가 난다.
+- 분기 그리드의 행 이동(ttm·qoq·yoy·accel·lag)은 **달력 분기** 단위다. 스토어 피벗은 고른
+  티커가 전부 결측인 calendardate 행을 버리므로 "한 행 전" 이 "한 분기 전" 이 아닐 수 있다.
+  빠진 분기말을 채운 연속 분기 위에서 계산한 뒤 원래 행으로 되돌린다
+  (`_on_contiguous_quarters`, 리뷰 QO-3 — 이슈 #120).
 """
 
 from __future__ import annotations
@@ -44,6 +48,11 @@ _DENOM_ZERO_FLOOR = 1e-9
 #: 미만이면 NaN. `01-factor-spec.md` §5 의 "매출액의 0.1%". 전년 순이익이 우연히 0 에
 #: 가까운 종목이 성장률 상단을 채우는 것을 막는다.
 _GROWTH_DENOM_REL = 1e-3
+
+#: 중립화 키 → 실제로 읽는 컨텍스트 필드 (`Neutralize._implicit_fields`). 여기 없는 키는
+#: 이름 그대로 읽는다 ("beta" 는 일별 `beta`, 범주형 키는 meta). `PanelContext.design_matrix`
+#: 와 맞춰 둔다.
+_NEUTRALIZE_SOURCES = {"size": "mcap"}
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,67 @@ class Panel:
             같은 grid·avail 을 가진 새 Panel.
         """
         return Panel(data=data, grid=self.grid, avail=self.avail)
+
+
+def _on_contiguous_quarters(
+    data: pd.DataFrame, op: Callable[[pd.DataFrame], pd.DataFrame], name: str
+) -> pd.DataFrame:
+    """빠진 분기말 행을 채운 연속 분기 위에서 행 연산을 하고 원래 행으로 되돌린다.
+
+    분기 연산(`shift`·`rolling`)은 행 단위로 돈다. 스토어의 분기 피벗은 고른 티커가 전부
+    결측인 calendardate 행을 버리므로, 좁은 티커 컨텍스트에서는 "한 행 전" 이 "한 분기
+    전" 이 아닐 수 있다(리뷰 QO-3). DSL 노드(`TTM`·`Growth`·`Diff`·`Shift`)와 라이브러리
+    분기 노드(`library._quarterly_ops`)가 이 함수 하나를 같이 쓴다.
+
+    Args:
+        data: (calendardate × ticker) 분기 프레임.
+        op: 행 단위 연산 (shift·rolling).
+        name: 로그에 남길 연산 이름.
+
+    Returns:
+        data 와 같은 인덱스·열의 결과. 인덱스가 이미 연속 분기말이면 `op(data)` 그대로다.
+        분기말이 아닌 날짜가 섞여 있으면 연속성을 판정할 수 없어 경고를 남기고 행 단위로
+        계산한다.
+    """
+    index = data.index
+    if len(index) < 2 or not isinstance(index, pd.DatetimeIndex):
+        return op(data)
+    full = pd.date_range(index.min(), index.max(), freq="QE")
+    if not bool(index.isin(full).all()):
+        logger.warning(
+            "%s: 분기 인덱스에 분기말이 아닌 날짜가 있어 행 단위로 계산합니다 "
+            "(행 하나가 한 분기라는 가정을 확인할 수 없음)",
+            name,
+        )
+        return op(data)
+    if len(full) == len(index):
+        return op(data)
+    logger.warning(
+        "%s: 분기 인덱스에 빠진 분기말 %d개 — 연속 분기로 펼쳐 계산합니다 (%s ~ %s)",
+        name,
+        len(full) - len(index),
+        index.min().date(),
+        index.max().date(),
+    )
+    return op(data.reindex(full)).reindex(index)
+
+
+def _shift_rows(data: pd.DataFrame, periods: int, grid: Grid, name: str) -> pd.DataFrame:
+    """그리드 단위로 periods 만큼 민다 — 분기는 달력 분기, 일별은 행(거래일).
+
+    Args:
+        data: (date × ticker) 프레임.
+        periods: 미는 간격 (0 이상).
+        grid: data 의 그리드.
+        name: 분기 인덱스에 빈 분기가 있을 때 로그에 남길 연산 이름.
+
+    Returns:
+        data 와 같은 인덱스·열의 이동 결과. 분기 그리드에서 periods 분기 전 행이 없으면
+        NaN 이다 — 더 먼 분기 값을 대신 쓰지 않는다(QO-3).
+    """
+    if grid != "quarterly":
+        return data.shift(periods)
+    return _on_contiguous_quarters(data, lambda frame: frame.shift(periods), name)
 
 
 def _merge_avail(a: pd.DataFrame | None, b: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -131,6 +201,47 @@ class Expr(ABC):
         Returns:
             표현식 문자열.
         """
+
+    # ------------------------------------------------------------ 필드 수집
+    def required_fields(self) -> frozenset[str] | None:
+        """평가할 때 컨텍스트에서 읽는 필드 이름들 (분기·일별·메타 구분 없이).
+
+        `PITStore.build_context(quarterly_fields=...)` 에 넘겨 쓰는 분기 필드만 싣는다
+        (감사 B-9). 그래서 분기 필드에 대해서는 실제로 읽는 이름과 같거나 그보다 넓어야
+        한다 — 빠진 분기 필드는 평가 때 `MissingDataError` 가 된다. 일별·메타 이름은
+        `ctx.field`·그룹 키·중립화 통제변수로 읽는 것만 담는다 (노드가 `ctx.meta` 를 직접
+        여는 경우, 예컨대 베타의 `benchmark_return` 은 빠진다 — 스토어는 그것들을 거르지
+        않는다).
+
+        기본 구현은 데이터클래스 노드의 속성 중 표현식(또는 표현식 튜플·리스트)을 따라
+        내려가 자식 결과를 합치고, 노드가 직접 읽는 이름(`_implicit_fields`)을 더한다.
+        데이터클래스가 아닌 노드는 무엇을 읽는지 알 수 없으므로 None 이다. 분기 필드를
+        자식 표현식이 아닌 경로로 읽는 노드는 `_implicit_fields` 를 덮어써야 한다 —
+        `tests/factor/test_context_fields.py` 가 등록된 전 팩터로 이를 검사한다.
+
+        Returns:
+            필드 이름 집합. 하나라도 알 수 없는 노드가 있으면 None (호출자는 전 필드를
+            싣는다 — 메모리보다 정확성이 먼저다).
+        """
+        attrs = getattr(self, "__dataclass_fields__", None)
+        if attrs is None:
+            return None
+        found = set(self._implicit_fields())
+        for attr in attrs:
+            for child in _child_exprs(getattr(self, attr)):
+                names = child.required_fields()
+                if names is None:
+                    return None
+                found |= names
+        return frozenset(found)
+
+    def _implicit_fields(self) -> frozenset[str]:
+        """자식 표현식을 거치지 않고 이 노드가 컨텍스트에서 직접 읽는 이름.
+
+        Returns:
+            기본은 빈 집합. 그룹 키·중립화 통제변수를 읽는 노드가 덮어쓴다.
+        """
+        return frozenset()
 
     # ------------------------------------------------------- 산술 연산자 오버로딩
     def __add__(self, other: Expr | float) -> Expr:
@@ -282,7 +393,7 @@ class Expr(ABC):
         return Diff(self, periods=periods, label="accel")
 
     def lag(self, periods: int) -> Expr:
-        """값을 periods 행 뒤로 민다 (그리드의 행 단위 — 분기면 분기, 일별이면 거래일).
+        """값을 periods 만큼 뒤로 민다 (분기 그리드면 달력 분기, 일별이면 거래일 행).
 
         Args:
             periods: 미는 행 수 (0 이상 — 음수는 미래 행을 당겨 온다).
@@ -420,6 +531,14 @@ class Field(Expr):
         """
         return ctx.field(self.name)
 
+    def required_fields(self) -> frozenset[str]:
+        """이 리프가 읽는 필드 하나.
+
+        Returns:
+            `{name}`.
+        """
+        return frozenset({self.name})
+
     def describe(self) -> str:
         """필드명 그대로.
 
@@ -518,6 +637,23 @@ class ConstantExpressionError(ValueError):
             f"표현식에 필드(F.revenue 등)를 하나 이상 넣으세요."
         )
         self.value = value
+
+
+def _child_exprs(value: object) -> list[Expr]:
+    """노드 속성 값에서 자식 표현식을 꺼낸다 (`Expr.required_fields`).
+
+    Args:
+        value: 데이터클래스 노드의 속성 값.
+
+    Returns:
+        value 가 Expr 이면 `[value]`, 튜플·리스트·frozenset 이면 그 안의 Expr 들,
+        그 밖에는 빈 리스트.
+    """
+    if isinstance(value, Expr):
+        return [value]
+    if isinstance(value, (tuple, list, frozenset)):
+        return [item for item in value if isinstance(item, Expr)]
+    return []
 
 
 def _lift(x: Expr | float) -> Expr:
@@ -832,6 +968,9 @@ class TTM(Expr):
     def eval(self, ctx: PanelContext) -> Panel:
         """4분기 이동합(관측 4개 필수)을 계산한다. 단일 스톡 필드면 그대로.
 
+        창은 달력 분기 4개다 — 분기 행이 빠졌으면 그 창은 관측 3개 이하라 NaN 이다.
+        예전에는 행 4개를 더해 5분기 이상에 걸친 합을 TTM 으로 냈다(QO-3, 이슈 #120).
+
         Args:
             ctx: 평가 컨텍스트.
 
@@ -841,7 +980,10 @@ class TTM(Expr):
         panel = _require_quarterly(self.child, ctx, "ttm()")
         if _is_stock(self.child, ctx):
             return panel
-        return panel.with_data(panel.data.rolling(4, min_periods=4).sum())
+        summed = _on_contiguous_quarters(
+            panel.data, lambda frame: frame.rolling(4, min_periods=4).sum(), self.describe()
+        )
+        return panel.with_data(summed)
 
     def describe(self) -> str:
         """함수 호출 표기.
@@ -890,6 +1032,10 @@ class Growth(Expr):
     def eval(self, ctx: PanelContext) -> Panel:
         """periods 분기 전 대비 성장률을 계산한다.
 
+        비교 대상은 달력상 periods 분기 전이다 — 그 분기 행이 없으면 NaN 이다. 예전에는
+        행 단위로 밀어 분기 행이 빠지면 더 먼 분기와 비교했다(QO-3, 이슈 #120). 규모 기준의
+        과거 값도 scale 자신의 분기 인덱스에서 같은 방식으로 민다.
+
         Args:
             ctx: 평가 컨텍스트.
 
@@ -902,16 +1048,21 @@ class Growth(Expr):
         """
         panel = _require_quarterly(self.child, ctx, f"{self.label}()")
         cur = panel.data
-        prev = cur.shift(self.periods)
+        name = self.describe()
+        prev = _shift_rows(cur, self.periods, "quarterly", name)
         denom = prev.abs()
         if self.scale is None:
             return panel.with_data(_safe_div(cur - prev, denom))
 
         scale = _require_quarterly(self.scale, ctx, f"{self.label}() scale")
-        size = scale.data.reindex(index=cur.index, columns=cur.columns).abs()
+        scale_abs = scale.data.abs()
+        size = scale_abs.reindex(index=cur.index, columns=cur.columns)
+        size_prev = _shift_rows(scale_abs, self.periods, "quarterly", name).reindex(
+            index=cur.index, columns=cur.columns
+        )
         reference = np.fmax(
             size.to_numpy(dtype="float64"),
-            size.shift(self.periods).to_numpy(dtype="float64"),
+            size_prev.to_numpy(dtype="float64"),
         )
         with np.errstate(invalid="ignore"):
             tiny = denom.to_numpy(dtype="float64") < _GROWTH_DENOM_REL * reference
@@ -934,14 +1085,15 @@ class Growth(Expr):
 class Diff(Expr):
     """n기 차분. 성장률 위에 걸면 '가속'이 된다.
 
-    간격은 **그리드의 행 단위**다 — 분기 그리드면 분기, 일별 그리드면 거래일이다. 같은
-    `periods=4` 가 분기 자식에서는 1년, 일별 자식에서는 4거래일이다(리뷰 EXP-5). 횡단면
-    연산(winsor·zscore·neutralize)은 결과를 일별로 바꾸므로 그 위에 걸면 단위가 바뀐다 —
-    `tests/factor/test_pit_tail.py` 의 등록 팩터 가드가 그런 조합을 막는다.
+    간격은 **그리드 단위**다 — 분기 그리드면 달력 분기(빠진 분기 행은 NaN, QO-3), 일별
+    그리드면 거래일 행이다. 같은 `periods=4` 가 분기 자식에서는 1년, 일별 자식에서는
+    4거래일이다(리뷰 EXP-5). 횡단면 연산(winsor·zscore·neutralize)은 결과를 일별로
+    바꾸므로 그 위에 걸면 단위가 바뀐다 — `tests/factor/test_pit_tail.py` 의 등록 팩터
+    가드가 그런 조합을 막는다.
 
     Attributes:
         child: 차분할 표현식 (그리드 무관).
-        periods: 차분 간격(행 수, 0 이상).
+        periods: 차분 간격(분기 그리드면 분기 수, 일별이면 행 수, 0 이상).
         label: describe 에 쓰는 이름.
     """
 
@@ -958,7 +1110,7 @@ class Diff(Expr):
         _check_non_negative(f"{self.label}()", periods=self.periods)
 
     def eval(self, ctx: PanelContext) -> Panel:
-        """x_t − x_{t−periods} 를 계산한다.
+        """x_t − x_{t−periods} 를 계산한다 (분기 그리드면 달력 분기 기준).
 
         Args:
             ctx: 평가 컨텍스트.
@@ -967,7 +1119,8 @@ class Diff(Expr):
             자식과 같은 그리드의 Panel.
         """
         panel = self.child.eval(ctx)
-        return panel.with_data(panel.data - panel.data.shift(self.periods))
+        prev = _shift_rows(panel.data, self.periods, panel.grid, self.describe())
+        return panel.with_data(panel.data - prev)
 
     def describe(self) -> str:
         """함수 호출 표기.
@@ -982,11 +1135,12 @@ class Diff(Expr):
 class Shift(Expr):
     """값을 periods 행 뒤로 미는 노드 (`Expr.lag`).
 
-    간격은 그리드의 행 단위다 — 분기 그리드면 분기, 일별 그리드면 거래일(`Diff` 참조).
+    간격은 그리드 단위다 — 분기 그리드면 달력 분기(빠진 분기 행은 NaN, QO-3), 일별
+    그리드면 거래일 행(`Diff` 참조).
 
     Attributes:
         child: 밀 표현식.
-        periods: 미는 행 수 (0 이상).
+        periods: 미는 간격 (분기 그리드면 분기 수, 일별이면 행 수, 0 이상).
     """
 
     child: Expr
@@ -1001,7 +1155,7 @@ class Shift(Expr):
         _check_non_negative("lag()", periods=self.periods)
 
     def eval(self, ctx: PanelContext) -> Panel:
-        """자식 값을 periods 행 민다.
+        """자식 값을 periods 만큼 민다 (분기 그리드면 달력 분기).
 
         Args:
             ctx: 평가 컨텍스트.
@@ -1010,7 +1164,7 @@ class Shift(Expr):
             자식과 같은 그리드의 Panel. 공시일은 자식 그대로.
         """
         panel = self.child.eval(ctx)
-        return panel.with_data(panel.data.shift(self.periods))
+        return panel.with_data(_shift_rows(panel.data, self.periods, panel.grid, self.describe()))
 
     def describe(self) -> str:
         """함수 호출 표기.
@@ -1200,6 +1354,14 @@ class CrossSection(Expr):
         groups = ctx.groups(self.group, panel) if self.group else None
         return panel.with_data(_apply_cross_section(panel.data, self.how, self.param, groups))
 
+    def _implicit_fields(self) -> frozenset[str]:
+        """그룹 키(meta 필드명).
+
+        Returns:
+            group 이 있으면 `{group}`, 없으면 빈 집합.
+        """
+        return frozenset({self.group}) if self.group else frozenset()
+
     def describe(self) -> str:
         """함수 호출 표기.
 
@@ -1237,6 +1399,14 @@ class Neutralize(Expr):
         panel = _as_of_daily(self.child.eval(ctx), ctx)
         design = ctx.design_matrix(self.keys, panel)
         return panel.with_data(_residualize(panel.data, design))
+
+    def _implicit_fields(self) -> frozenset[str]:
+        """설계행렬이 읽는 이름 — "size" 는 일별 `mcap`, 나머지 키는 그 이름 그대로.
+
+        Returns:
+            통제 키가 읽는 필드 이름 집합 (`PanelContext.design_matrix` 참조).
+        """
+        return frozenset(_NEUTRALIZE_SOURCES.get(key, key) for key in self.keys)
 
     def describe(self) -> str:
         """함수 호출 표기.

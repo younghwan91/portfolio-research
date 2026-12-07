@@ -4,12 +4,13 @@
 결측인 calendardate 행을 버리므로, 좁은 티커 컨텍스트에서는 "한 행 전"이 "한 분기 전"이
 아닐 수 있다(리뷰 QO-3). 여기 노드들은 빠진 분기말을 채운 연속 분기 위에서 계산한 뒤
 원래 행으로 되돌린다. 인덱스가 이미 연속이면 값은 예전과 비트 단위로 같다.
+
+그 헬퍼 `_on_contiguous_quarters` 는 DSL(`dsl.expr`)에 있다 — DSL 의 `ttm`·`qoq`·`yoy`·
+`accel`·`lag` 도 같은 함수로 분기 행 이동을 한다(이슈 #120).
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, get_args
 
@@ -17,9 +18,12 @@ import numpy as np
 import pandas as pd
 
 from opt_portfolio.factor.dsl.context import PanelContext
-from opt_portfolio.factor.dsl.expr import Expr, Panel, _require_quarterly
-
-logger = logging.getLogger(__name__)
+from opt_portfolio.factor.dsl.expr import (
+    Expr,
+    Panel,
+    _on_contiguous_quarters,
+    _require_quarterly,
+)
 
 #: 분기 롤링 집계 이름. 일별 `Rolling.how` 와 같은 집합이다.
 QuarterlyHow = Literal["mean", "std", "sum", "min", "max"]
@@ -29,50 +33,12 @@ _QUARTERLY_HOWS: tuple[str, ...] = get_args(QuarterlyHow)
 MIN_QUARTERLY_OBS = 4
 
 
-def _on_contiguous_quarters(
-    data: pd.DataFrame, op: Callable[[pd.DataFrame], pd.DataFrame], name: str
-) -> pd.DataFrame:
-    """빠진 분기말 행을 채운 연속 분기 위에서 행 연산을 하고 원래 행으로 되돌린다.
-
-    Args:
-        data: (calendardate × ticker) 분기 프레임.
-        op: 행 단위 연산 (shift·rolling).
-        name: 로그에 남길 연산 이름.
-
-    Returns:
-        data 와 같은 인덱스·열의 결과. 인덱스가 이미 연속 분기말이면 `op(data)` 그대로다.
-        분기말이 아닌 날짜가 섞여 있으면 연속성을 판정할 수 없어 경고를 남기고 행 단위로
-        계산한다.
-    """
-    index = data.index
-    if len(index) < 2 or not isinstance(index, pd.DatetimeIndex):
-        return op(data)
-    full = pd.date_range(index.min(), index.max(), freq="QE")
-    if not bool(index.isin(full).all()):
-        logger.warning(
-            "%s: 분기 인덱스에 분기말이 아닌 날짜가 있어 행 단위로 계산합니다 "
-            "(행 하나가 한 분기라는 가정을 확인할 수 없음)",
-            name,
-        )
-        return op(data)
-    if len(full) == len(index):
-        return op(data)
-    logger.warning(
-        "%s: 분기 인덱스에 빠진 분기말 %d개 — 연속 분기로 펼쳐 계산합니다 (%s ~ %s)",
-        name,
-        len(full) - len(index),
-        index.min().date(),
-        index.max().date(),
-    )
-    return op(data.reindex(full)).reindex(index)
-
-
 @dataclass(frozen=True)
 class QuarterlyLag(Expr):
     """분기 그리드의 n분기 전 값. 빠진 분기 행이 있어도 달력상 n분기 전을 가리킨다.
 
-    `Expr.lag` 는 그리드를 가리지 않는 행 이동이라 분기 행이 빠지면 조용히 더 먼 분기를
-    가리킨다(QO-3). 이 노드는 분기 그리드만 받고 연속 분기 위에서 민다.
+    `Expr.lag` 도 분기 그리드에서는 이제 달력 분기로 민다(이슈 #120). 이 노드는 거기에 더해
+    분기 그리드만 받는다 — 일별 표현식에 걸면 "n거래일 전" 대신 `GridError` 다(QO-3).
 
     Attributes:
         child: 분기 그리드 표현식.
