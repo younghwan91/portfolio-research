@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   던지고, DAILY 가 가격보다 일찍 끝나면 경고한다. `requires` 는 바꾸지 않았다 — 바꾸면 `subscribed` 가
   SF1·SEP 뿐인 설정에서 팩터가 빠져 게시 수치가 움직인다. 배치 사이 '최초 공시 우선'이 적재 순서에
   의존한다는 것(ST-13)과 운영 수칙을 `04-data-contract.md` §2 에 적었다.
+- **DSL 분기 이동을 달력 분기 단위로(QO-3 의 DSL 쪽).** `ttm`·`qoq`·`yoy`·`accel`·`lag` 가 행 단위로
+  움직여, 분기 행이 빠진 컨텍스트에서 조용히 더 먼 분기와 비교·합산했다. 라이브러리(#107)와 같은 헬퍼로
+  고쳤다. 전 종목 컨텍스트의 게시 수치는 바뀌지 않을 것으로 보지만 재측정(#100)에서 확인한다.
+- **필요한 분기 필드만 싣는다(B-9 호출 쪽).** `opt-factor` 와 연구 스크립트가 팩터·유니버스 필터가 읽는
+  분기 필드만 스토어에서 싣는다(`Expr.required_fields`·`registry.context_fields`·`cli.strategy_fields`).
+  필드가 빠지면 `MissingDataError` 로 멈추고, 도출할 수 없는 팩터가 끼면 경고 후 전 필드를 싣는다.
 
 ### Fixed — 감사·리뷰 잔여 발견 (2026-12-07, #103~#119)
 

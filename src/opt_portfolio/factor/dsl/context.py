@@ -63,7 +63,15 @@ class PanelContext:
             공시일을 쓰기 위한 오버라이드. `DEFAULT_AVAIL_SOURCE`(SF1)만 없을 때
             `availability` 로 대신하고, 다른 소스가 없으면 `MissingDataError` 다.
         daily: {필드명: (거래일 × ticker) 프레임}
-        meta: {필드명: (ticker → 값) 시리즈}. 섹터·소재지 등 저빈도 속성.
+        meta: {키: 시리즈}. 두 종류가 섞여 있다.
+            - (ticker → 값) 시리즈: 스토어 `tickers` 테이블의 현재 스냅샷 —
+              sector·industry·location·category·name·siccode·is_delisted 등 저빈도 속성.
+              `field()` 가 거래일 캘린더로 펼치고, `groups()`·`design_matrix()` 가 그룹
+              라벨·더미로 쓴다. 과거 날짜에도 현재 분류다(`02-universe-spec.md` §4).
+            - `"benchmark_return"`: **날짜 인덱스**의 벤치마크 일별 수익률 시리즈
+              (`PITStore.build_context(benchmark=...)` 가 넣는다). 티커 인덱스가 아니므로
+              `field()` 로 읽으면 안 된다 — 베타 팩터(`library.price.Beta`)가 직접 꺼내고,
+              파이프라인 타이밍은 close 에 벤치마크 열이 없을 때만 쓴다.
         calendar: 일별 평가 캘린더 (거래일). 미지정 시 daily `close` 의 인덱스.
     """
 
