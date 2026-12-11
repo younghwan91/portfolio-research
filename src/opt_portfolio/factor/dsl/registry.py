@@ -156,6 +156,16 @@ class FactorSpec:
         """
         return (self.scoring_expr() if scoring else self.expr).eval(ctx)
 
+    def required_fields(self) -> frozenset[str] | None:
+        """스코어링 표현식이 읽는 필드 이름들 (`Expr.required_fields`).
+
+        스코어링 꼬리(중립화 통제변수·그룹 키)까지 포함한다.
+
+        Returns:
+            필드 이름 집합. 표현식에 무엇을 읽는지 알 수 없는 노드가 있으면 None.
+        """
+        return self.scoring_expr().required_fields()
+
     def score_panel(self, ctx: PanelContext, dates: pd.DatetimeIndex) -> pd.DataFrame:
         """주어진 날짜들에서의 스코어 패널 — 파이프라인·CLI·연구 스크립트의 공통 진입점.
 
@@ -536,6 +546,38 @@ def derive_acceleration(
             notes="2차 차분 — 노이즈 증폭에 주의",
         ),
     }
+
+
+def context_fields(
+    specs: Iterable[FactorSpec], extra: Iterable[Expr] = ()
+) -> frozenset[str] | None:
+    """팩터들과 추가 표현식을 평가하는 데 필요한 필드 이름의 합집합.
+
+    `PITStore.build_context(quarterly_fields=...)` 에 넘긴다 — 예전에는 아무도 넘기지 않아
+    실행마다 분기 필드 44개를 전부 피벗했다(감사 B-9, 이슈 #120). 결과는 실제로 읽는 필드와
+    같거나 그보다 넓다. 필드가 빠지면 평가가 `MissingDataError` 로 멈추므로 조용히 NaN
+    팩터가 되지는 않는다(CLAUDE.md §1).
+
+    Args:
+        specs: 평가할 팩터들.
+        extra: 팩터 밖에서 같은 컨텍스트로 평가할 표현식 (유니버스 필터 등).
+
+    Returns:
+        필드 이름 집합. 무엇을 읽는지 알 수 없는 팩터·표현식이 하나라도 있으면 경고를
+        남기고 None — 호출자는 전 필드를 싣는다(메모리보다 정확성이 먼저다).
+    """
+    found: set[str] = set()
+    targets = [(spec.name, spec.scoring_expr()) for spec in specs]
+    targets += [(expr.describe(), expr) for expr in extra]
+    for name, expr in targets:
+        names = expr.required_fields()
+        if names is None:
+            logger.warning(
+                "%s 가 읽는 필드를 표현식에서 알아낼 수 없어 분기 필드를 전부 싣습니다", name
+            )
+            return None
+        found |= names
+    return frozenset(found)
 
 
 class DuplicateFactorError(ValueError):

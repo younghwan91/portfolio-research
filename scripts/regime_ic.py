@@ -24,7 +24,7 @@ warnings.filterwarnings("ignore", category=PerformanceWarning)
 import opt_portfolio.factor.library  # noqa: F401,E402
 from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402
 from opt_portfolio.factor.data.store import PITStore  # noqa: E402
-from opt_portfolio.factor.dsl.registry import REGISTRY  # noqa: E402
+from opt_portfolio.factor.dsl.registry import REGISTRY, context_fields  # noqa: E402
 from opt_portfolio.factor.research.ic import forward_returns  # noqa: E402
 from opt_portfolio.factor.research.regime import classify, factor_ic_by_regime  # noqa: E402
 
@@ -48,7 +48,10 @@ FACTORS = [
 ]
 
 store = PITStore("/home/young/data/us.duckdb")
-ctx = store.build_context()
+# 표의 팩터가 읽는 분기 필드만 싣는다 (감사 B-9). 모르는 이름은 아래 루프가 알린다.
+ctx = store.build_context(
+    quarterly_fields=context_fields(REGISTRY.get(n) for n in FACTORS if n in REGISTRY)
+)
 close = ctx.daily["close"]
 grid = pd.Series(close.index, index=close.index).resample("ME").last().dropna()
 dates = pd.DatetimeIndex(grid.to_numpy())

@@ -320,6 +320,9 @@ _PRICE = [
     _f("volume", "price", "daily", "SEP", "거래량", sharadar="volume", fmp="volume"),
     # mcap·ev 의 원천은 SEP 가 아니라 DAILY 다 (`SharadarProvider.daily_metrics`, 백만 달러 →
     # 달러 환산). DAILY 를 적재하지 않으면 이 두 필드만 통째로 빈다 (리뷰 SC-4).
+    # 팩터 `requires`·전략 `subscribed` 는 구독 단위라 이를 "SEP" 로 묶어 두고 (바꾸면 SF1·SEP
+    # 만 적은 설정에서 mcap 팩터가 빠져 게시 수치가 움직인다), DAILY 미적재는 스토어를 보는
+    # `PITStore.build_context` 가 `MissingDataError` 로 잡는다 (이슈 #120).
     _f("mcap", "price", "daily", "DAILY", "시가총액 (일별)", sharadar="marketcap", fmp="marketCap"),
     _f("ev", "price", "daily", "DAILY", "기업가치", sharadar="ev", fmp="enterpriseValue"),
     _f("dividends", "price", "daily", "SEP", "배당락 배당금", sharadar="dividends"),

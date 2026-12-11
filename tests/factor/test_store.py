@@ -17,6 +17,7 @@ import pytest
 
 from opt_portfolio.factor.data.schema import FIELDS
 from opt_portfolio.factor.data.store import META_FIELDS, PRICE_FIELDS, PITStore, ReadOnlyStoreError
+from opt_portfolio.factor.dsl.context import MissingDataError
 from tests.factor.conftest import BENCH, populate
 
 
@@ -483,6 +484,73 @@ class TestBuildContextGuards:
             store.upsert_fundamentals(pd.DataFrame(rows[1:]))
             ctx = store.build_context()
         assert ctx.quarterly["netinc"].iloc[0, 0] == 1.0
+
+
+def _sep_only_store(daily_until: str | None = None) -> PITStore:
+    """가격(SEP)만 있고 DAILY(mcap)는 없거나 `daily_until` 까지만 있는 인메모리 스토어.
+
+    Args:
+        daily_until: DAILY 시총을 이 날짜까지만 병합한다. None 이면 DAILY 를 적재하지 않는다.
+
+    Returns:
+        2024-01-01 부터 20거래일, 티커 A 하나인 스토어. 닫는 것은 호출자 몫이다.
+    """
+    days = pd.bdate_range("2024-01-01", periods=20)
+    store = PITStore(":memory:")
+    store.upsert_prices(pd.DataFrame({"ticker": "A", "date": days, "close": 100.0, "volume": 1e6}))
+    if daily_until is not None:
+        held = days[days <= pd.Timestamp(daily_until)]
+        store.upsert_prices(pd.DataFrame({"ticker": "A", "date": held, "mcap": 1e9}))
+    return store
+
+
+class TestDailyLoadGuard:
+    """이슈 #120 (SC-4 잔여): DAILY 미적재를 조립 단계에서 시끄럽게 드러낸다.
+
+    팩터 `requires` 와 전략 `subscribed` 는 mcap 을 "SEP" 로 묶으므로 구독 검사는 DAILY
+    누락을 보지 못한다. 옛 `build_context` 는 mcap 없는 컨텍스트를 조용히 돌려줬고, 시총
+    가중은 `market_caps=None` 으로, 시총 팩터는 빈 시총으로 빠졌다 (CLAUDE.md §1).
+    DAILY 는 있는데 한 필드(`ev`)만 빈 경우는 경고로 남는다 —
+    `TestBuildContextGuards.test_requested_but_empty_price_field_warns`.
+    """
+
+    def test_store_without_daily_raises(self) -> None:
+        with _sep_only_store() as store, pytest.raises(MissingDataError, match="DAILY"):
+            store.build_context()
+
+    def test_cli_price_fields_raise_too(self) -> None:
+        """`opt-factor backtest`·`optimize` 가 넘기는 필드 묶음 — mcap 을 명시한다."""
+        with _sep_only_store() as store, pytest.raises(MissingDataError, match="--tables daily"):
+            store.build_context(price_fields=("close", "closeunadj", "volume", "mcap"))
+
+    def test_not_requesting_daily_fields_is_fine(self) -> None:
+        with _sep_only_store() as store:
+            ctx = store.build_context(price_fields=("close", "volume"))
+        assert set(ctx.daily) == {"close", "volume"}
+
+    def test_range_after_daily_ends_raises(self) -> None:
+        """DAILY 가 앞 구간에만 있으면 그 뒤 범위만 조립할 때는 미적재와 같다."""
+        with (
+            _sep_only_store(daily_until="2024-01-10") as store,
+            pytest.raises(MissingDataError, match="DAILY"),
+        ):
+            store.build_context(start="2024-01-15")
+
+    def test_daily_ending_early_warns(self, caplog: pytest.LogCaptureFixture) -> None:
+        """DAILY 가 가격보다 일찍 끝나면 끝 구간 시총이 빈다 — 멈추지 않고 경고한다."""
+        with _sep_only_store(daily_until="2024-01-10") as store, caplog.at_level(logging.WARNING):
+            ctx = store.build_context()
+        assert "mcap" in ctx.daily
+        assert "DAILY(mcap) 값이 2024-01-10 에서 끝나는데" in caplog.text
+        assert "끝 12거래일" in caplog.text
+
+    def test_normal_store_passes_quietly(
+        self, synth_store: PITStore, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            ctx = synth_store.build_context(benchmark=BENCH)
+        assert "mcap" in ctx.daily
+        assert "DAILY" not in caplog.text
 
 
 class TestQuarterlyFieldSelection:

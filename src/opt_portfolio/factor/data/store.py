@@ -51,7 +51,7 @@ import numpy as np
 import pandas as pd
 
 from opt_portfolio.factor.data import schema
-from opt_portfolio.factor.dsl.context import PanelContext
+from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,11 @@ INSIDER_FIELDS = _quarterly_fields(("SF2",))
 ESTIMATE_FIELDS = _quarterly_fields(("FMP",))
 PRICE_FIELDS = sorted(
     s.name for s in schema.FIELDS.values() if s.grid == "daily" and s.kind in ("price", "stock")
+)
+#: DAILY 에서 오는 일별 필드 (mcap·ev). SEP 와 따로 적재되므로 빠져도 가격은 멀쩡해 보인다 —
+#: `build_context` 가 통째로 빈 경우를 잡는다 (SC-4 잔여, 이슈 #120).
+DAILY_FIELDS = sorted(
+    s.name for s in schema.FIELDS.values() if s.grid == "daily" and s.source == "DAILY"
 )
 META_FIELDS = sorted(s.name for s in schema.FIELDS.values() if s.kind == "meta") + ["name"]
 EVENT_COLUMNS = ("ticker", "date", "action", "value", "name", "contraticker")
@@ -1042,6 +1047,8 @@ class PITStore:
             ValueError: `tickers` 가 빈 목록일 때 (None 과 달리 '종목 없음' 이다 —
                 전 종목을 싣는 최대 메모리 경로로 바뀌면 안 된다), 또는 가격 테이블에 키
                 중복이 있을 때.
+            MissingDataError: DAILY 필드(mcap·ev)를 요청했는데 (`price_fields=None` 포함)
+                범위 안에 가격 행만 있고 DAILY 값이 한 칸도 없을 때 — DAILY 미적재 (SC-4).
         """
         if tickers is not None and len(tickers) == 0:
             raise ValueError("tickers=[] 는 빈 유니버스다 — 전 종목을 원하면 None 을 넘겨라")
@@ -1096,6 +1103,7 @@ class PITStore:
                     "요청한 일별 필드 %s 의 값이 이 범위에 하나도 없다 — ctx.daily 에서 빠진다",
                     empty,
                 )
+        self._check_daily_loaded(daily, start, end, tickers, price_fields)
 
         calendar = None
         for frame in daily.values():
@@ -1204,16 +1212,7 @@ class PITStore:
         """
         if not self._has_table("prices"):
             return {}
-        clauses, params = [], []
-        if tickers:
-            clauses.append(f"ticker IN ({', '.join('?' * len(tickers))})")
-            params.extend(tickers)
-        if start is not None:
-            clauses.append("date >= ?")
-            params.append(str(pd.Timestamp(start).date()))
-        if end is not None:
-            clauses.append("date <= ?")
-            params.append(str(pd.Timestamp(end).date()))
+        clauses, params = self._price_clauses(start, end, tickers)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
         # 필드 선택은 **SQL 단계에서** 한다. SELECT * 로 전부 읽은 뒤 버리면
@@ -1308,6 +1307,135 @@ class PITStore:
             return {}
         raw = raw.set_index("ticker")
         return {f: raw[f] for f in META_FIELDS if f in raw.columns}
+
+    @staticmethod
+    def _price_clauses(
+        start: str | pd.Timestamp | None,
+        end: str | pd.Timestamp | None,
+        tickers: list[str] | None,
+    ) -> tuple[list[str], list[str]]:
+        """prices 조회의 WHERE 조건 목록과 바인드 파라미터를 만든다.
+
+        Args:
+            start: 시작일 (포함). None 이면 걸지 않는다.
+            end: 종료일 (포함). None 이면 걸지 않는다.
+            tickers: 티커 필터. None 이거나 비었으면 걸지 않는다.
+
+        Returns:
+            (`AND` 로 이을 조건 목록, `?` 에 순서대로 바인드할 값 목록).
+        """
+        clauses: list[str] = []
+        params: list[str] = []
+        if tickers:
+            clauses.append(f"ticker IN ({', '.join('?' * len(tickers))})")
+            params.extend(tickers)
+        if start is not None:
+            clauses.append("date >= ?")
+            params.append(str(pd.Timestamp(start).date()))
+        if end is not None:
+            clauses.append("date <= ?")
+            params.append(str(pd.Timestamp(end).date()))
+        return clauses, params
+
+    def _has_price_rows(
+        self,
+        start: str | pd.Timestamp | None,
+        end: str | pd.Timestamp | None,
+        tickers: list[str] | None,
+        extra: str | None = None,
+    ) -> bool:
+        """범위 안에 (추가 조건을 만족하는) prices 행이 하나라도 있는가.
+
+        Args:
+            start: 시작일 (포함). None 이면 처음부터.
+            end: 종료일 (포함). None 이면 끝까지.
+            tickers: 티커 필터. None 이면 전부.
+            extra: 덧붙일 SQL 조건. 컬럼명은 스키마 화이트리스트에서만 온다.
+
+        Returns:
+            행이 있으면 True.
+        """
+        clauses, params = self._price_clauses(start, end, tickers)
+        if extra:
+            clauses.append(extra)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = self.conn.execute(
+            f"SELECT 1 FROM prices {where} LIMIT 1",  # noqa: S608
+            params,
+        ).fetchone()
+        return row is not None
+
+    def _check_daily_loaded(
+        self,
+        daily: dict[str, pd.DataFrame],
+        start: str | pd.Timestamp | None,
+        end: str | pd.Timestamp | None,
+        tickers: list[str] | None,
+        price_fields: tuple[str, ...] | None,
+    ) -> None:
+        """DAILY(mcap·ev) 적재 누락을 조립 단계에서 드러낸다 (리뷰 SC-4 잔여, 이슈 #120).
+
+        mcap·ev 는 SEP 가 아니라 DAILY 에서 오지만, 팩터의 `requires` 와 전략의
+        `subscribed` 는 이를 `"SEP"` 로 묶는다 (구독 단위 선언이지 스토어 상태가 아니다).
+        그래서 DAILY 를 한 번도 적재하지 않은 스토어도 요구사항 검사를 통과하고, mcap
+        팩터·시총 가중·사이즈 중립화가 빈 시총 위에서 조용히 빠졌다 (CLAUDE.md §1).
+        스토어 자체를 보는 여기가 그 누락을 잡는 자리다.
+
+        - 요청한 DAILY 필드가 범위 안에 하나도 없고, 가격 행은 있는데 **어느 DAILY 필드도
+          값이 없으면** DAILY 적재가 빠진 것이므로 멈춘다. 다른 DAILY 필드는 있는데 요청한
+          필드만 빈 경우(예: `ev` 만 빈 스토어)는 필드 단위 경고가 맡는다.
+        - DAILY 값이 가격보다 일찍 끝나면 (증분 적재에서 `daily` 만 빠짐) 끝 구간의 시총이
+          빈다 — 멈추지는 않고 경고한다. 시작 쪽은 보지 않는다: DAILY 커버리지는 원래
+          SEP 보다 늦게 시작한다 (`04-data-contract.md` §5, 1998년 결측 92%).
+
+        Args:
+            daily: `_load_prices` 결과.
+            start: 일별 데이터 시작일. None 이면 처음부터.
+            end: 일별 데이터 종료일. None 이면 끝까지.
+            tickers: 실은 티커. None 이면 전부.
+            price_fields: 요청한 일별 필드. None 이면 전부 (DAILY 필드 포함).
+
+        Raises:
+            MissingDataError: DAILY 필드를 요청했고 범위 안에 가격 행이 있는데, DAILY 값이
+                한 칸도 없을 때.
+        """
+        wanted = [f for f in DAILY_FIELDS if price_fields is None or f in price_fields]
+        if not wanted or not self._has_table("prices"):
+            return
+        loaded = [f for f in wanted if f in daily]
+        if loaded:
+            close = daily.get("close")
+            if close is None or close.empty:
+                return
+            last_daily = pd.Timestamp(max(daily[f].index.max() for f in loaded))
+            lagging = int((close.index > last_daily).sum())
+            if lagging:
+                logger.warning(
+                    "DAILY(%s) 값이 %s 에서 끝나는데 가격(close)은 %s 까지 있다 — 끝 %d거래일의 "
+                    "시총이 비어 시총 필터·가중에서 종목이 빠진다. DAILY 증분 적재가 "
+                    "빠졌는지 확인하라 (`--tables ...,daily`).",
+                    "·".join(loaded),
+                    last_daily.date(),
+                    close.index.max().date(),
+                    lagging,
+                )
+            return
+        if not daily and not self._has_price_rows(start, end, tickers):
+            return  # 범위에 가격 행이 아예 없다 — DAILY 만의 문제가 아니다
+        columns = [f for f in DAILY_FIELDS if f in self._columns["prices"]]
+        if columns:
+            any_daily = " OR ".join(f'"{f}" IS NOT NULL' for f in columns)
+            if self._has_price_rows(start, end, tickers, extra=f"({any_daily})"):
+                return  # DAILY 는 적재됐고 요청한 필드만 비었다 — 필드 경고로 충분하다
+        raise MissingDataError(
+            f"DAILY 필드({', '.join(wanted)})가 요청 범위에 한 칸도 없다 — 가격(SEP)은 있는데 "
+            "DAILY 가 적재되지 않았다. 이대로 조립하면 시총 팩터·시총 필터·가중이 빈 시총 "
+            "위에서 조용히 빠진다 (CLAUDE.md §1, SC-4). DAILY 를 적재하라: "
+            "`opt-factor ingest --store <스토어> --provider sharadar --tables daily` 또는 "
+            "`opt-factor ingest --store <스토어> --provider csv --kind daily --csv <DAILY 벌크>`. "
+            "펀드(ETF)만 고른 경우라면 DAILY 가 원래 시총을 주지 않으니 price_fields 에서 "
+            "mcap·ev 를 빼라."
+        )
 
     @staticmethod
     def _where(tickers: list[str] | None) -> tuple[str, list[str]]:
