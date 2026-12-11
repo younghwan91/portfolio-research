@@ -5,7 +5,9 @@ New here? Start with the [README](../README.md) · [한국어](guide.ko.md).
 <!-- toc -->
 - [Rejection history](#rejection-history)
 - [Architecture](#architecture)
+  - [Project layout](#project-layout)
 - [Usage](#usage)
+- [Configuration](#configuration)
 - [Develop](#develop)
 <!-- /toc -->
 
@@ -15,7 +17,7 @@ New here? Start with the [README](../README.md) · [한국어](guide.ko.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/guards-dark.png">
-  <img alt="Cumulative growth of the micro-cap strategy: 153x with the guards off, 0.040x with them on — a 96% loss of principal. Log vertical axis." src="images/guards-light.png">
+  <img alt="Cumulative growth of the micro-cap strategy: 153x with the guards off, 0.040x with them on — a 96% loss of principal. Log vertical axis." src="images/guards-light.png" width="100%">
 </picture>
 
 *Same strategy, same window; the only difference is slippage, minimum price and
@@ -53,7 +55,7 @@ flowchart LR
     subgraph Factor engine
         SH[(Sharadar<br/>sf1 · sep · daily · actions)] -->|"opt-factor ingest"| STORE[(PITStore<br/>us.duckdb)]
         STORE --> CTX["PanelContext<br/>(datekey-aligned, no look-ahead)"]
-        CTX --> DSL["Factor DSL<br/>158 factors, factor/library"]
+        CTX --> DSL["Factor DSL<br/>155 factors, factor/library"]
         DSL --> UNIV["Universe filters<br/>price · dollar-volume · sector"]
         UNIV --> PIPE["FactorPipeline.run<br/>factor/pipeline.py"]
         PIPE --> BT["Backtest engine<br/>factor/backtest"]
@@ -76,9 +78,37 @@ flowchart LR
     end
 ```
 
+### Project layout
+
+```text
+src/opt_portfolio/
+├── factor/            # factor engine — the main subsystem
+│   ├── data/          #   vendor adapters (Sharadar, FMP), PIT validation, DuckDB PITStore
+│   ├── dsl/           #   factor expression language and PanelContext (no look-ahead)
+│   ├── library/       #   155 factor definitions
+│   ├── universe/      #   price / dollar-volume / sector / market-cap filters
+│   ├── portfolio/     #   scoring and weighting schemes
+│   ├── backtest/      #   backtest engine, cost model, 200-day timing overlay
+│   ├── optimize/      #   walk-forward search
+│   ├── research/      #   IC, quantiles, regimes, Deflated Sharpe + PBO
+│   ├── pipeline.py    #   StrategyConfig → scores → backtest
+│   └── cli.py · tui.py · holdings.py · report.py
+├── taa/               # ETF tactical allocation (imports only factor.research.overfitting)
+├── strategies/ · analysis/ · core/ · ui/   # original VAA system, kept as a record
+└── config.py · utils/
+configs/    # one JSON per strategy (adopted, rejected, retired) + search spaces
+results/    # published walk-forward returns and IC tables
+scripts/    # research and reproduction scripts
+tests/      # offline test suite (tests/factor/ for the engine)
+docs/       # guide, factor library, specs, journal
+```
+
+Module dependencies, data flow and the store schema are in [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 ## Usage
 
-> Reproducing the ingest/optimize commands below needs a
+> Everything reported in the README was measured on data through 2026-08-14 and ships
+> in [`results/`](../results/). Reproducing the ingest/optimize commands below needs a
 > [Sharadar](https://sharadar.com) subscription — the only retail-priced source with
 > point-in-time fundamentals *and* delisted coverage. The adapter sits behind a neutral
 > `Provider` protocol, so swapping sources means rewriting one file.
@@ -86,23 +116,49 @@ flowchart LR
 ```bash
 # Ingest data (Sharadar subscription required)
 export SHARADAR_API_KEY=...
-opt-factor ingest --store us.duckdb --provider sharadar \
+uv run opt-factor ingest --store us.duckdb --provider sharadar \
   --tables sf1,sep,daily,actions,sp500,tickers
 
 # Screen factor predictive power — decile spread, IC, turnover
 uv run python scripts/factor_lab.py --store us.duckdb --factors GP_A,PER,SIZE
 
 # Official performance (walk-forward + Deflated Sharpe)
-opt-factor optimize --store us.duckdb --config configs/strategy_lean_timed.json \
+uv run opt-factor optimize --store us.duckdb --config configs/strategy_lean_timed.json \
   --space configs/space.json --objective calmar
 
 # What to buy today (pass current holdings to get a trade plan)
-opt-factor holdings --store us.duckdb \
+uv run opt-factor holdings --store us.duckdb \
   --config configs/strategy_lean_timed.json --current my_holdings.csv
 
 # TAA: 9 configurations · PBO · verdict table
 uv run python scripts/run_taa.py
 ```
+
+A full-history `optimize` uses 5–12 GB of RAM; run walk-forwards one at a time.
+
+## Configuration
+
+A strategy is one JSON file read by `opt-factor` (unknown keys abort). The fields most likely to matter:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `factors` / `factor_weights` | — / equal | Factor names from `opt-factor factors` |
+| `timing_ma_days` | `null` | e.g. `200`: hold cash when the benchmark is below its moving average |
+| `universe.min_price_usd` | **5.0** | Guard — minimum unadjusted price |
+| `universe.min_adv_usd` | **1,000,000** | Guard — minimum 20-day average dollar volume |
+| `universe.min_mcap_usd` / `max_mcap_usd` | `null` | Market-cap band |
+| `backtest.n_stocks` · `rebalance` · `weighting` · `max_weight` | 20 · `ME` · `equal` · 0.10 | Portfolio construction |
+| `backtest.cost.commission_bps` | **5.0** | Per side, list price |
+| `backtest.cost.slippage_bps` | **10.0** | Guard |
+
+Turning a guard off (setting it to `0`/`null`) must be justified in the config or the commit: a micro-cap headline once stood on guards that were silently off. `space.json` defines the walk-forward search space as `["int"|"float", lo, hi]` or `["cat", [...]]`. The full schema is in [ARCHITECTURE.md §6](../ARCHITECTURE.md#6-strategy-and-search-space-config).
+
+| Environment variable | Needed for |
+|---|---|
+| `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (falls back to `NASDAQ_DATA_LINK_API_KEY`) |
+| `FMP_API_KEY` | Optional FMP adapter (short interest, estimates); no CLI command uses it yet |
+
+No other environment variables are read; tests and every read-only command run without them.
 
 ## Develop
 
