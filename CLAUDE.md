@@ -123,3 +123,9 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 | `docs/rules.md` | 절대 규칙·알려진 제약 전문(G안 붕괴·E안 운용 후보·남은 제약) |
 | `docs/journal/README.md` | 연구 저널 — 고친 것·폐기한 것·기각한 것 |
 | `docs/taa/01-results.md` · `configs/README.md` | TAA 결과 · 설정 공개 방침 |
+
+## Branches (git flow)
+
+- Work PRs (`feat/`, `fix/`, `docs/`, `chore/`) target `develop` and squash-merge.
+- `main` takes only `release/x.y.z` (merge commit, then tag `vx.y.z`) and `hotfix/` (then merge `main` back into `develop`).
+- Both branches are protected by rulesets ("main via PR", "develop via PR"), with strict status checks; direct pushes are rejected.
