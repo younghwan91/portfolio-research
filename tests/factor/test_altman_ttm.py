@@ -112,6 +112,7 @@ class TestAltmanUsesAnnualFlows:
 
 class TestDistressFilterUsesTtmZ:
     CONFIG = UniverseConfig(
+        index_membership=None,
         exclude_financials=False,
         exclude_china=False,
         exclude_ptp=False,

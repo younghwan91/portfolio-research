@@ -30,7 +30,7 @@ from opt_portfolio.factor.research import selection as selection_mod
 from opt_portfolio.factor.universe.filters import ADV_MIN_PERIODS, ADV_WINDOW_DAYS, UniverseConfig
 from tests.factor.conftest import BENCH
 
-_UNIVERSE = UniverseConfig(min_adv_usd=0.0, exclude_distressed=False)
+_UNIVERSE = UniverseConfig(index_membership=None, min_adv_usd=0.0, exclude_distressed=False)
 _FACTORS = ("PGPR", "GP_A", "MOM_12_1")
 _START, _END = pd.Timestamp("2020-01-02"), pd.Timestamp("2020-12-31")
 _PIPELINE_LOGGER = "opt_portfolio.factor.pipeline"
@@ -159,7 +159,9 @@ class TestReleaseDailyFields:
     ) -> None:
         """B-8: 유니버스(closeunadj·volume 필터)와 패널을 만든 뒤에 놓고, 탐색은 계속 돈다."""
         config = _config(
-            universe=UniverseConfig(exclude_distressed=False),  # 최소주가·ADV 필터 켬
+            universe=UniverseConfig(
+                index_membership=None, exclude_distressed=False
+            ),  # 최소주가·ADV 필터 켬
             backtest=BacktestConfig(n_stocks=5),
         )
         pipe = FactorPipeline(own_ctx)
@@ -170,7 +172,9 @@ class TestReleaseDailyFields:
         assert len(returns) > 200
         # 부작용: 놓은 필드가 필요한 새 유니버스는 조용히 꺼지지 않고 멈춘다
         with pytest.raises(MissingDataError):
-            pipe.universe(UniverseConfig(exclude_distressed=False, min_price_usd=3.0))
+            pipe.universe(
+                UniverseConfig(index_membership=None, exclude_distressed=False, min_price_usd=3.0)
+            )
 
 
 # --------------------------------------------------------------------- A 1-13 · CO-1

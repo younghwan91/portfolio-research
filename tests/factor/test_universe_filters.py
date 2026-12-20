@@ -84,7 +84,7 @@ def _config(**overrides: object) -> UniverseConfig:
     Returns:
         설정.
     """
-    return UniverseConfig(**{**_ALL_OFF, **overrides})
+    return UniverseConfig(index_membership=None, **{**_ALL_OFF, **overrides})
 
 
 def _mcap() -> pd.DataFrame:
@@ -135,7 +135,9 @@ def _last(mask: pd.DataFrame) -> set[str]:
 
 class TestDefaultsOnFullContext:
     def test_default_filters_remove_the_special_tickers(self) -> None:
-        mask = build_universe(_ctx(), UniverseConfig(exclude_distressed=False))
+        mask = build_universe(
+            _ctx(), UniverseConfig(index_membership=None, exclude_distressed=False)
+        )
 
         # BANK 금융, CHN 중국, PTPLP 사명 L.P., TINY $2 — 지주사 필터는 기본 off
         assert _last(mask) == {"AAA", "HOLD"}
@@ -204,7 +206,7 @@ class TestMissingInputsRaise:
         """테스트용 빈 메타 컨텍스트에서 기본 설정이 조용히 통과하던 경로."""
         bare = PanelContext(daily={"close": pd.DataFrame(10.0, index=DATES, columns=TICKERS)})
         with pytest.raises(MissingDataError):
-            build_universe(bare, UniverseConfig())
+            build_universe(bare, UniverseConfig(index_membership=None))
 
     def test_everything_off_needs_only_close(self) -> None:
         bare = PanelContext(daily={"close": pd.DataFrame(10.0, index=DATES, columns=TICKERS)})

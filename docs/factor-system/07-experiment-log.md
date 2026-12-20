@@ -725,7 +725,7 @@ SIZE 팩터가 목록 안의 작은 종목을 고르니 편입 전 종목을 집
 
 그래서 유니버스 마스크에 "그날 이전 가장 최근 분기 `sp500` 'historical' 스냅샷의 구성종목"
 (1998-03-31 ~ 2026-06-30, 각 500종목)을 AND 해 다시 쟀다. 나머지는 바꾸지 않았다.
-재현은 `scripts/pit_sp500_sensitivity.py` 로 한다(같은 스토어에서 비트 단위로 일치). 셀 수는
+재현은 당시 `scripts/pit_sp500_sensitivity.py` 로 했다(같은 스토어에서 비트 단위로 일치 — #145 에서 엔진 옵션 `universe.index_membership` 으로 대체). 셀 수는
 3,473,598 → 2,347,901 이다.
 
 | 시점 기준 편입 | CAGR | MDD | 변동성 | Sharpe | Calmar | DSR(72) | DSR(35·월별) |

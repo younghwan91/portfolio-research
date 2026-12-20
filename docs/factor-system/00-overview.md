@@ -338,6 +338,7 @@ src/opt_portfolio/
     │   └── _quarterly_ops.py      # 분기 그리드 롤링 연산
     ├── universe/
     │   ├── filters.py             # build_universe — 일반 필터 → PIT 유니버스 마스크
+    │   ├── membership.py          # 시점 기준 지수 편입 — 분기 스냅샷 + 편입·편출 이벤트 (#145)
     │   └── sectors.py             # Sharadar 섹터 + WICS 매핑
     ├── research/
     │   ├── ic.py                  # forward_returns, Rank IC, IC-IR
