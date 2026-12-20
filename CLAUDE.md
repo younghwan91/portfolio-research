@@ -31,7 +31,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 테스트 잡은 `UV_PYTHON` 을 매트릭스 버전으로 고정한다 — 없으면 `uv sync` 가 `.python-version`(3.13)을
 따라가 네 칸 모두 3.13 으로 돌았다(2026-12-07 까지 3.10~3.12 는 검증된 적이 없었다).
 
-팩터 엔진 CLI: `opt-factor {factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
+팩터 엔진 CLI: `opt-factor {demo,factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
 사용법은 `uv run opt-factor --help` 와 `docs/factor-system/04-data-contract.md` §5.
 **공식 성과 측정은 `optimize`(walk-forward)** 다. `backtest` 는 참고용.
 
