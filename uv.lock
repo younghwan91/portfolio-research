@@ -1633,16 +1633,13 @@ version = "3.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
-    { name = "matplotlib" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pandas" },
-    { name = "python-dateutil" },
     { name = "requests" },
     { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scipy", version = "1.16.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "tenacity" },
-    { name = "yfinance" },
 ]
 
 [package.optional-dependencies]
@@ -1655,6 +1652,11 @@ dev = [
     { name = "ruff" },
     { name = "types-requests" },
 ]
+vaa = [
+    { name = "matplotlib" },
+    { name = "python-dateutil" },
+    { name = "yfinance" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1664,7 +1666,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "duckdb", specifier = ">=1.5.5" },
-    { name = "matplotlib", specifier = ">=3.10.9" },
+    { name = "matplotlib", marker = "extra == 'vaa'", specifier = ">=3.10.9" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.20.0" },
     { name = "numpy", specifier = ">=1.24.0" },
     { name = "pandas", specifier = ">=2.0.0" },
@@ -1672,15 +1674,15 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.1.0" },
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.15.1" },
-    { name = "python-dateutil", specifier = ">=2.8.2" },
+    { name = "python-dateutil", marker = "extra == 'vaa'", specifier = ">=2.8.2" },
     { name = "requests", specifier = ">=2.34.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.3" },
     { name = "scipy", specifier = ">=1.10.0" },
     { name = "tenacity", specifier = ">=9.1.4" },
     { name = "types-requests", marker = "extra == 'dev'", specifier = ">=2.31.0" },
-    { name = "yfinance", specifier = ">=1.6.0" },
+    { name = "yfinance", marker = "extra == 'vaa'", specifier = ">=1.6.0" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["vaa", "dev"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "ruff", specifier = ">=0.16.3" }]

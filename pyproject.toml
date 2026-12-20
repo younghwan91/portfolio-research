@@ -33,19 +33,24 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 
+# 기본 설치는 팩터 엔진(`opt-factor`)·TAA 만큼만. 구 VAA(`opt-portfolio`)만 쓰는 의존성은 `vaa` extra.
 dependencies = [
     "numpy>=1.24.0",
     "pandas>=2.0.0",
-    "yfinance>=1.6.0",
-    "python-dateutil>=2.8.2",
     "duckdb>=1.5.5",
-    "matplotlib>=3.10.9",
     "scipy>=1.10.0",
     "tenacity>=9.1.4",
     "requests>=2.34.2",
 ]
 
 [project.optional-dependencies]
+# 구 VAA(core·strategies·analysis.backtest·ui.cli·utils.visualization)만 import 한다.
+# `ui.entry.VAA_EXTRA_MODULES` 와 짝 — 여기를 고치면 그쪽도 고친다(tests/test_vaa_extra.py 가 확인).
+vaa = [
+    "yfinance>=1.6.0",
+    "matplotlib>=3.10.9",
+    "python-dateutil>=2.8.2",
+]
 dev = [
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
@@ -68,7 +73,7 @@ Issues = "https://github.com/younghwan91/portfolio-research/issues"
 Changelog = "https://github.com/younghwan91/portfolio-research/blob/main/CHANGELOG.md"
 
 [project.scripts]
-opt-portfolio = "opt_portfolio.ui.cli:main"
+opt-portfolio = "opt_portfolio.ui.entry:main"
 opt-factor = "opt_portfolio.factor.cli:main"
 opt-factor-tui = "opt_portfolio.factor.tui:main"
 
