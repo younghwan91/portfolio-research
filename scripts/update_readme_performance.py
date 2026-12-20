@@ -173,7 +173,7 @@ def build_block(
 
     keys = ["cagr", "mdd", "vol", "sharpe", "calmar"]
     fmts = [".2%", ".1%", ".1%", ".3f", ".2f"]
-    rows += [row(n, k, f) for n, k, f in zip(s["rows"], keys, fmts)]
+    rows += [row(n, k, f) for n, k, f in zip(s["rows"], keys, fmts, strict=True)]
     if trials:
         from opt_portfolio.factor.research.overfitting import deflated_sharpe_ratio
 
