@@ -357,6 +357,7 @@ src/opt_portfolio/
     ├── config_schema.py           # configs/strategy*.json · space*.json 엄격 로더
     ├── io_schema.py               # results/ 산출물 형식 (OOS 수익률·보유 CSV)
     ├── holdings.py                # 오늘의 보유목록 · 리밸런싱 계획
+    ├── demo.py                    # opt-factor demo — 합성 데이터로 파이프라인 한 바퀴 (키 불필요)
     ├── report.py                  # HTML 티어시트
     ├── cli.py                     # opt-factor 서브커맨드
     └── tui.py                     # opt-factor-tui 월간 운용 화면
