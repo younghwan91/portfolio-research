@@ -100,8 +100,8 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 - 커밋 메시지는 **영문** Conventional Commits(`feat(factor): ...`, `fix(taa): ...`, `docs(claude): ...`).
   본문에는 무엇을 고쳤는지가 아니라 **왜 그게 문제였는지**를 쓴다. 커밋 신원은 레포 git 설정 그대로 —
   `git -c user.email=...` 로 덮지 않는다(`commit-identity.yml` 이 거부).
-- 구 VAA 의 알려진 결함 둘(OU `range(1, forecast_days)`·클립된 μ)은 테스트가 현 동작을 고정한다 —
-  고치면 구 VAA 동작이 바뀌므로 먼저 묻는다(`CHANGELOG.md` Known issues).
+- 구 VAA 의 동작을 바꾸는 수정은 먼저 묻는다. OU 결함 둘(지평 걸음 수·클립된 μ)은 2026-12-20 사용자
+  결정으로 고쳤다(`CHANGELOG.md` Unreleased) — 그때처럼 고정 테스트는 지우지 않고 기대값과 이유를 고친다.
 - 구현이 문서와 어긋나면 문서를 고치거나 구현을 고친다. 방치하지 않는다. 이 파일과 README 가 4개월
   어긋났던 일이 있다(56a5fd8) — 데이터·구독 상태를 고칠 땐 README·README.ko·`docs/rules.md` 도 함께 본다.
 
