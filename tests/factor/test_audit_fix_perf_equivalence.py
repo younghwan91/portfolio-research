@@ -32,7 +32,7 @@ from opt_portfolio.factor.research.selection import SELECTORS
 from opt_portfolio.factor.universe.filters import UniverseConfig
 from tests.factor.conftest import BENCH
 
-_UNIVERSE = UniverseConfig(min_adv_usd=0.0, exclude_distressed=False)
+_UNIVERSE = UniverseConfig(index_membership=None, min_adv_usd=0.0, exclude_distressed=False)
 
 
 def _old_panel(ctx: PanelContext, spec: FactorSpec, dates: pd.DatetimeIndex) -> pd.DataFrame:

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +60,25 @@ class TestEveryShippedConfig:
         unresolved = len(config.factors) - len(config.resolved_factors())
 
         assert not unresolved, f"{path.name}: 팩터 {unresolved}개가 레지스트리에 없다"
+
+    @pytest.mark.parametrize(
+        "path", sorted(CONFIG_DIR.glob("strategy*.json")), ids=lambda p: p.name
+    )
+    def test_universe_is_point_in_time(self, path: Path) -> None:
+        """#145: 미래 정보가 섞이는 편입('sp500_ever')을 쓰지 않고, 밴드 설정은 지수 조건을 명시한다.
+
+        `index_membership` 의 기본값은 시점 기준 S&P 500 이다. 시총 밴드 설정이 이 키를 빠뜨리면
+        초소형 밴드에 S&P 500 조건이 겹쳐 후보가 거의 사라진다 — 의도를 키로 적게 한다.
+        """
+        from opt_portfolio.factor.universe.membership import LOOKAHEAD_MEMBERSHIPS
+
+        config = load_strategy(path)
+        raw = json.loads(path.read_text(encoding="utf-8"))["universe"]
+        band = raw.get("min_mcap_usd") is not None or raw.get("max_mcap_usd") is not None
+
+        assert config.universe.index_membership not in LOOKAHEAD_MEMBERSHIPS
+        if band:
+            assert "index_membership" in raw, f"{path.name}: 밴드 설정인데 index_membership 이 없다"
 
     @pytest.mark.parametrize("path", sorted(CONFIG_DIR.glob("space*.json")), ids=lambda p: p.name)
     def test_space_loads_and_is_known_to_pipeline(self, path: Path) -> None:

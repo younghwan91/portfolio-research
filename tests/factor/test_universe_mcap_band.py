@@ -54,28 +54,39 @@ def _selected(config: UniverseConfig) -> set[str]:
 class TestMarketCapBand:
     def test_upper_bound_excludes_institutional_names(self) -> None:
         """기관이 사는 대형주를 잘라내는 것이 이 필터의 목적이다."""
-        got = _selected(UniverseConfig(max_mcap_usd=1e9, exclude_financials=False))
+        got = _selected(
+            UniverseConfig(index_membership=None, max_mcap_usd=1e9, exclude_financials=False)
+        )
 
         assert "MEGA" not in got and "MID" not in got
         assert {"MICRO", "SMALL"} <= got
 
     def test_lower_bound_excludes_untradable_dust(self) -> None:
         """하한이 없으면 체결 불가능한 초소형이 섞여 백테스트가 부풀려진다."""
-        got = _selected(UniverseConfig(min_mcap_usd=100e6, exclude_financials=False))
+        got = _selected(
+            UniverseConfig(index_membership=None, min_mcap_usd=100e6, exclude_financials=False)
+        )
 
         assert "MICRO" not in got
         assert "SMALL" in got
 
     def test_band_selects_only_the_middle(self) -> None:
         got = _selected(
-            UniverseConfig(min_mcap_usd=100e6, max_mcap_usd=1e9, exclude_financials=False)
+            UniverseConfig(
+                index_membership=None,
+                min_mcap_usd=100e6,
+                max_mcap_usd=1e9,
+                exclude_financials=False,
+            )
         )
 
         assert got == {"SMALL"}
 
     def test_no_band_keeps_everything(self) -> None:
-        assert _selected(UniverseConfig(exclude_financials=False)) == set(TICKERS)
+        assert _selected(UniverseConfig(index_membership=None, exclude_financials=False)) == set(
+            TICKERS
+        )
 
     def test_band_is_validated(self) -> None:
         with pytest.raises(ValueError, match="min_mcap_usd"):
-            UniverseConfig(min_mcap_usd=1e9, max_mcap_usd=100e6)
+            UniverseConfig(index_membership=None, min_mcap_usd=1e9, max_mcap_usd=100e6)

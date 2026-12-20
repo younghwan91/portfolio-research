@@ -51,11 +51,15 @@ DEMO_STRATEGY: dict[str, Any] = {
     "_note": f"{SYNTHETIC_BANNER}. opt-factor demo 가 만든 설정이다.",
     "factors": ["GP_A", "ROE", "MOM_12_1"],
     "universe": {
-        "_note": "exclude_distressed=false: 합성 스토어에 Altman Z 필드(workingcapital 등)가 없다",
+        "_note": (
+            "exclude_distressed=false: 합성 스토어에 Altman Z 필드(workingcapital 등)가 없다. "
+            "index_membership=null: 합성 시장에는 지수 편입 이력이 없다"
+        ),
         "min_price_usd": 5.0,
         "min_adv_usd": 1_000_000.0,
         "exclude_financials": True,
         "exclude_distressed": False,
+        "index_membership": None,
     },
     "backtest": {"n_stocks": 8, "rebalance": "ME", "weighting": "equal", "max_weight": 0.25},
     "benchmark": BENCH,

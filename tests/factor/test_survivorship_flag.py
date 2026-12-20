@@ -48,7 +48,11 @@ def _config(directory: Path) -> Path:
         json.dumps(
             {
                 "factors": ["GP_A", "MOM_12_1"],
-                "universe": {"min_adv_usd": 0.0, "exclude_distressed": False},
+                "universe": {
+                    "index_membership": None,
+                    "min_adv_usd": 0.0,
+                    "exclude_distressed": False,
+                },
                 "backtest": {"n_stocks": 5, "rebalance": "ME"},
                 "benchmark": BENCH,
             }
