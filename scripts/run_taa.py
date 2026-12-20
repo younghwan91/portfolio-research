@@ -12,9 +12,8 @@ import logging
 
 import pandas as pd
 
-from opt_portfolio.factor.research.overfitting import probability_of_backtest_overfitting
 from opt_portfolio.taa.data import load_prices
-from opt_portfolio.taa.evaluate import evaluate_all, verdict
+from opt_portfolio.taa.evaluate import evaluate_all, taa_pbo, verdict
 from opt_portfolio.taa.registry import REGISTERED
 
 START, END = pd.Timestamp("2007-06-30"), pd.Timestamp("2026-08-31")
@@ -52,7 +51,7 @@ def main() -> int:
 
     마지막 관측일이 월말이 아니면 경고만 하고 계속한다. 적재·절단 로그(티커별 행 수,
     공통 구간으로 잘린 행 수, 결측 경고)는 INFO 로 화면에 낸다. Sharpe·DSR 은
-    초과수익(연 `constants.RISK_FREE_RATE`) 기준, PBO 는 원수익률 행렬로 잰다.
+    초과수익(연 `constants.RISK_FREE_RATE`) 기준이고, PBO 순위도 같은 초과수익 Sharpe 다.
 
     Returns:
         종료 코드(정상이면 0).
@@ -85,11 +84,14 @@ def main() -> int:
             f"다음 구성이 {_MIN_MONTHS}개월 미만이다 — 데이터 구간을 확인하라: {list(too_short)}"
         )
 
-    pbo = probability_of_backtest_overfitting(matrix).pbo
+    pbo = taa_pbo(matrix)
 
     print("\n=== 지표 ===")
     print(metrics.to_string(float_format=lambda v: f"{v:.4f}"))
-    print(f"\nPBO = {pbo:.3f}  (관측 {len(matrix)}개월 × 구성 {matrix.shape[1]}개)")
+    print(
+        f"\nPBO = {pbo:.3f}  (초과수익 Sharpe 순위, "
+        f"관측 {len(matrix)}개월 × 구성 {matrix.shape[1]}개)"
+    )
     print("\n=== 판정 ===")
     baseline_calmar = float(metrics.loc["static_60_40", "calmar"])
     print(verdict(metrics, pbo, baseline_calmar, baseline_name="static_60_40").to_string())
