@@ -11,7 +11,7 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 [#100](https://github.com/younghwan91/portfolio-research/issues/100). 등급별 집계는 §3.
 
 **갱신 (2026-12-20).** fixed 291 · no-longer-applies 3 · wontfix 14 · blocked 10 — FMP 어댑터
-삭제로 D-1 과 그 뒤의 7행(FMP-4~8·PV-5·SC-3)을, `vaa` extra(#150)와 OU 결함 3-K 두 건(#OUPR)을 닫았다. EN-3·CM-4 는 #100 에서
+삭제로 D-1 과 그 뒤의 7행(FMP-4~8·PV-5·SC-3)을, `vaa` extra(#150)와 OU 결함 3-K 두 건(#153)을 닫았다. EN-3·CM-4 는 #100 에서
 wontfix 로 정했다.
 
 ## 0. 읽는 법
@@ -343,8 +343,8 @@ wontfix 로 정했다.
 | EXP-2 · B-2(잔여) | Medium | `factor/dsl/expr.py::_residualize` | 섹터 단독 중립화의 날짜 루프 OLS — 그룹 평균 제거로 대체 가능 | 그룹 평균 제거 | — | blocked — 사용자 결정(결과가 ulp 단위로 바뀜) |
 | EN-3 | Low | `factor/backtest/engine.py::run_backtest` | A 1-3 잔여: 폴드마다 빈 보유에서 출발, 편도 매수 비용·밴드 초기화 (비관 쪽 약 3%) | 폴드 간 보유 상태 인계 | — | wontfix (#100) — 실측: 인계하면 CAGR +0.45%p/년(15·50bps 모두, Sharpe +0.02). 비관 쪽 편향이라 공식 수치를 보수적으로 두고, 폴드를 이전 폴드의 파라미터 선택에서 독립으로 둔다 |
 | CM-4 | Low | `factor/library/_composites.py::altman_z_expr` | 제조업 원식을 비제조업에도 쓴다 (스펙 각주는 Z'') | Z'' 분기 도입 | — | wontfix (#100) — 실측: 비제조업(SIC 2000~3999 밖, 659/1,133종목)에 Z''(컷 1.1)를 쓰면 제외 셀 71.5만 → 84.9만, Sharpe 0.881 → 0.869 · DSR 0.968 → 0.963 (50bps 0.744 → 0.733 · 0.883 → 0.872). 관문 판정 불변. 결과를 본 뒤 유니버스를 바꾸면 미정산 시도가 하나 더 늘어나므로 사전 정의를 유지하고 민감도로 기록 |
-| 3-K(OU 지평) | Medium | `strategies/ou_process.py` (`range(1, forecast_days)`) | 21일 지평을 20걸음만 걷고 첫 미래일 라벨이 어긋난다 (감사 미등급) | 걸음 수·라벨 교정 | — | fixed (#OUPR) — 2026-12-20 사용자 결정, 고정 테스트는 고친 기대값으로 |
-| 3-K(μ 클립) | Medium | `strategies/ou_process.py::OUForecaster.calibrate` | 0.999 로 클립한 slope 로 μ 계산 — 추세 시계열에서 목표 과대 (감사 미등급) | 클립 전 값으로 μ | — | fixed (#OUPR) — 2026-12-20 사용자 결정, 고정 테스트는 고친 기대값으로 |
+| 3-K(OU 지평) | Medium | `strategies/ou_process.py` (`range(1, forecast_days)`) | 21일 지평을 20걸음만 걷고 첫 미래일 라벨이 어긋난다 (감사 미등급) | 걸음 수·라벨 교정 | — | fixed (#153) — 2026-12-20 사용자 결정, 고정 테스트는 고친 기대값으로 |
+| 3-K(μ 클립) | Medium | `strategies/ou_process.py::OUForecaster.calibrate` | 0.999 로 클립한 slope 로 μ 계산 — 추세 시계열에서 목표 과대 (감사 미등급) | 클립 전 값으로 μ | — | fixed (#153) — 2026-12-20 사용자 결정, 고정 테스트는 고친 기대값으로 |
 | D-4 · RISK-11 | Low | `utils/visualization.py::create_*` 4개 · `analysis/risk.py::calculate_all_metrics`·`get_risk_report` · `config.py::get_all_tickers` | 미참조 심볼 7개 | 삭제 | — | blocked — 보존 대상 삭제는 사용자 확인 필요 |
 | D-5 | Low | `core/`·`analysis/`·`strategies/`·`utils/helpers.py` (23개) | 레거시 VAA 미참조·테스트 전용 심볼 | 삭제 | — | blocked — 보존 대상 삭제는 사용자 확인 필요 |
 | 의존성(vaa extra) | Low | `pyproject.toml` | 레거시 전용 `yfinance`·`matplotlib`·`python-dateutil` 을 선택 의존성으로 | `[project.optional-dependencies] vaa` | — | fixed (#150) — 2026-12-20 사용자 결정 |
@@ -623,7 +623,7 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
   - 사용자 결정 3: EXP-2(그룹 평균 중립화), D-4·D-5(레거시 삭제).
   - 실스토어 조회 1: SEC-1(WICS 매핑).
   - 풀린 것: D-1(FMP 삭제 대 연결)과 그 뒤의 FMP-4~8·PV-5·SC-3 은 **삭제**로(2026-12-20 결정),
-    `vaa` extra 는 #150 으로, OU 3-K 두 건은 #OUPR 로, EN-3·CM-4 는 #100 실측 뒤 wontfix 로 닫았다.
+    `vaa` extra 는 #150 으로, OU 3-K 두 건은 #153 로, EN-3·CM-4 는 #100 실측 뒤 wontfix 로 닫았다.
 - **fixed 지만 남은 부분이 있는 행**(상태 칸 `—` 뒤): EX-2(원 논문과 남은 정의 차이 기록), CTX-4,
   REG-5, CLI-16. B-9 는 #123, ST-13 은 #122 로 닫았다.
 - **수치가 바뀌는 수정**은 README·README.ko 의 재측정 대기 주석과 `CHANGELOG.md` 에 모았다.
