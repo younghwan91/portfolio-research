@@ -20,7 +20,7 @@ help:
 	@echo "  make clean       - 임시 파일 정리"
 
 install:
-	uv sync --extra dev
+	uv sync --extra dev --extra vaa
 
 test:
 	uv run pytest tests/ -v --cov=src/opt_portfolio --cov-report=term-missing
@@ -56,7 +56,7 @@ quickstart:
 # CI 의 잡을 같은 순서·같은 명령으로 돈다: 잠금 확인 → pre-commit → lint → typecheck →
 # 테스트(커버리지 하한) → 빌드 → 첫 사용자 Quick start. ci.yml 을 고치면 여기도 고친다.
 ci:
-	uv sync --locked --extra dev
+	uv sync --locked --extra dev --extra vaa
 	uv run pre-commit run --all-files --show-diff-on-failure
 	$(MAKE) lint
 	$(MAKE) typecheck

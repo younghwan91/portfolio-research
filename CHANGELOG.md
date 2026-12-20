@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — 구 VAA 의존성을 선택 extra `vaa` 로 (#99)
+
+- **기본 설치가 가벼워졌다.** 구 VAA 만 쓰는 `yfinance`·`matplotlib`·`python-dateutil` 을
+  `portfolio-research[vaa]` 로 옮겼다. 팩터 엔진(`opt-factor`)·TAA 는 extra 없이 돈다.
+- `opt-portfolio` 는 extra 가 없으면 트레이스백 대신 `install portfolio-research[vaa]` 안내를 내고 코드 1 로
+  끝난다(`ui.entry`). `make install`·CI 의 typecheck·test 잡은 `--extra vaa` 로 레거시 경로를 계속 시험하고,
+  `scripts/check_wheel.sh` 는 기본 설치(안내 확인)와 `[vaa]` 설치(메뉴 기동)를 둘 다 본다.
+
 ### Changed — TAA PBO 를 초과수익 Sharpe 순위로 (#120)
 
 - **TAA PBO 도 Sharpe·DSR 과 같은 초과수익(월 rf/12) 순위로 잰다**(`taa.evaluate.taa_pbo`, 2026-12-20

@@ -13,7 +13,8 @@
 ## 명령
 
 ```bash
-make install     # uv sync --extra dev — 패키지 관리는 uv(uv.lock). pip install 하지 않는다
+make install     # uv sync --extra dev --extra vaa — 패키지 관리는 uv(uv.lock). pip install 하지 않는다
+                 # 구 VAA 전용 의존성(yfinance·matplotlib·dateutil)은 extra `vaa`. 기본 설치는 팩터 엔진·TAA 만
 make test        # pytest + coverage (~30초, 870 passed · 3 skipped · 9 xfailed (2026-12-07))
 make test-one T=tests/factor/test_dsl.py::TestX::test_y
 make lint        # ruff check + ruff format --check (src/ tests/ scripts/ run.py)

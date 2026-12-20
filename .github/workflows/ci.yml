@@ -90,7 +90,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dev dependencies
-        run: uv sync --locked --extra dev
+        run: uv sync --locked --extra dev --extra vaa
 
       # 트리 전체를 엄격하게 막는다. CLAUDE.md 의 "신규 함수에는 타입 힌트가
       # 필수" 규칙이 실제로 강제되는 지점이다. 구 VAA 코드의 63건은 2026-10-05 에
@@ -130,7 +130,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --locked --extra dev
+        run: uv sync --locked --extra dev --extra vaa
 
       - name: Check interpreter matches the matrix
         run: >-

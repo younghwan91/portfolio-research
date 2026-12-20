@@ -28,7 +28,7 @@ Sharpe 기준으로 비중을 최적화한다. 진입점은 `make run` 과 `run.
 
 ```bash
 # Install (uv)
-make install           # uv sync --extra dev
+make install           # uv sync --extra dev --extra vaa
 
 # Run — 팩터 엔진
 opt-factor optimize --store us.duckdb --config configs/x.json --space configs/s.json

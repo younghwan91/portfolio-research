@@ -16,7 +16,8 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
     echo "wheel 이 정확히 1개여야 한다: $dist_dir/*.whl — 먼저 'uv build'" >&2
     exit 1
 fi
-wheel=$1
+# 절대 경로로 — 아래에서 $tmp 로 cd 한 뒤에도 extra 설치에 쓴다.
+wheel=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 
 # PyPI 배포 이름은 portfolio-research(결정 D2). 이름이 바뀌면 `uvx --from portfolio-research`
 # 안내와 trusted publisher 등록이 엇나간다 — wheel 파일 이름(정규화형)으로 확인한다.
@@ -28,9 +29,12 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# 런타임 의존성만(dev 그룹·extra·프로젝트 자신 제외) 잠금 파일 그대로 내보낸다.
-uv export --frozen --no-dev --no-emit-project --no-hashes \
+# 런타임 의존성만(dev 그룹·프로젝트 자신 제외, `vaa` extra 포함) 잠금 파일 그대로 내보낸다.
+# 제약 파일일 뿐이라 extra 를 넣어도 기본 설치에 패키지가 늘지 않는다.
+uv export --frozen --no-dev --extra vaa --no-emit-project --no-hashes \
     --output-file "$tmp/constraints.txt" >/dev/null
+
+# 1) 기본 설치 — 팩터 엔진만큼 가벼워야 하고, 구 VAA 메뉴는 설치 안내로 끝나야 한다.
 uv venv --quiet "$tmp/venv"
 uv pip install --quiet --python "$tmp/venv/bin/python" \
     --constraint "$tmp/constraints.txt" "$wheel"
@@ -40,7 +44,26 @@ bin=$tmp/venv/bin
 cd "$tmp"
 "$bin/opt-factor" --help >/dev/null
 "$bin/opt-factor-tui" --help >/dev/null
-# opt-portfolio 는 인자를 받지 않는 대화형 메뉴다 — 6(종료)을 넣어 메뉴까지 뜨는지 본다.
+for mod in yfinance matplotlib; do
+    if "$bin/python" -c "import $mod" 2>/dev/null; then
+        echo "기본 설치에 $mod 가 들어 있다 — vaa extra 로만 와야 한다" >&2
+        exit 1
+    fi
+done
+if printf '6\n' | "$bin/opt-portfolio" >/dev/null 2>"$tmp/vaa_err"; then
+    echo "vaa extra 없이 opt-portfolio 가 성공했다 — 설치 안내로 끝나야 한다" >&2
+    exit 1
+fi
+if ! grep -q 'portfolio-research\[vaa\]' "$tmp/vaa_err"; then
+    echo "vaa extra 없을 때 opt-portfolio 가 설치 안내를 내지 않았다:" >&2
+    cat "$tmp/vaa_err" >&2
+    exit 1
+fi
+
+# 2) vaa extra 설치 — 구 VAA 메뉴가 뜬다. opt-portfolio 는 인자를 받지 않는 대화형 메뉴라
+#    6(종료)을 넣어 메뉴까지 뜨는지 본다.
+uv pip install --quiet --python "$bin/python" \
+    --constraint "$tmp/constraints.txt" "$wheel[vaa]"
 printf '6\n' | "$bin/opt-portfolio" >/dev/null
 
-echo "wheel OK: $(basename "$wheel") — opt-factor · opt-factor-tui · opt-portfolio 기동 확인"
+echo "wheel OK: $(basename "$wheel") — opt-factor · opt-factor-tui 기동, opt-portfolio 는 extra 없이 안내·[vaa] 로 기동 확인"
