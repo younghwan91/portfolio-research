@@ -158,7 +158,7 @@ class TestSchemaGrowth:
         db = tmp_path / "new.duckdb"
         PITStore(db).close()
         store = PITStore(db)
-        assert store._add_missing_columns("tickers", {f: "VARCHAR" for f in META_FIELDS}) == []
+        assert store._add_missing_columns("tickers", dict.fromkeys(META_FIELDS, "VARCHAR")) == []
         store.close()
 
 

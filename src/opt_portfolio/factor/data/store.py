@@ -431,7 +431,7 @@ class PITStore:
         # 스키마에 필드를 하나 더해도 기존 DB 는 옛 컬럼 집합 그대로라, 업서트가 깨지거나
         # (더 나쁘게) 그 필드가 조용히 빈 채로 남는다 — 이 저장소의 지배적 실패 유형이다
         # (`CLAUDE.md` §1). 열 때마다 대조해서 없는 것만 붙이고, **붙였으면 말한다.**
-        self._add_missing_columns("tickers", {f: "VARCHAR" for f in META_FIELDS})
+        self._add_missing_columns("tickers", dict.fromkeys(META_FIELDS, "VARCHAR"))
         # 이벤트 테이블 — 문자열 action 과 수치 value 가 섞여 _upsert 의
         # 일괄 형변환에 맞지 않으므로 전용 DDL·업서트를 쓴다.
         self.conn.execute(

@@ -37,7 +37,7 @@ def ctx() -> PanelContext:
         ),
         "assets": pd.DataFrame({"AAA": [1000.0] * 8, "BBB": [2000.0] * 8}, index=periods),
     }
-    availability = pd.DataFrame({t: datekeys for t in TICKERS}, index=periods)
+    availability = pd.DataFrame(dict.fromkeys(TICKERS, datekeys), index=periods)
 
     calendar = pd.date_range("2020-01-01", "2022-06-30", freq="B")
     rng = np.random.default_rng(42)
