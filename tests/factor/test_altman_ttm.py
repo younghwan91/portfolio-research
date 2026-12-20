@@ -74,7 +74,7 @@ def _ctx() -> PanelContext:
         name: pd.DataFrame({t: FIRMS[t][name] for t in tickers}, index=QUARTERS)
         for name in ("revenue", "ebit", "assets", "workingcapital", "retearn", "liabilities")
     }
-    availability = pd.DataFrame({t: QUARTERS + LAG for t in tickers}, index=QUARTERS)
+    availability = pd.DataFrame(dict.fromkeys(tickers, QUARTERS + LAG), index=QUARTERS)
     mcap = pd.DataFrame({t: FIRMS[t]["mcap"] for t in tickers}, index=CAL)
     return PanelContext(
         quarterly=quarterly,

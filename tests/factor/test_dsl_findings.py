@@ -47,7 +47,7 @@ def _q(values: dict[str, list[float]]) -> pd.DataFrame:
 
 def _ctx(**quarterly: pd.DataFrame) -> PanelContext:
     """분기 필드(공시일 = 분기말 + 40일)와 일별 close·mcap·섹터를 갖는 최소 컨텍스트."""
-    availability = pd.DataFrame({t: QUARTERS + LAG for t in TICKERS}, index=QUARTERS)
+    availability = pd.DataFrame(dict.fromkeys(TICKERS, QUARTERS + LAG), index=QUARTERS)
     close = pd.DataFrame(10.0, index=CAL, columns=TICKERS)
     return PanelContext(
         quarterly=dict(quarterly),

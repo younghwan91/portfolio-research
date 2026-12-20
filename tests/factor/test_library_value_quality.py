@@ -40,7 +40,7 @@ def _ctx(
         `PanelContext` — 일별 필드가 있으면 캘린더는 `CAL`.
     """
     like = next(iter(quarterly.values()))
-    avail = pd.DataFrame({t: like.index + LAG for t in like.columns}, index=like.index)
+    avail = pd.DataFrame(dict.fromkeys(like.columns, like.index + LAG), index=like.index)
     if daily is None:
         return PanelContext(quarterly=quarterly, availability=avail)
     return PanelContext(quarterly=quarterly, availability=avail, daily=daily, calendar=CAL)

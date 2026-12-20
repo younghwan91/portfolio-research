@@ -98,11 +98,16 @@ select = [
     "I",   # isort
     "UP",  # pyupgrade
     "B",   # flake8-bugbear: zip() without strict= truncates silently (CLAUDE.md §1), loop-bound closures
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
 ]
 ignore = [
     "E203",  # whitespace before ':'
     "W291",  # trailing whitespace (inside string literals)
     "W293",  # blank line contains whitespace (inside string literals)
+    # SIM300 (yoda) reads UPPER_CASE arrays such as `CAL >= QUARTERS[3] + LAG` as constants and
+    # would flip pandas index comparisons. Those are not yoda conditions.
+    "SIM300",
 ]
 # PLW1514: an open()/read_text()/write_text() without encoding= reads and writes in the locale
 # encoding — cp1252/cp949 on Windows — and breaks on non-ASCII text. It is still a preview rule,
