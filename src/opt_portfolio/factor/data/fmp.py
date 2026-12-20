@@ -16,20 +16,11 @@ import logging
 from collections.abc import Callable, Iterator
 
 import pandas as pd
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-)
 
-from opt_portfolio.factor.data.limits import (
-    HTTP_TIMEOUT_S,
-    RETRY_BACKOFF_MAX_S,
-    RETRY_BACKOFF_MULTIPLIER,
-    RETRY_MAX_ATTEMPTS,
-)
-from opt_portfolio.factor.data.provider import APIHTTPError, TransientAPIError
+from opt_portfolio.factor.data._http import _default_get_json as _default_get_json
+from opt_portfolio.factor.data._http import _transient_retry
+from opt_portfolio.factor.data.provider import APIHTTPError as APIHTTPError  # 재수출
+from opt_portfolio.factor.data.provider import TransientAPIError as TransientAPIError  # 재수출
 from opt_portfolio.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -134,12 +125,7 @@ class FMPProvider:
                 }
             ).dropna(subset=["eps_growth_fwd"])
 
-    @retry(
-        retry=retry_if_exception_type(TransientAPIError),
-        wait=wait_exponential(multiplier=RETRY_BACKOFF_MULTIPLIER, max=RETRY_BACKOFF_MAX_S),
-        stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
-        reraise=True,
-    )
+    @_transient_retry(logger)
     def _fetch(self, url: str, params: dict[str, str]) -> list | dict:
         """주입된 GET 으로 JSON 을 받는다. `TransientAPIError` 는 최대 5회 지수 백오프 재시도.
 
@@ -152,38 +138,3 @@ class FMPProvider:
         """
         payload: list | dict = self._get_json(url, params)
         return payload
-
-
-def _default_get_json(url: str, params: dict[str, str]) -> list | dict:
-    """HTTP GET → JSON. 오류 메시지에 쿼리스트링(apikey)을 절대 담지 않는다.
-
-    requests 의 예외 문자열은 키가 든 전체 URL 을 담는다 — `url`(쿼리 없는
-    기본 URL)만 남기고 `from None` 으로 원인 체인을 끊는다. 사정은
-    `sharadar._default_get_json` 과 같다.
-
-    Args:
-        url: 쿼리스트링 없는 기본 URL. 오류 메시지에는 이것만 담는다.
-        params: 쿼리 파라미터 (apikey 포함).
-
-    Returns:
-        해석된 JSON 응답 (list 또는 dict).
-
-    Raises:
-        TransientAPIError: 연결 오류·타임아웃, HTTP 429/5xx, JSON 해석 실패 (재시도 대상).
-        APIHTTPError: 429 를 뺀 HTTP 4xx.
-    """
-    import requests
-
-    try:
-        resp = requests.get(url, params=params, timeout=HTTP_TIMEOUT_S)
-    except requests.RequestException as exc:
-        raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
-    if resp.status_code == 429 or resp.status_code >= 500:
-        raise TransientAPIError(f"HTTP {resp.status_code}: {url}")
-    if resp.status_code >= 400:
-        raise APIHTTPError(f"HTTP {resp.status_code} {resp.reason}: {url}")
-    try:
-        payload: list | dict = resp.json()
-    except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
-        raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
-    return payload
