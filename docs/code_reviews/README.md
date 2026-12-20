@@ -65,7 +65,7 @@ PR #86(`fix/audit-critical-high`)이 감사의 Critical·High 를 고쳤다. 리
 
 | 영역 | 리뷰 |
 |---|---|
-| 데이터 | `factor/data/{provider,schema,store,sharadar,fmp}.py.md` |
+| 데이터 | `factor/data/{provider,schema,store,sharadar}.py.md` (`fmp.py.md` 는 모듈과 함께 삭제, 2026-12-20) |
 | DSL | `factor/dsl/{context,expr,registry}.py.md` |
 | 팩터 라이브러리 | `factor/library/{_quarterly_ops,_composites,quality,price,value_price,value_ev,growth,acceleration,flow_proxy,experimental,oap}.py.md` |
 | 파이프라인·리서치 | `factor/pipeline.py.md`, `factor/research/{ic,overfitting,quantiles,regime,selection}.py.md` |

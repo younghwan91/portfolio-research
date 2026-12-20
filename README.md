@@ -102,7 +102,7 @@ Three isolated subsystems answer separate questions against the same overfitting
 | Entry point | `opt-factor` · `opt-factor-tui` | `scripts/run_taa.py` | `make run` · `run.py` |
 | Outcome | **0 adopted** — the large-cap candidate fails once index membership is point-in-time | **0 adopted** — all 9 failed the PBO gate | Kept as the record of why it failed |
 
-- **155 factors via declarative DSL.** Generates TTM / QoQ / YoY / acceleration variants from documented academic signals (Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann) — [`docs/factor-library.md`](docs/factor-library.md).
+- **152 factors via declarative DSL.** Generates TTM / QoQ / YoY / acceleration variants from documented academic signals (Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann) — [`docs/factor-library.md`](docs/factor-library.md).
 - **One JSON file per strategy.** Adopted, rejected, and retired configs live in [`configs/`](configs/README.md); layout and key reference in [Project layout](docs/guide.md#project-layout) and [Configuration](docs/guide.md#configuration).
 - **Point-in-time store.** `PITStore` (DuckDB) enforces first-print-wins fundamentals and retains delisted tickers ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
@@ -139,7 +139,7 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 |---|---|
 | [Project Guide](docs/guide.md) | Architecture diagram, project layout, CLI usage, configuration, retired micro-cap & TAA details |
 | [Architecture](ARCHITECTURE.md) | Data flow, module dependency graph, store schema, external APIs, config schema |
-| [Factor Library](docs/factor-library.md) | 155-factor catalog and academic rationales |
+| [Factor Library](docs/factor-library.md) | 152-factor catalog and academic rationales |
 | [Research Journal](docs/journal/README.md) | Full trail of 20+ rejected candidates and PBO fixes |
 | [Factor System Specs](docs/factor-system/) | Design specs, data contract, walk-forward math, experiment log (Korean) |
 | [Rules & Constraints](docs/rules.md) | Absolute rules and known constraints (Korean) |

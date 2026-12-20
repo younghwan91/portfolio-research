@@ -102,7 +102,7 @@ PBO는 판정할 수 없습니다. 35개 구성 가운데 이번 재측정 실�
 | 진입점 | `opt-factor` · `opt-factor-tui` | `scripts/run_taa.py` | `make run` · `run.py` |
 | 결과 | **채택 0건** — 대형주 후보는 시점 기준 편입에서 탈락 | **채택 0건** — 9개 전부 PBO 관문 탈락 | 보존 — 왜 실패했는지의 기록 |
 
-- **선언형 DSL 기반 팩터 155개.** 문헌 근거(Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann)가 있는 팩터만 담고 TTM·QoQ·YoY·가속 변형을 자동 생성합니다 — [`docs/factor-library.ko.md`](docs/factor-library.ko.md).
+- **선언형 DSL 기반 팩터 152개.** 문헌 근거(Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann)가 있는 팩터만 담고 TTM·QoQ·YoY·가속 변형을 자동 생성합니다 — [`docs/factor-library.ko.md`](docs/factor-library.ko.md).
 - **전략당 JSON 한 파일.** 채택·기각·폐기한 전략은 [`configs/`](configs/README.md)에 공개하며, 디렉터리 구조와 설정 표는 [디렉터리 구조](docs/guide.ko.md#디렉터리-구조)와 [설정](docs/guide.ko.md#설정)에 있습니다.
 - **PIT 스토어.** `PITStore`(DuckDB)가 최초 공시 우선 원칙을 지키며 상장폐지 종목을 보존합니다([ARCHITECTURE.md](ARCHITECTURE.md)).
 
@@ -139,7 +139,7 @@ PBO는 판정할 수 없습니다. 35개 구성 가운데 이번 재측정 실�
 |---|---|
 | [프로젝트 가이드](docs/guide.ko.md) | 아키텍처, 디렉터리 구조, 설정, CLI 사용법, 개발 명령, 폐기된 초소형주·TAA 상세 |
 | [아키텍처](ARCHITECTURE.md) | 데이터 흐름, 모듈 의존성 그래프, 스토어 스키마, 외부 API, 설정 스키마 (영문) |
-| [팩터 라이브러리](docs/factor-library.ko.md) | 155개 팩터 카탈로그 및 문헌 근거 |
+| [팩터 라이브러리](docs/factor-library.ko.md) | 152개 팩터 카탈로그 및 문헌 근거 |
 | [연구 저널](docs/journal/README.ko.md) | 기각된 20개 이상의 후보와 PBO 수정 기록 |
 | [팩터 시스템 설계](docs/factor-system/) | 설계 명세, 데이터 계약, walk-forward 수식, 실험 로그 |
 | [작업 규약](docs/rules.md) | 절대 규칙과 알려진 제약 전문 |

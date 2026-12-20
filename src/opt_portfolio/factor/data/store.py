@@ -8,7 +8,6 @@ PIT 스토어 — DuckDB 기반 bitemporal 저장소
 | fundamentals | (ticker, calendardate, dimension) | SF1 분기 재무 + datekey |
 | institutions | (ticker, calendardate) | 13F 집계 + datekey (분기말+45일) |
 | insiders | (ticker, calendardate) | 내부자 분기 집계 + datekey (분기말+3일) |
-| estimates | (ticker, calendardate) | 애널리스트 추정치 + datekey |
 | prices | (ticker, date) | 일별 가격·거래량·시총 (SEP+DAILY 컬럼 병합) |
 | tickers | (ticker) | 섹터·소재지·유형 메타 |
 | actions | (ticker, date, action) | 분할·배당·상장·폐지 이벤트 |
@@ -73,7 +72,6 @@ def _quarterly_fields(sources: tuple[str, ...]) -> list[str]:
 FUND_FIELDS = _quarterly_fields(("SF1",))
 INSTITUTION_FIELDS = _quarterly_fields(("SF3",))
 INSIDER_FIELDS = _quarterly_fields(("SF2",))
-ESTIMATE_FIELDS = _quarterly_fields(("FMP",))
 PRICE_FIELDS = sorted(
     s.name for s in schema.FIELDS.values() if s.grid == "daily" and s.kind in ("price", "stock")
 )
@@ -101,7 +99,6 @@ TABLE_KEYS: dict[str, tuple[str, ...]] = {
     "fundamentals": ("ticker", "calendardate", "dimension"),
     "institutions": ("ticker", "calendardate"),
     "insiders": ("ticker", "calendardate"),
-    "estimates": ("ticker", "calendardate"),
     "prices": ("ticker", "date"),
     "tickers": ("ticker",),
     "actions": ("ticker", "date", "action"),
@@ -168,7 +165,6 @@ def _expected_columns() -> dict[str, tuple[str, ...]]:
         "fundamentals": (*quarterly_keys, "dimension", *FUND_FIELDS),
         "institutions": (*quarterly_keys, *INSTITUTION_FIELDS),
         "insiders": (*quarterly_keys, *INSIDER_FIELDS),
-        "estimates": (*quarterly_keys, *ESTIMATE_FIELDS),
         "prices": ("ticker", "date", *PRICE_FIELDS),
         "tickers": ("ticker", *META_FIELDS),
         "actions": EVENT_COLUMNS,
@@ -300,7 +296,7 @@ class PITStore:
         """읽기 전용 모드의 스키마 대조 — 고치지 않고 어긋남을 경고한다.
 
         Returns:
-            어긋남 설명 목록 (`"estimates: 테이블 없음"`, `"tickers.permaticker"` 등).
+            어긋남 설명 목록 (`"sp500: 테이블 없음"`, `"tickers.permaticker"` 등).
             맞으면 빈 목록.
         """
         have = self._read_columns()
@@ -414,16 +410,6 @@ class PITStore:
                 )
                 """
             )
-        self.conn.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS estimates (
-                ticker VARCHAR NOT NULL,
-                calendardate DATE NOT NULL,
-                datekey DATE NOT NULL,
-                {cols(ESTIMATE_FIELDS)}
-            )
-            """
-        )
         self.conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS prices (
@@ -551,19 +537,6 @@ class PITStore:
         """
         return self._upsert(
             "insiders", df, keys=TABLE_KEYS["insiders"], fields=INSIDER_FIELDS
-        ).inserted
-
-    def upsert_estimates(self, df: pd.DataFrame) -> int:
-        """애널리스트 추정치를 업서트. 필수 컬럼: ticker/calendardate/datekey.
-
-        Args:
-            df: eps_growth_fwd·eps_est_fwd 를 담은 프레임.
-
-        Returns:
-            새로 삽입한 행 수 (같은 키의 기존 행은 유지).
-        """
-        return self._upsert(
-            "estimates", df, keys=TABLE_KEYS["estimates"], fields=ESTIMATE_FIELDS
         ).inserted
 
     def upsert_prices(self, df: pd.DataFrame) -> int:
@@ -1101,11 +1074,6 @@ class PITStore:
         if ins_avail is not None:
             avail_by_source["SF2"] = ins_avail
 
-        est, est_avail = self._load_quarterly("estimates", pick(ESTIMATE_FIELDS), tickers)
-        quarterly.update(est)
-        if est_avail is not None:
-            avail_by_source["FMP"] = est_avail
-
         daily = self._load_prices(start, end, tickers, price_fields)
         meta = self._load_meta()
 
@@ -1559,7 +1527,6 @@ class PITStore:
             ("fundamentals", "calendardate"),
             ("institutions", "calendardate"),
             ("insiders", "calendardate"),
-            ("estimates", "calendardate"),
             ("prices", "date"),
             ("actions", "date"),
             ("sp500", "date"),

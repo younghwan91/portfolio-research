@@ -188,8 +188,10 @@ class TestRegistry:
         sharadar_only = REGISTRY.available({"SF1", "SEP", "SF2", "SF3"})
         names = {s.name for s in sharadar_only}
         assert "PER" in names
-        assert "PEG_FWD" not in names, "FMP 미구독인데 forward PEG 가 활성화됨"
-        assert "SHORT_INT_CHG" not in names
+        assert "INST_HOLD_CHG" in names
+        assert "INST_HOLD_CHG" not in {s.name for s in REGISTRY.available({"SF1", "SEP"})}, (
+            "SF3 미구독인데 13F 팩터가 활성화됨"
+        )
 
     def test_accruals_direction_is_negative(self) -> None:
         import opt_portfolio.factor.library  # noqa: F401

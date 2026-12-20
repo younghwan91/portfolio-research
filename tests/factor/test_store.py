@@ -190,13 +190,13 @@ class TestReadOnly:
         db = tmp_path / "old.duckdb"
         PITStore(db).close()
         con = duckdb.connect(str(db))
-        con.execute("DROP TABLE estimates")
+        con.execute("DROP TABLE insiders")
         con.execute('ALTER TABLE tickers DROP COLUMN "permaticker"')
         con.close()
 
         with caplog.at_level(logging.WARNING):
             store = PITStore(db, read_only=True)
-        assert "estimates" in caplog.text
+        assert "insiders" in caplog.text
         assert "permaticker" in caplog.text
 
         columns = {
@@ -208,12 +208,12 @@ class TestReadOnly:
         table_rows = store.conn.execute("SELECT table_name FROM information_schema.tables")
         tables = {str(r[0]) for r in table_rows.fetchall()}
         assert "permaticker" not in columns, "읽기 전용인데 ALTER 했다"
-        assert "estimates" not in tables, "읽기 전용인데 CREATE 했다"
+        assert "insiders" not in tables, "읽기 전용인데 CREATE 했다"
 
         cov = store.coverage().set_index("table")
-        assert cov.loc["estimates", "rows"] == 0
+        assert cov.loc["insiders", "rows"] == 0
         ctx = store.build_context()
-        assert "FMP" not in ctx.availability_by_source
+        assert "SF2" not in ctx.availability_by_source
         store.close()
 
     def test_writes_are_refused(self, tmp_path) -> None:

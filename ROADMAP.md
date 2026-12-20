@@ -77,7 +77,6 @@ findings depend on questions only the vendor can answer, and the Sharadar subscr
 - Whether prices and volume are split-adjusted (SC-8, and through it PR-1 / UF-3, the ADV filter).
 - Filter semantics (SH-10).
 - Reloading the SF2 insider table (A 1-4 residue).
-- The meaning of FMP's short-interest date (FMP-4).
 
 A renewed subscription or a short trial account unblocks them. The free-data spike in
 [#98](https://github.com/younghwan91/portfolio-research/issues/98) may answer some of these independently.
@@ -86,10 +85,8 @@ A renewed subscription or a short trial account unblocks them. The free-data spi
 
 - The two OU defects in the legacy VAA (`strategies/ou_process.py`). Tests pin the current behaviour; see
   `CHANGELOG.md` Known issues.
-- Delete or wire up the orphan FMP module (D-1 and the six findings that follow from it).
 - Group-mean neutralization (EXP-2), which changes results at the ulp level.
 - Deleting unreferenced legacy symbols (D-4, D-5). `utils/visualization.py` stays untouched until then.
-- A `vaa` dependency extra. Its prerequisite, lazy package-root imports (B-10), is done (#117).
 
 **A sequential walk-forward run.** EN-3 (carry holdings across folds) and CM-4 (Altman Z'' for
 non-manufacturers) are design choices that need measured results. They are decided as part of

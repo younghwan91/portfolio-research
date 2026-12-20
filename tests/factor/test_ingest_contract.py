@@ -19,7 +19,7 @@ import pytest
 import requests
 from tenacity import wait_none
 
-from opt_portfolio.factor.data import fmp, provider, sharadar
+from opt_portfolio.factor.data import provider, sharadar
 from opt_portfolio.factor.data.limits import NDL_TICKER_PARAM_MAX_CHARS, SHARADAR_PAGE_LIMIT
 from opt_portfolio.factor.data.provider import (
     APIRequestError,
@@ -133,11 +133,6 @@ class TestRawFallbackIsDropped:
         out = normalize_columns(raw, "sharadar")
         assert out["debt"].tolist() == [7.0]
         assert out["close"].tolist() == [4.0]
-
-    def test_fmp_close_is_renamed_not_dropped(self) -> None:
-        # FMP 의 `close` 는 closeunadj 로 매핑된 벤더 컬럼이다 — 원시 폴백이 아니다
-        out = normalize_columns(pd.DataFrame({"close": [3.0]}), "fmp")
-        assert out["closeunadj"].tolist() == [3.0]
 
 
 # ------------------------------------------------------------- A 1-18 · PV-3 · SH-13
@@ -402,7 +397,7 @@ class TestSharedContract:
     def test_adapters_share_exception_classes(self) -> None:
         """SH-20·FMP-9: 같은 이름의 예외를 모듈마다 정의해 한 except 로 둘을 못 잡았다."""
         for name in ("TransientAPIError", "APIHTTPError"):
-            assert getattr(sharadar, name) is getattr(fmp, name) is getattr(provider, name)
+            assert getattr(sharadar, name) is getattr(provider, name)
         assert sharadar.TruncatedDataError is TruncatedDataError
 
     @pytest.mark.parametrize("method", ["fundamentals", "prices", "tickers"])

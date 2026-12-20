@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed — 고아 FMP 어댑터 (원장 D-1)
+
+- **`factor/data/fmp.py` 를 지웠다**(2026-12-20 결정). 어떤 `ingest` 경로에도 연결되지 않은 모듈이었고,
+  Sharadar 밖 보조 데이터라는 목적은 무료 SEC 제공자(`factor/data/sec.py`)가 대신한다. 그것만 쓰던 것도
+  함께 지웠다: `estimates` 테이블·`PITStore.upsert_estimates`, 스키마의 `FMP` 원천과 `fmp` 벤더 매핑,
+  `short_interest`·`eps_growth_fwd`·`eps_est_fwd` 필드, `PEG_FWD`·`SHORT_INT_CHG`·`INST_SHORT_COMBO`
+  팩터(155 → 152개 — 데이터가 없어 한 번도 활성화된 적이 없어 IC 스캔 시도 수는 그대로다),
+  `Settings.fmp_api_key`. 원장의 blocked 8행(D-1, FMP-4~8, PV-5·SC-2, SC-3)은 삭제로 닫혔다.
+  기존 스토어의 `estimates` 테이블·`prices.short_interest` 컬럼은 남아 있어도 무시된다.
+
 ### Changed — 구 VAA 의존성을 선택 extra `vaa` 로 (#99)
 
 - **기본 설치가 가벼워졌다.** 구 VAA 만 쓰는 `yfinance`·`matplotlib`·`python-dateutil` 을

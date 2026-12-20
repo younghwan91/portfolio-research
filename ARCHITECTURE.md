@@ -90,7 +90,7 @@ flowchart LR
    and loading stops once they exceed that. DAILY `mcap`/`ev` are
    multiplied by 1e6 (the vendor sends millions of dollars).
 3. **Store.** `PITStore` (`data/store.py`) uses `upsert_fundamentals` /
-   `upsert_institutions` / `upsert_insiders` / `upsert_estimates` / `upsert_prices` /
+   `upsert_institutions` / `upsert_insiders` / `upsert_prices` /
    `upsert_tickers` / `upsert_actions` / `upsert_sp500`. During SEP ingest,
    `detect_adjustment_factors` + `rescale_prices` re-base stored `close` when the
    vendor has recomputed adjusted history. Driven by `opt-factor ingest`
@@ -98,7 +98,7 @@ flowchart LR
    `scripts/ensure_benchmark.py` copies it from the funds (SFP) bulk.
 4. **Context.** `PITStore.build_context(start, end, tickers, benchmark, price_fields)`
    pivots the tables into a `PanelContext` (`dsl/context.py`). It holds quarterly
-   frames, `availability_by_source` (`SF1`/`SF3`/`SF2`/`FMP` datekeys), daily frames
+   frames, `availability_by_source` (`SF1`/`SF3`/`SF2` datekeys), daily frames
    (the CLI loads only `close`, `closeunadj`, `volume`, `mcap`), ticker meta and
    `meta["benchmark_return"]`.
 5. **Factor DSL.** Importing `opt_portfolio.factor.library` registers every factor in
@@ -202,7 +202,6 @@ factor/                   → constants, settings                  ← see note 
   data/limits.py          → (none)
   data/provider.py        → data.schema
   data/sharadar.py        → data.limits, data.provider, data.schema, settings
-  data/fmp.py             → data.limits, settings
   data/store.py           → data.schema, dsl.context
   dsl/context.py          → data.schema, dsl.expr
   dsl/expr.py             → dsl.context (TYPE_CHECKING only)
@@ -259,7 +258,6 @@ scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures
 |---|---|---|---|---|---|
 | Sharadar direct (default) | `factor/data/sharadar.py` | `https://api.sharadar.com/v1.0/data/{slug}` (slugs in `_DIRECT_TABLES`: `fundamentals`, `sep`, `daily`, `sf2`, `sf3a`, `tickers`, `actions`, `sp500`) | `api_key` query param | No cursor. Requests are always split into ticker chunks (`_DIRECT_CHUNK`: SEP/DAILY 5, others 30, hard cap `MAX_TICKERS_PER_REQUEST = 30`). Pages go oldest to newest with `sort=date.asc`, `limit=page_size` (`SHARADAR_PAGE_LIMIT` = 10,000) and `from=<last date>`. Raises `TruncatedDataError` on `MAX_PAGES_PER_QUERY` (500) pages, on a single day that overflows a page, or on a full page for date-less TICKERS. `actions`/`sp500` are unfiltered but always send `from` (default `1990-01-01`). | `requests.get(timeout=HTTP_TIMEOUT_S)` = (10, 60) s connect/read; tenacity retries `TransientAPIError` (HTTP 429/5xx) up to `RETRY_MAX_ATTEMPTS` = 5 attempts, `wait_exponential(multiplier=2, max=60)`. All of these live in `factor/data/limits.py` |
 | Nasdaq Data Link (fallback, `--api ndl`) | same | `https://data.nasdaq.com/api/v3/datatables/SHARADAR/{table}.json` | `api_key` query param | Cursor: `qopts.per_page` = page_size, `qopts.cursor_id` ← `meta.next_cursor_id` | same `_fetch` retry |
-| FMP (auxiliary) | `factor/data/fmp.py` (`FMPProvider`) | `https://financialmodelingprep.com` — `/api/v4/short-interest`, `/api/v3/analyst-estimates/{ticker}` | `apikey` query param | One request per ticker, no paging. Estimates get `datekey` = snapshot date (no backfill). **No CLI path calls it**, so the `estimates` table stays empty. | same `limits.py` timeout and 5-attempt retry |
 | yfinance (VAA only) | `core/cache.py`, `strategies/momentum.py`, `core/portfolio.py` | via `yfinance` library | none | Incremental: only missing date ranges (`DataCache.get_incremental_data`) | `_download_with_retry`: 3 attempts, `wait_exponential(multiplier=2, min=2, max=30)` |
 
 Bulk files (no network): Sharadar bulk CSV zips, loaded with
@@ -277,7 +275,6 @@ keys below are `store.TABLE_KEYS` (the DDL has no PRIMARY KEY). Field columns ar
 | `fundamentals` | (ticker, calendardate, dimension) | `datekey`, `dimension` default `'ARQ'` | SF1 |
 | `institutions` | (ticker, calendardate) | `datekey` = quarter end + 45 days (`FILING_LAG_13F_DAYS`) | SF3A |
 | `insiders` | (ticker, calendardate) | `datekey` = quarter end + 3 days | SF2 (aggregated by `_aggregate_insiders`) |
-| `estimates` | (ticker, calendardate) | `datekey` = collection snapshot | FMP (empty, see above) |
 | `prices` | (ticker, date) | `close` (= closeadj), `closeunadj`, `volume`, `mcap`, … | SEP + DAILY merged (`merge_fields=True`, COALESCE) |
 | `tickers` | (ticker) | sector, industry, location, category, `is_delisted`, name | TICKERS |
 | `actions` | (ticker, date, action) | `value`, `contraticker` | ACTIONS |
@@ -291,12 +288,10 @@ PIT invariants enforced in code (full text in `04-data-contract.md` §2):
   non-standard fiscal year legitimately file before their calendar quarter end.
 - **First print wins.** `_upsert` sorts by key + datekey, keeps the first row, and
   inserts only `WHERE NOT EXISTS`, so restatements are ignored.
-- **Per-source availability.** `build_context` keeps the SF1, SF3, SF2 and FMP
+- **Per-source availability.** `build_context` keeps the SF1, SF3 and SF2
   datekeys separate (`availability_by_source`). A mixed-source expression is
   available at the element-wise max of its operands' dates (`Panel.avail`,
   `_merge_avail`).
-- **No estimate backfill.** FMP estimates are PIT only from the date collection
-  started.
 - **No silent row loss.** `_upsert` logs rows dropped for null keys, and
   `_add_missing_columns` logs columns it added to an old store.
 
@@ -334,7 +329,6 @@ explicit `api_key=` argument to a provider still wins over the environment.
 |---|---|---|
 | `SHARADAR_API_KEY` | `SharadarProvider.__init__` (`factor/data/sharadar.py`), `scripts/record_sharadar_fixtures.py` | Needed for `opt-factor ingest --provider sharadar` (unless the next one is set). Not needed for `--provider csv` or any read command |
 | `NASDAQ_DATA_LINK_API_KEY` | same two places, as a fallback when `SHARADAR_API_KEY` is unset or empty (`SHARADAR_KEY_ORDER`) | Optional. It is meant for `--api ndl`, but the key is picked independently of `--api` |
-| `FMP_API_KEY` | `FMPProvider.__init__` (`factor/data/fmp.py`) | Optional. No CLI command uses FMP |
 
 ## 5. Entry points
 
