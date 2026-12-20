@@ -318,10 +318,10 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 | A 1-16 | Medium | `core/cache.py::DataCache.save_data`·`get_missing_date_ranges` | `auto_adjust` 가격이 수집 시점별 기준으로 이어 붙는다 | 티커 단위 통째 교체 | G-legacy | fixed (#117) |
 | A 1-17 | Medium | `core/cache.py::DataCache.save_data`·`get_incremental_data` · `analysis/data_fetcher.py::DataFetcher.fetch_all_asset_data` | 저장·다운로드 실패를 삼키고 일부 티커가 빠진 패널 반환 | 빠진 티커 예외 | G-legacy | fixed (#117) |
 | A 3-4 | Low | `core/portfolio.py` (yfinance 호출) · `core/cache.py` (`yf.download`) | 타임아웃 없음, 빠진 티커는 경고만 → 포트폴리오 가치 과소 | `timeout` 명시 + 빠진 티커 예외 | G-legacy | fixed (#117) |
-| A 3-5 | Medium | `.github/workflows/*.yml` | 최상위 `permissions` 없음, 액션 태그 미고정, auto-merge 가 `github.actor` 조건 | `contents: read`, SHA 고정, `pull_request.user.login` | G-repo | fixed (#90, #103) |
-| A 3-6 | Low | `.gitignore` | `*.wal`·`*.parquet`·`*.sqlite`·`*.pem`·`credentials*.json` 없음 | 패턴 추가 | G-repo | fixed (#103) |
-| 3-C(00-overview) | Low | `docs/factor-system/00-overview.md` §9 | 없는 파일을 적고 `pipeline.py`·`cli.py`·`optimize/`·`holdings.py` 누락 | 파일 목록 갱신 | G-repo | fixed (#103) |
-| 3-C(guide) | Low | `docs/guide.md` | `make typecheck` 범위를 `mypy src/` 로 적는다 | Makefile 에 맞춤 | G-repo | fixed (#103) |
+| A 3-5 | Medium | `.github/workflows/*.yml` | 최상위 `permissions` 없음, 액션 태그 미고정, auto-merge 가 `github.actor` 조건 | `contents: read`, SHA 고정, `pull_request.user.login` | G-repo | fixed (#90, #103; 재발 방지 테스트 #127) |
+| A 3-6 | Low | `.gitignore` | `*.wal`·`*.parquet`·`*.sqlite`·`*.pem`·`credentials*.json` 없음 | 패턴 추가 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
+| 3-C(00-overview) | Low | `docs/factor-system/00-overview.md` §9 | 없는 파일을 적고 `pipeline.py`·`cli.py`·`optimize/`·`holdings.py` 누락 | 파일 목록 갱신 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
+| 3-C(guide) | Low | `docs/guide.md` | `make typecheck` 범위를 `mypy src/` 로 적는다 | Makefile 에 맞춤 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
 | VP-5 · SC-1 · quality#9 · value_ev#5 · experimental#9 · oap#7 | Medium | `factor/data/schema.py::_INCOME`·`_BALANCE`·`_CASHFLOW` · 가치·퀄리티 배수 전반 | `mcap`·`debt`·`cashneq` 만 USD, 손익·자본은 원시 — 비 USD 보고 종목 배수가 환율만큼 틀릴 수 있다 | 벤더 실측 후 매핑 통일 또는 비 USD 제외 | — | blocked — 벤더 통화 실측 필요(§4), Sharadar 구독 해지로 확인 불가 |
 | EX-1 · CM-2 · flow_proxy#8 | Medium | `factor/library/experimental.py::NET_ISSUANCE` · `factor/library/_composites.py::piotroski_f_expr` · `factor/library/flow_proxy.py::INST_HOLD_CHG`·`INSIDER_NET_BUY` | `sharesbas` 를 분할 조정 없이 차분 — 분할이 발행으로 읽힐 수 있다 | 벤더 정의(`sharefactor`) 실측 후 조정 경로 | — | blocked — 주식수 분할 기준 벤더 실측 필요(§4), 구독 해지 |
 | FMP-4 | Medium | `factor/data/fmp.py::FMPProvider.short_interest` | `date` 를 공표일로 가정 — 결제일이면 약 8 거래일 look-ahead (고아 모듈이라 잠복) | FMP 실계정으로 날짜 의미 확인 | — | blocked — FMP 공매도 날짜 의미 실계정 확인 필요(§4) |
@@ -546,7 +546,7 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
 ### G-repo
 
 - 이슈: [#99](https://github.com/younghwan91/portfolio-research/issues/99) (PyPI 배포·CI 후속과 함께)
-- PR: #103 (A 3-5 의 나머지는 #90)
+- PR: #103 (A 3-5 의 나머지는 #90), 재발 방지 테스트 #127 (`tests/test_repo_hygiene.py`)
 - 파일: `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
   `.github/workflows/dependabot-auto-merge.yml`, `.github/workflows/codeql.yml`,
   `.github/workflows/commit-identity.yml`, `.gitignore`,
