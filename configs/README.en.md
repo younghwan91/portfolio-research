@@ -8,7 +8,7 @@ There are more than 30 files, but three are enough to begin with.
 
 | File | Why look at it first |
 |---|---|
-| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E-plan, the current operating candidate.** Large-cap, 5 factors plus a 200-day moving-average timing overlay, measured with every guard switched on. The performance table in the README is this config. |
+| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E-plan, the former operating candidate; failed the gates on 2026-12-20 (#100).** Large-cap, 5 factors plus a 200-day moving-average timing overlay, measured with every guard switched on. Its universe file lists every name that was ever an S&P 500 member, which is look-ahead; with point-in-time membership it scores Sharpe 0.327 and DSR 0.206. The performance table in the README is this config. |
 | [`strategy.json`](strategy.json) | **Schema example.** Every field appears once. Copy it to start a new config. |
 | [`strategy_quantus.json`](strategy_quantus.json) | **Rejected example.** Micro-cap, 8 factors. It looked good with minimum price, minimum dollar volume and slippage set to 0; with them on, Sharpe fell from 1.05 to −0.22 (`docs/factor-system/07-experiment-log.md` §5.5). |
 

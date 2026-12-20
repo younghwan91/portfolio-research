@@ -61,7 +61,10 @@ THEME = {
 def load_daily(name: str) -> pd.Series:
     """walk-forward 산출물(일별 수익률) 하나를 읽는다.
 
-    ``~/data/<name>.json`` 을 먼저, 없으면 ``~/data/results/<name>.json`` 을 본다.
+    저장소 ``results/oos/<name>.json``·``results/<name>.json`` 을 먼저 본다 — 공개 산출물로
+    그려야 README 그림을 누구나 다시 만들 수 있다. 예전에는 ``~/data`` 만 봐서,
+    재측정(#100)으로 공개 파일을 바꿔도 그림은 로컬의 옛 파일로 그려질 수 있었다.
+    없으면 ``~/data/<name>.json``, ``~/data/results/<name>.json`` 순서다.
 
     Args:
         name: 확장자를 뺀 산출물 이름(하위 경로 포함 가능).
@@ -70,9 +73,15 @@ def load_daily(name: str) -> pd.Series:
         날짜순으로 정렬한 일별 수익률 Series. 키는 유닉스 초 타임스탬프에서 바꾼 날짜다.
 
     Raises:
-        FileNotFoundError: 두 후보 경로에 모두 파일이 없을 때.
+        FileNotFoundError: 후보 경로 어디에도 파일이 없을 때.
     """
-    for cand in (DATA / f"{name}.json", DATA / "results" / f"{name}.json"):
+    repo_results = Path(__file__).resolve().parents[1] / "results"
+    for cand in (
+        repo_results / "oos" / f"{name}.json",
+        repo_results / f"{name}.json",
+        DATA / f"{name}.json",
+        DATA / "results" / f"{name}.json",
+    ):
         if cand.exists():
             return read_oos_returns(cand)
     raise FileNotFoundError(f"산출물이 없다: {name}")
@@ -115,9 +124,11 @@ def _save(fig: plt.Figure, name: str, mode: str, t: Mapping[str, Any]) -> Path:
 
 
 def chart_performance(mode: str) -> Path:
-    """E안 누적 성장 vs SPY vs 60/40 — 로그 스케일.
+    """E안 누적 성장 vs SPY — 로그 스케일.
 
-    실제로 그리는 선은 E안(15bps)·E안(슬립 50bps)·SPY 셋이다.
+    주인공은 시점 기준 S&P 500 편입으로 잰 E안(15bps·50bps)이다. 고정 목록
+    ``universe_sp500_ever.txt``(언젠가 편입된 종목 전부)로 잰 값은 미래 편입 정보가 섞인
+    무효 수치라 점선·회색으로 같이 그린다 — 지우면 왜 표제가 바뀌었는지가 사라진다(#100 C1).
 
     Args:
         mode: ``"light"`` 또는 ``"dark"``.
@@ -126,18 +137,21 @@ def chart_performance(mode: str) -> Path:
         저장한 PNG 경로.
     """
     t = THEME[mode]
-    e15, e50 = load_daily("oos_lean_timed_train5"), load_daily("oos_lean_timed_slip50")
-    spy = _spy_daily(e15.index)
+    p15 = load_daily("remeasure-2026-12/oos_eplan_pit_15")
+    p50 = load_daily("remeasure-2026-12/oos_eplan_pit_50")
+    ever = load_daily("oos_lean_timed_train5")
+    spy = _spy_daily(p15.index)
 
     fig, ax = plt.subplots(figsize=(9.5, 4.6))
     _style(ax, t)
     series = [
-        ("대형주 E안 (15bps)", (1 + e15).cumprod(), t["series"][0], 2.2),
-        ("E안 (슬립 50bps)", (1 + e50).cumprod(), t["series"][2], 1.6),
-        ("SPY 바이앤홀드", (1 + spy).cumprod(), t["series"][1], 1.6),
+        ("E안 — 고정 목록 (편입 선반영, 무효)", (1 + ever).cumprod(), t["muted"], 1.3, "--"),
+        ("E안 — 시점 기준 편입 (15bps)", (1 + p15).cumprod(), t["series"][0], 2.2, "-"),
+        ("E안 — 시점 기준 편입 (50bps)", (1 + p50).cumprod(), t["series"][2], 1.6, "-"),
+        ("SPY 바이앤홀드", (1 + spy).cumprod(), t["series"][1], 1.6, "-"),
     ]
-    for label, eq, color, lw in series:
-        ax.plot(eq.index, eq.values, color=color, linewidth=lw, label=label)
+    for label, eq, color, lw, ls in series:
+        ax.plot(eq.index, eq.values, color=color, linewidth=lw, linestyle=ls, label=label)
         # 직접 라벨 — 범례에만 기대지 않는다(대비 WARN 슬롯의 구제 규칙)
         ax.annotate(
             f"{eq.iloc[-1]:.0f}배",
@@ -150,8 +164,8 @@ def chart_performance(mode: str) -> Path:
             fontweight="bold",
         )
     ax.set_yscale("log")
-    ax.set_yticks([1, 2, 5, 10, 20, 40])
-    ax.set_yticklabels(["1배", "2배", "5배", "10배", "20배", "40배"])
+    ax.set_yticks([1, 2, 5, 10, 20, 50])
+    ax.set_yticklabels(["1배", "2배", "5배", "10배", "20배", "50배"])
     ax.set_title(
         "대형주 5팩터 + 200일 타이밍 — walk-forward 검증 구간 (2002-12 ~ 2026-08)",
         color=str(t["ink"]),
@@ -198,7 +212,9 @@ def _spy_daily(index: pd.DatetimeIndex) -> pd.Series:
 def chart_risk_return(mode: str) -> Path:
     """오늘 잰 전부를 위험·수익 평면에 놓는다.
 
-    점 값(CAGR %, 최대낙폭 %)은 2026-08 측정치를 코드에 직접 적어 둔 것이다.
+    점 값(CAGR %, 최대낙폭 %)은 측정치를 코드에 직접 적어 둔 것이다. E안·TAA 는 2026-12-20
+    재측정(#100, #97, 최대낙폭은 원금 기준 — E안 주인공은 시점 기준 편입), 초소형주 두 점은
+    2026-08 측정(퇴역 전략이라 재측정하지 않았다).
 
     Args:
         mode: ``"light"`` 또는 ``"dark"``.
@@ -208,16 +224,19 @@ def chart_risk_return(mode: str) -> Path:
     """
     t = THEME[mode]
     pts = [
-        ("E안 대형주", 16.34, -24.3, True),
-        ("E안 50bps", 14.91, -24.3, True),
+        ("E안 (시점 기준 편입)", 8.84, -25.8, True),
+        ("E안 50bps (시점 기준)", 6.27, -28.2, True),
+        ("E안 (고정 목록 · 선반영, 무효)", 19.56, -22.3, False),
         ("초소형주 (방어 OFF)", 23.74, -23.7, False),
         ("초소형주 (방어 ON)", -16.42, -96.2, False),
-        ("SPY", 12.45, -41.8, False),
-        ("60/40", 8.86, -25.1, False),
-        ("VAA-G4", 6.07, -20.9, False),
-        ("BAA-agg", 8.82, -16.5, False),
-        ("BAA-bal +MA", 6.72, -8.3, False),
+        ("SPY", 12.38, -41.8, False),
+        ("60/40", 8.79, -25.1, False),
+        ("VAA-G4", 6.06, -20.9, False),
+        ("BAA-agg", 8.91, -16.5, False),
+        ("BAA-bal +MA", 6.74, -8.3, False),
     ]
+    # 점이 붙어 있는 곳만 라벨을 비킨다 — 기본은 오른쪽 위(9, 4)
+    offsets = {"E안 (시점 기준 편입)": (9, 12), "60/40": (-12, 10), "VAA-G4": (-12, -17)}
     fig, ax = plt.subplots(figsize=(9.5, 5.2))
     _style(ax, t)
     for label, cagr, mdd, adopted in pts:
@@ -236,7 +255,7 @@ def chart_risk_return(mode: str) -> Path:
         ax.annotate(
             label,
             (abs(mdd), cagr),
-            xytext=(9, 4),
+            xytext=offsets.get(label, (9, 4)),
             textcoords="offset points",
             color=color if adopted or cagr < 0 else str(t["muted"]),
             fontsize=9,
@@ -246,7 +265,7 @@ def chart_risk_return(mode: str) -> Path:
     ax.set_xlabel("최대낙폭 (%, 오른쪽일수록 위험)", color=str(t["muted"]), fontsize=9.5)
     ax.set_ylabel("연평균 수익률 (%)", color=str(t["muted"]), fontsize=9.5)
     ax.set_title(
-        "위험 대비 수익 — 왼쪽 위가 좋다  (2026-08 측정, 구간은 각 전략의 검증창)",
+        "위험 대비 수익 — 왼쪽 위가 좋다  (2026-12 재측정, 구간은 각 전략의 검증창)",
         color=str(t["ink"]),
         fontsize=11.5,
         pad=12,

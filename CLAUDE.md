@@ -74,7 +74,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 
 - **스토어 `~/data/us_micro.duckdb` 는 2026-09-10 에서 멈췄다.** Sharadar 구독을 2026-09-14 해지했고
   quant-airflow 의 `daily_sharadar` DAG 가 꺼졌다(quant-airflow 86885b8). `opt-factor ingest` 로 새 데이터가
-  온다고 가정하지 않는다. 게시 수치(README·`07-experiment-log` §5.8)는 2026-08-14 데이터로 쟀고 재측정 안 했다.
+  온다고 가정하지 않는다. 게시 수치(README·`07-experiment-log` §5.8)는 2026-12-20 에 감사 수정을 반영해 2026-08-14 까지로 재측정했다(#100).
 - **그 파일은 uid 50000(airflow) 소유 644 라 이 계정이 쓸 수 없고, `PITStore` 는 쓰기 모드로 연다** →
   `opt-factor status --store ~/data/us_micro.duckdb` 도 Permission denied. 복사본
   `~/data/us_micro.local.duckdb` 를 쓴다(SPY 적재됨). 복사본을 새로 만들면 SPY 가 없으니
@@ -83,9 +83,10 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 - 벌크 원본 `~/data/sharadar/raw/*.zip` 과 스토어는 커밋하지 않는다(벤더 라이선스, `.gitignore`). 우리가 계산한
   산출물(수익률 시계열·IC 표)은 `results/` 에 공개한다. 매수 목록(holdings CSV)도 공개로 확정했다
   (2026-12-06 사용자 결정 — `results/analysis/holdings_*.csv` 는 43575db 부터 이미 공개돼 있었다).
-- 운용 후보는 **E안** `configs/strategy_lean_timed.json`(5팩터 + 200일 타이밍. '대형주'로 불렸지만 시총 하한이
-  없어 2026-10-05 보유 30종목의 시총 중앙값은 $1.8B, 섹터 상한도 없다). 초소형 G안은 방어 장치를
-  켜면 무너진다. 수치·남은 제약(팩터 선택이 DSR 시도 수에 미정산 등)은 `docs/rules.md` '알려진 제약'.
+- **운용 후보는 없다(2026-12-20, #100).** E안 `configs/strategy_lean_timed.json` 은 유니버스 파일
+  `universe_sp500_ever.txt`(언젠가 S&P 500 에 든 종목 전부)가 미래 편입 정보라, 시점 기준 편입으로 재면
+  Sharpe 0.327 · DSR 0.206 으로 관문 탈락이다(`scripts/pit_sp500_sensitivity.py`). **지수 편입 목록을 고정
+  파일로 쓰지 않는다.** 초소형 G안은 방어 장치를 켜면 무너진다. 수치·남은 제약은 `docs/rules.md` '알려진 제약'.
 
 ## 코드·커밋 규약
 
@@ -121,7 +122,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 | `05-math-spec.md` | 가중·백테스트·walk-forward 수식 |
 | `06-provider-review.md` | 벤더 12종 비교 |
 | `07-experiment-log.md` | 실험 기록(§5.5 초소형 붕괴 · §5.7 v2 미완 · §5.8 E안) |
-| `docs/rules.md` | 절대 규칙·알려진 제약 전문(G안 붕괴·E안 운용 후보·남은 제약) |
+| `docs/rules.md` | 절대 규칙·알려진 제약 전문(G안 붕괴·E안 탈락·남은 제약) |
 | `docs/journal/README.md` | 연구 저널 — 고친 것·폐기한 것·기각한 것 |
 | `docs/taa/01-results.md` · `configs/README.md` | TAA 결과 · 설정 공개 방침 |
 

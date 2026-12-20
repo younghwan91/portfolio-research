@@ -66,6 +66,8 @@ import pandas as pd
 from opt_portfolio.constants import MONTHS_PER_YEAR, RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
 from opt_portfolio.factor.io_schema import read_oos_returns
 from opt_portfolio.factor.research.overfitting import (
+    DSR_GATE_THRESHOLD,
+    PBO_GATE_THRESHOLD,
     deflated_sharpe_ratio,
     probability_of_backtest_overfitting,
 )
@@ -139,7 +141,7 @@ def main() -> int:
         # 곧 결론을 고른 것이 된다.
         for n_blocks in (8, 10, 12, 16):
             pbo = probability_of_backtest_overfitting(frame_at, n_blocks=n_blocks).pbo
-            mark = "통과" if pbo < 0.5 else "탈락"
+            mark = "통과" if pbo < PBO_GATE_THRESHOLD else "탈락"
             print(f"  PBO(n_blocks={n_blocks:2d}) = {pbo:.3f}  {mark}")
         for label, name in VARIANTS.items():
             if name not in frame_at.columns:
@@ -150,7 +152,8 @@ def main() -> int:
                 n_trials=n_trials,
                 risk_free_rate_per_period=RISK_FREE_RATE / periods,
             )
-            print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {'✓' if dsr >= 0.95 else '✗'}")
+            ok = "✓" if dsr >= DSR_GATE_THRESHOLD else "✗"
+            print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {ok}")
 
     _headline(monthly, n_trials)
     return 0
@@ -171,7 +174,20 @@ def _headline(monthly: pd.DataFrame, n_trials: int) -> None:
     # 0.278 로 낮게 나오고, 전수로 가면 0.303 에서 수렴한다. 논문의
     # σ[f(λ)] 논증이 로짓 개수에 기대므로 여기서 잘라내지 않는다.
     pbo = probability_of_backtest_overfitting(monthly, n_blocks=16, max_splits=12870).pbo
-    print(f"  PBO = {pbo:.3f}  {'통과' if pbo < 0.5 else '탈락'} (한도 0.5)")
+    mark = "통과" if pbo < PBO_GATE_THRESHOLD else "탈락"
+    print(f"  PBO = {pbo:.3f}  {mark} (관문 < {PBO_GATE_THRESHOLD}, 원수익률 Sharpe 로 순위)")
+    # 순위 기준 민감도 — 05-math-spec §6 OF-2 는 "탐색 목적함수로 순위"를 요구하고, DSR·관문은
+    # 초과수익 Sharpe 다. 35개 중 고른 기준은 사람의 판단이라 목적함수가 정해져 있지 않다.
+    # 표제값은 바꾸지 않고(#120 에서 결정 대기) 둘 다 보인다 — 2026-12-20 재측정에서 이 선택이
+    # 관문 판정을 뒤집었다(0.283 통과 대 0.313 탈락).
+    pbo_ex = probability_of_backtest_overfitting(
+        monthly,
+        n_blocks=16,
+        max_splits=12870,
+        risk_free_rate_per_period=RISK_FREE_RATE / MONTHS_PER_YEAR,
+    ).pbo
+    mark_ex = "통과" if pbo_ex < PBO_GATE_THRESHOLD else "탈락"
+    print(f"  PBO = {pbo_ex:.3f}  {mark_ex} (같은 관문, 초과수익 Sharpe 로 순위 — 민감도)")
     for label, name in VARIANTS.items():
         if name in monthly.columns:
             dsr = deflated_sharpe_ratio(
@@ -179,7 +195,8 @@ def _headline(monthly: pd.DataFrame, n_trials: int) -> None:
                 n_trials=n_trials,
                 risk_free_rate_per_period=RISK_FREE_RATE / MONTHS_PER_YEAR,
             )
-            print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {'✓' if dsr >= 0.95 else '✗'}")
+            ok = "✓" if dsr >= DSR_GATE_THRESHOLD else "✗"
+            print(f"  DSR({label}, n_trials={n_trials}) = {dsr:.3f}  {ok}")
     print(
         "\n  주기 선택 근거: Sharpe 의 IID-Normal 전제를 독립성·정규성 양쪽에서"
         "\n  만족하는 유일한 주기가 월별이다 (일별 초과첨도 16.3, 분기별 lag-1 0.218)."

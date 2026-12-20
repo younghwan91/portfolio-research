@@ -431,7 +431,7 @@ rows.
 `CLAUDE.md` §1-b: turning a guard off (`slippage_bps`, `min_price_usd`, `min_adv_usd`
 set to 0/None) must be justified in the config or the commit. The
 `configs/strategy.json` template sets `commission_bps: 50.0` and `slippage_bps: 10.0`.
-The current operating candidate, `configs/strategy_lean_timed.json`, uses 5 / 15 bps,
+The former operating candidate (failed the gates in the #100 re-measurement), `configs/strategy_lean_timed.json`, uses 5 / 15 bps,
 `QE` rebalancing, `max_weight` 0.06 and `timing_ma_days` 200.
 
 **`space.json`** (`load_space`, encoding in `optimize/search.py`). Each key maps to
