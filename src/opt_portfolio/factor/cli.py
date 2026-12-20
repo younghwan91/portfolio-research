@@ -301,13 +301,20 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         하위 적재 함수의 종료 코드.
 
     Raises:
-        SystemExit: `provider` 가 csv·sharadar 가 아닐 때.
+        SystemExit: `provider` 가 csv·sharadar·sec 가 아닐 때, sec 전용 옵션
+            (`--fsds-dir`·`--download`)을 다른 프로바이더에 줬을 때.
     """
+    if args.provider != "sec" and (args.fsds_dir or args.download):
+        raise SystemExit(
+            f"--fsds-dir·--download 는 sec 프로바이더 전용입니다 (지금: {args.provider})"
+        )
     with PITStore(args.store) as store:
         if args.provider == "csv":
             return _ingest_csv(store, args)
         if args.provider == "sharadar":
             return _ingest_sharadar(store, args)
+        if args.provider == "sec":
+            return _ingest_sec(store, args)
         raise SystemExit(f"알 수 없는 프로바이더: {args.provider}")
 
 
@@ -590,6 +597,95 @@ def _ingest_sharadar(store: PITStore, args: argparse.Namespace) -> int:
         if rescaled:
             print(f"  ↳ 수정주가 소급 재조정으로 기존 {rescaled}행을 함께 맞췄습니다")
     _assert_unique_keys(store, [_SHARADAR_TABLES[t] for t in tables])
+    return 0
+
+
+#: `--provider sec` 의 기본 적재 순서 — 가격의 시총이 재무의 발행주식수를 쓰지만, 둘 다
+#: 어댑터 안의 같은 프레임에서 나오므로 순서는 표시용이다.
+_SEC_TABLES: dict[str, str] = {"sf1": "fundamentals", "tickers": "tickers", "sep": "prices"}
+
+
+def _ingest_sec(store: PITStore, args: argparse.Namespace) -> int:
+    """키 없는 무료 경로 — SEC FSDS 재무 + Yahoo 가격 (이슈 #98 P2, `04-data-contract.md` §6).
+
+    적재가 끝나면 스토어 메타에 출처·생존편향·히스토리 시작을 남긴다. 이 스토어로 만든
+    리포트·`optimize` 결과는 생존편향 경고를 단다. Sharadar 가 적재된 스토어에는 섞지 않는다
+    — 출처가 다른 행이 한 패널에 섞이면 어느 숫자가 어디서 왔는지 아무도 모른다.
+
+    Args:
+        store: 쓰기 모드로 열린 스토어.
+        args: 파싱된 인자. `fsds_dir`·`download`·`tables`·`since`·`tickers`·`tickers_file`·
+            `benchmark` 를 읽는다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: `--fsds-dir` 가 없을 때, 모르는 테이블 이름, 다른 출처가 적재된 스토어,
+            Sharadar 전용 옵션(`--api`·`--chunk`·`--csv`·`--kind`)을 줬을 때.
+    """
+    from opt_portfolio.factor.data.sec import SecProvider, download_fsds, fsds_quarters
+    from opt_portfolio.factor.data.store import META_SURVIVORSHIP_BIASED
+
+    foreign = [
+        flag
+        for flag, given in (
+            ("--api", args.api is not None),
+            ("--chunk", args.chunk is not None),
+            ("--csv", args.csv is not None),
+            ("--kind", args.kind is not None),
+        )
+        if given
+    ]
+    if foreign:
+        raise SystemExit(
+            f"sec 프로바이더는 {', '.join(foreign)} 를 쓰지 않습니다 — 빼고 다시 실행하세요"
+        )
+    if not args.fsds_dir:
+        raise SystemExit("sec 프로바이더에는 --fsds-dir DIR 이 필요합니다 (FSDS 분기 zip 위치)")
+    raw = args.tables or ",".join(_SEC_TABLES)
+    tables = list(dict.fromkeys(t.strip().lower() for t in raw.split(",") if t.strip()))
+    unknown = [t for t in tables if t not in _SEC_TABLES]
+    if unknown or not tables:
+        raise SystemExit(f"sec 프로바이더 테이블은 {', '.join(_SEC_TABLES)} 입니다: {unknown}")
+    meta = store.store_meta()
+    has_rows = any(
+        int(r.rows) for r in store.coverage().itertuples() if r.table in ("fundamentals", "prices")
+    )
+    if has_rows and meta.get("data_source") != "sec":
+        raise SystemExit(
+            f"{args.store} 에는 이미 다른 출처의 데이터가 있습니다 — sec 는 새 스토어에 적재하세요"
+        )
+
+    fsds_dir = Path(args.fsds_dir)
+    if args.download:
+        today = pd.Timestamp.now().strftime("%Y-%m-%d")
+        got = download_fsds(fsds_dir, fsds_quarters("2009-04-01", today))
+        print(f"FSDS: {len(got)}개 분기 zip ({fsds_dir})")
+    provider = SecProvider(fsds_dir)
+    tickers = _resolve_universe(store, args)
+    for table in tables:
+        total = rescaled = 0
+        if table == "sf1":
+            for chunk in provider.fundamentals(since=args.since, tickers=tickers):
+                total += store.upsert_fundamentals(chunk)
+        elif table == "tickers":
+            total += store.upsert_tickers(provider.tickers(tickers=tickers))
+        else:
+            names = tickers or sorted(provider.tickers()["ticker"])
+            if args.benchmark and args.benchmark.upper() not in names:
+                names = [*names, args.benchmark.upper()]
+            for chunk in provider.prices(since=args.since, tickers=names):
+                rescaled += store.rescale_prices(store.detect_adjustment_factors(chunk))
+                total += store.upsert_prices(chunk)
+        print(f"{_SEC_TABLES[table]}: {total}행 적재")
+        if rescaled:
+            print(f"  ↳ 수정주가 소급 재조정으로 기존 {rescaled}행을 함께 맞췄습니다")
+    store.set_store_meta("data_source", "sec")
+    store.set_store_meta(META_SURVIVORSHIP_BIASED, "true")
+    store.set_store_meta("fundamentals_start", provider.fundamentals_start)
+    _print_data_warnings(store.data_warnings())
+    _assert_unique_keys(store, [_SEC_TABLES[t] for t in tables])
     return 0
 
 
@@ -1285,8 +1381,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ingest", help="데이터 적재")
     p.add_argument("--store", required=True)
-    p.add_argument("--provider", choices=["sharadar", "csv"], required=True)
-    p.add_argument("--tables", default=None, help="sf1,sep,daily,sf2,sf3,tickers,actions,sp500")
+    p.add_argument("--provider", choices=["sharadar", "csv", "sec"], required=True)
+    p.add_argument(
+        "--tables",
+        default=None,
+        help="sharadar: sf1,sep,daily,sf2,sf3,tickers,actions,sp500 · sec: sf1,tickers,sep",
+    )
+    p.add_argument(
+        "--fsds-dir",
+        default=None,
+        help="sec: SEC Financial Statement Data Sets 분기 zip 디렉터리",
+    )
+    p.add_argument(
+        "--download",
+        action="store_true",
+        help="sec: 없는 FSDS 분기 zip 을 SEC 에서 받는다 (요청 사이 1초)",
+    )
+    p.add_argument(
+        "--benchmark",
+        default="SPY",
+        help="sec: 가격과 함께 받을 벤치마크 티커 (기본 SPY)",
+    )
     p.add_argument(
         "--api",
         default=None,
