@@ -15,6 +15,7 @@
 | `tickers` | (ticker) | 섹터·소재지·유형·이름 | — |
 | `actions` | (ticker, date, action) | 분할·배당·상장·폐지·분사 | 해당일 |
 | `sp500` | (date, ticker, action) | 지수 편입·편출 이력 (1957~) | 해당일 |
+| `store_meta` | (key) | 스토어 전체 사실 — `survivorship_biased=true` 면 `report`·`optimize`·`status` 가 경고를 찍는다 (이슈 #98) | — |
 
 **현재 적재 상태** (2026-08-16 실측, 08-15 벌크 재구축 후):
 
