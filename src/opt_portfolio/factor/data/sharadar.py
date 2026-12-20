@@ -20,7 +20,7 @@ marketcap/ev 는 백만 달러 단위 (달러로 환산).
 환경변수: SHARADAR_API_KEY (직판) / NASDAQ_DATA_LINK_API_KEY (폴백).
 `settings.Settings.from_env()` 가 읽는다.
 요청 한도·타임아웃·재시도 횟수는 `factor/data/limits.py`. 예외(`TransientAPIError`·
-`APIHTTPError`·`TruncatedDataError` 등)는 FMP 어댑터와 함께 쓰도록
+`APIHTTPError`·`TruncatedDataError` 등)는 다른 어댑터도 함께 쓰도록
 `factor/data/provider.py` 에 있고, 예전 import 경로를 위해 이 모듈에서도 같은 이름으로 보인다.
 """
 

@@ -26,9 +26,6 @@ SHARADAR_API_KEY_ENV = "SHARADAR_API_KEY"
 #: Nasdaq Data Link API 키 환경변수 — 직판 키가 비었을 때의 폴백.
 NDL_API_KEY_ENV = "NASDAQ_DATA_LINK_API_KEY"
 
-#: FMP API 키 환경변수.
-FMP_API_KEY_ENV = "FMP_API_KEY"
-
 #: Sharadar 키를 찾는 순서. 먼저 나온 비어 있지 않은 값을 쓴다.
 SHARADAR_KEY_ORDER: tuple[str, ...] = (SHARADAR_API_KEY_ENV, NDL_API_KEY_ENV)
 
@@ -134,12 +131,10 @@ class Settings:
     Attributes:
         sharadar_api_key: Sharadar 키 (`SHARADAR_KEY_ORDER` 순서로 찾은 값).
         sharadar_api_key_source: 그 키를 읽은 환경변수 이름. 없으면 None.
-        fmp_api_key: FMP 키.
     """
 
     sharadar_api_key: Secret = field(default_factory=Secret)
     sharadar_api_key_source: str | None = None
-    fmp_api_key: Secret = field(default_factory=Secret)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -157,5 +152,4 @@ class Settings:
         return cls(
             sharadar_api_key=Secret(env[source] if source else ""),
             sharadar_api_key_source=source,
-            fmp_api_key=Secret(env.get(FMP_API_KEY_ENV, "")),
         )

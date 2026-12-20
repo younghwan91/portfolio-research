@@ -51,7 +51,7 @@ flowchart LR
     subgraph Factor engine["팩터 엔진 (factor/)"]
         SH[(Sharadar<br/>sf1 · sep · daily · actions)] -->|"opt-factor ingest"| STORE[(PITStore<br/>us.duckdb)]
         STORE --> CTX["PanelContext<br/>(datekey 정렬, look-ahead 차단)"]
-        CTX --> DSL["Factor DSL<br/>155개 팩터, factor/library"]
+        CTX --> DSL["Factor DSL<br/>152개 팩터, factor/library"]
         DSL --> UNIV["유니버스 필터<br/>가격 · 거래대금 · 섹터"]
         UNIV --> PIPE["FactorPipeline.run<br/>factor/pipeline.py"]
         PIPE --> BT["백테스트 엔진<br/>factor/backtest"]
@@ -79,9 +79,9 @@ flowchart LR
 ```text
 src/opt_portfolio/
 ├── factor/            # 팩터 엔진 — 주 서브시스템
-│   ├── data/          #   벤더 어댑터(Sharadar·FMP), PIT 검증, DuckDB PITStore
+│   ├── data/          #   벤더 어댑터(Sharadar·SEC), PIT 검증, DuckDB PITStore
 │   ├── dsl/           #   팩터 표현식 언어와 PanelContext(미래 참조 차단)
-│   ├── library/       #   팩터 정의 155개
+│   ├── library/       #   팩터 정의 152개
 │   ├── universe/      #   주가·거래대금·섹터·시총 필터
 │   ├── portfolio/     #   점수화·가중 방식
 │   ├── backtest/      #   백테스트 엔진, 비용 모델, 200일 타이밍
@@ -152,7 +152,6 @@ uv run python scripts/run_taa.py
 | 환경 변수 | 필요한 경우 |
 |---|---|
 | `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (없으면 `NASDAQ_DATA_LINK_API_KEY` 를 씀) |
-| `FMP_API_KEY` | 선택 — FMP 어댑터(공매도 잔고·추정치). 아직 이를 쓰는 CLI 명령은 없음 |
 
 다른 환경 변수는 읽지 않는다. 테스트와 읽기 전용 명령은 키 없이 돈다.
 

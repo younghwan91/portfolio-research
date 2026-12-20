@@ -55,7 +55,7 @@ flowchart LR
     subgraph Factor engine
         SH[(Sharadar<br/>sf1 · sep · daily · actions)] -->|"opt-factor ingest"| STORE[(PITStore<br/>us.duckdb)]
         STORE --> CTX["PanelContext<br/>(datekey-aligned, no look-ahead)"]
-        CTX --> DSL["Factor DSL<br/>155 factors, factor/library"]
+        CTX --> DSL["Factor DSL<br/>152 factors, factor/library"]
         DSL --> UNIV["Universe filters<br/>price · dollar-volume · sector"]
         UNIV --> PIPE["FactorPipeline.run<br/>factor/pipeline.py"]
         PIPE --> BT["Backtest engine<br/>factor/backtest"]
@@ -83,9 +83,9 @@ flowchart LR
 ```text
 src/opt_portfolio/
 ├── factor/            # factor engine — the main subsystem
-│   ├── data/          #   vendor adapters (Sharadar, FMP), PIT validation, DuckDB PITStore
+│   ├── data/          #   vendor adapters (Sharadar, SEC), PIT validation, DuckDB PITStore
 │   ├── dsl/           #   factor expression language and PanelContext (no look-ahead)
-│   ├── library/       #   155 factor definitions
+│   ├── library/       #   152 factor definitions
 │   ├── universe/      #   price / dollar-volume / sector / market-cap filters
 │   ├── portfolio/     #   scoring and weighting schemes
 │   ├── backtest/      #   backtest engine, cost model, 200-day timing overlay
@@ -156,7 +156,6 @@ Turning a guard off (setting it to `0`/`null`) must be justified in the config o
 | Environment variable | Needed for |
 |---|---|
 | `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (falls back to `NASDAQ_DATA_LINK_API_KEY`) |
-| `FMP_API_KEY` | Optional FMP adapter (short interest, estimates); no CLI command uses it yet |
 
 No other environment variables are read; tests and every read-only command run without them.
 

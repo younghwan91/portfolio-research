@@ -11,7 +11,6 @@ import pytest
 
 from opt_portfolio import config, constants
 from opt_portfolio.settings import (
-    FMP_API_KEY_ENV,
     MASK,
     NDL_API_KEY_ENV,
     SHARADAR_API_KEY_ENV,
@@ -25,13 +24,12 @@ _KEY = "sk-live-SECRET-9f8e7d"
 
 class TestFromEnv:
     def test_reads_all_keys(self) -> None:
-        env = {SHARADAR_API_KEY_ENV: "direct", FMP_API_KEY_ENV: "fmp"}
+        env = {SHARADAR_API_KEY_ENV: "direct"}
 
         settings = Settings.from_env(env)
 
         assert settings.sharadar_api_key.reveal() == "direct"
         assert settings.sharadar_api_key_source == SHARADAR_API_KEY_ENV
-        assert settings.fmp_api_key.reveal() == "fmp"
 
     def test_ndl_is_fallback_only(self) -> None:
         only_ndl = Settings.from_env({NDL_API_KEY_ENV: "ndl"})
@@ -52,23 +50,20 @@ class TestFromEnv:
 
         assert not settings.sharadar_api_key
         assert settings.sharadar_api_key_source is None
-        assert settings.fmp_api_key.reveal() == ""
 
     def test_default_reads_process_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(SHARADAR_API_KEY_ENV, raising=False)
         monkeypatch.setenv(NDL_API_KEY_ENV, "from-env")
-        monkeypatch.setenv(FMP_API_KEY_ENV, "fmp-env")
 
         settings = Settings.from_env()
 
         assert settings.sharadar_api_key.reveal() == "from-env"
-        assert settings.fmp_api_key.reveal() == "fmp-env"
 
 
 class TestMasking:
     @pytest.fixture
     def settings(self) -> Settings:
-        return Settings.from_env({SHARADAR_API_KEY_ENV: _KEY, FMP_API_KEY_ENV: _KEY})
+        return Settings.from_env({SHARADAR_API_KEY_ENV: _KEY})
 
     def test_repr_and_str_hide_keys(self, settings: Settings) -> None:
         for text in (repr(settings), str(settings), f"{settings}", f"{settings!r}"):

@@ -1,5 +1,5 @@
 """
-가치 팩터 — Price 관련 (22개)
+가치 팩터 — Price 관련 (21개)
 
 퀀트 관점:
 - 배수형 팩터(PER/PBR/PSR…)는 `invert=True` 로 등록한다. 배수를 그대로
@@ -195,7 +195,7 @@ SHAREHOLDER_YIELD = factor(
     ),
 )
 
-# ------------------------------------------------------------------ PEG (두 정의)
+# --------------------------------------------- PEG (trailing — forward 판은 D-1 로 삭제)
 
 #: PER·성장률 어느 쪽이든 0 이하면 PEG 가 음수가 되어 direction −1 에서 **최상위**로 간다
 #: (EPS 가 줄어든 흑자 기업, EPS 가 개선된 적자 기업). 노트가 약속한 "≤ 0 이면 NaN" 을
@@ -210,17 +210,4 @@ PEG_TTM = factor(
     direction=-1,  # 낮을수록 좋음
     requires=("SF1", "SEP"),
     notes="Sharadar 단독 계산 가능. PER(TTM) ≤ 0 이거나 1년 EPS(TTM) 성장률 ≤ 0 이면 NaN",
-)
-
-PEG_FWD = factor(
-    "PEG_FWD",
-    positive(F.mcap / F.netinc.ttm()) / positive(F.eps_growth_fwd * 100.0),
-    category="value_price",
-    label="PEG (forward)",
-    direction=-1,
-    requires=("SF1", "SEP", "FMP"),
-    notes=(
-        "정통 정의. FMP 애널리스트 추정치 필요 — 미구독 시 자동 비활성화. "
-        "PER(TTM) ≤ 0 이거나 선행 성장률 ≤ 0 이면 NaN"
-    ),
 )

@@ -1,9 +1,9 @@
 """
-벤더 REST 어댑터(Sharadar·FMP)가 함께 쓰는 HTTP 규칙 — GET → JSON 과 재시도 정책.
+벤더 REST 어댑터(지금은 Sharadar)가 쓰는 HTTP 규칙 — GET → JSON 과 재시도 정책.
 
 키를 숨기는 오류 메시지·영구 요청 오류 분류·urllib3 로그 상한(리뷰 SH-12)·재시도 로그(SH-15)가
-어댑터마다 사본으로 있으면 한쪽만 고쳐진다. FMP 사본이 실제로 둘 다 놓쳤다. 숫자(타임아웃·
-재시도 횟수)는 `limits.py`, 예외 클래스는 `provider.py`.
+어댑터마다 사본으로 있으면 한쪽만 고쳐진다 — 삭제된 FMP 어댑터의 사본이 실제로 둘 다
+놓쳤다. 숫자(타임아웃·재시도 횟수)는 `limits.py`, 예외 클래스는 `provider.py`.
 """
 
 from __future__ import annotations

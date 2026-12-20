@@ -10,6 +10,10 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 일부를 먼저 고쳤다. 검증은 GitHub CI 와 정적 교차 검토뿐이다 — 실데이터 재측정은
 [#100](https://github.com/younghwan91/portfolio-research/issues/100). 등급별 집계는 §3.
 
+**갱신 (2026-12-20).** fixed 289 · no-longer-applies 3 · wontfix 14 · blocked 12 — FMP 어댑터
+삭제로 D-1 과 그 뒤의 7행(FMP-4~8·PV-5·SC-3)을, `vaa` extra(#150)를 닫았다. EN-3·CM-4 는 #100 에서
+wontfix 로 정했다.
+
 ## 0. 읽는 법
 
 - **위치**는 `src/opt_portfolio/` 기준 `경로::심볼` 이다. 그 밖의 파일은 레포 루트 기준이다.
@@ -324,18 +328,18 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 | 3-C(guide) | Low | `docs/guide.md` | `make typecheck` 범위를 `mypy src/` 로 적는다 | Makefile 에 맞춤 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
 | VP-5 · SC-1 · quality#9 · value_ev#5 · experimental#9 · oap#7 | Medium | `factor/data/schema.py::_INCOME`·`_BALANCE`·`_CASHFLOW` · 가치·퀄리티 배수 전반 | `mcap`·`debt`·`cashneq` 만 USD, 손익·자본은 원시 — 비 USD 보고 종목 배수가 환율만큼 틀릴 수 있다 | 벤더 실측 후 매핑 통일 또는 비 USD 제외 | — | blocked — 벤더 통화 실측 필요(§4), Sharadar 구독 해지로 확인 불가 |
 | EX-1 · CM-2 · flow_proxy#8 | Medium | `factor/library/experimental.py::NET_ISSUANCE` · `factor/library/_composites.py::piotroski_f_expr` · `factor/library/flow_proxy.py::INST_HOLD_CHG`·`INSIDER_NET_BUY` | `sharesbas` 를 분할 조정 없이 차분 — 분할이 발행으로 읽힐 수 있다 | 벤더 정의(`sharefactor`) 실측 후 조정 경로 | — | blocked — 주식수 분할 기준 벤더 실측 필요(§4), 구독 해지 |
-| FMP-4 | Medium | `factor/data/fmp.py::FMPProvider.short_interest` | `date` 를 공표일로 가정 — 결제일이면 약 8 거래일 look-ahead (고아 모듈이라 잠복) | FMP 실계정으로 날짜 의미 확인 | — | blocked — FMP 공매도 날짜 의미 실계정 확인 필요(§4) |
+| FMP-4 | Medium | `factor/data/fmp.py::FMPProvider.short_interest` | `date` 를 공표일로 가정 — 결제일이면 약 8 거래일 look-ahead (고아 모듈이라 잠복) | FMP 실계정으로 날짜 의미 확인 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
 | SC-8 · ST-18(문서) | Low | `factor/data/schema.py::_PRICE`(open·high·low·volume) · `factor/data/store.py::PITStore.rescale_prices` | 분할 조정 여부가 정의·데이터 계약에 없고 독스트링은 원시값이라 단정 | 실측 후 `04-data-contract.md` 기록 | — | blocked — 가격·거래량 조정 기준 벤더 실측 필요(§4), 구독 해지 |
 | PR-1 · UF-3 | Medium | `factor/library/price.py::TURNOVER` · `factor/universe/filters.py::build_universe` (ADV) | 거래대금을 `volume × closeadj` 로 계산 — 배당 조정계수가 과거 거래대금을 줄이고 미래 정보가 섞인다 (E안 ADV 필터) | SC-8 실측 뒤 미수정 종가 × 확인된 거래량 | — | blocked — SC-8(거래량 조정 기준) 실측 선행 |
 | SH-10 | Low | `factor/data/sharadar.py::institutions`·`insiders` | 직판에서 `calendardate.gte`·`filingdate.gte` 필터 동작 실측 기록 없음 | 실계정 확인 후 기록 | — | blocked — 벤더 실측 필요(§4), 구독 해지 |
 | A 1-4(스토어 잔여) | Medium | 로컬 스토어 복사본 (`insiders` 테이블) | 이미 적재된 SF2 부분합은 최초 공시 우선이라 재적재로도 안 덮인다 | `insiders` 비우고 재적재 | — | blocked — SF2 재적재 필요, 구독 해지·로컬 벌크에 SF2 없음 |
-| D-1 · FMP-3 · ST-8 · value_price#6 · flow_proxy#5 | Medium | `factor/data/fmp.py` 전체 · `factor/data/store.py::PITStore.upsert_estimates`·`build_context` | 고아 모듈 — 업서트·`estimates` 쿼리·FMP 팩터 3개가 연쇄로 도달 불가 | 삭제 또는 `ingest --provider fmp` 연결 | — | blocked — 사용자 결정(삭제 대 연결) |
-| FMP-5 | Low | `factor/data/fmp.py::FMPProvider.analyst_estimates` | 독스트링과 다른 비율, EPS 0 → inf, 음수 분모 부호 반전 | D-1 결정에 따름 | — | blocked — D-1 결정 선행 |
-| FMP-6 | Low | `factor/data/fmp.py::FMPProvider.analyst_estimates`·`short_interest` | `validate_pit_frame` 미호출 | D-1 결정에 따름 | — | blocked — D-1 결정 선행 |
-| FMP-7 | Low | `factor/data/fmp.py::FMPProvider.short_interest`·`analyst_estimates` | 빈 응답 티커 무로그 건너뜀, 벤더 오류 dict 가 내용 없는 ValueError | D-1 결정에 따름 | — | blocked — D-1 결정 선행 |
-| FMP-8 | Low | `factor/data/fmp.py` | 엔드포인트·스키마 실측 기록 없음, 속도 제한·세션 없음 | D-1 결정에 따름 | — | blocked — D-1 결정 선행 |
-| PV-5 · SC-2 | Low | `factor/data/schema.py::_INCOME`(opinc, ebit) · `factor/data/provider.py::normalize_columns` | FMP `operatingIncome` 이 두 필드에 매핑돼 `ebit` 만 남는다 | D-1 결정에 따름 | — | blocked — D-1 결정 선행 |
-| SC-3 | Low | `factor/data/schema.py::_FLOW_PROXY`(short_interest) | FMP 필드가 `prices` 에 영구 NULL 컬럼을 만든다 | D-1 결정에 따름 | — | blocked — D-1 결정 선행 |
+| D-1 · FMP-3 · ST-8 · value_price#6 · flow_proxy#5 | Medium | `factor/data/fmp.py` 전체 · `factor/data/store.py::PITStore.upsert_estimates`·`build_context` | 고아 모듈 — 업서트·`estimates` 쿼리·FMP 팩터 3개가 연쇄로 도달 불가 | 삭제 또는 `ingest --provider fmp` 연결 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
+| FMP-5 | Low | `factor/data/fmp.py::FMPProvider.analyst_estimates` | 독스트링과 다른 비율, EPS 0 → inf, 음수 분모 부호 반전 | D-1 결정에 따름 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
+| FMP-6 | Low | `factor/data/fmp.py::FMPProvider.analyst_estimates`·`short_interest` | `validate_pit_frame` 미호출 | D-1 결정에 따름 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
+| FMP-7 | Low | `factor/data/fmp.py::FMPProvider.short_interest`·`analyst_estimates` | 빈 응답 티커 무로그 건너뜀, 벤더 오류 dict 가 내용 없는 ValueError | D-1 결정에 따름 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
+| FMP-8 | Low | `factor/data/fmp.py` | 엔드포인트·스키마 실측 기록 없음, 속도 제한·세션 없음 | D-1 결정에 따름 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
+| PV-5 · SC-2 | Low | `factor/data/schema.py::_INCOME`(opinc, ebit) · `factor/data/provider.py::normalize_columns` | FMP `operatingIncome` 이 두 필드에 매핑돼 `ebit` 만 남는다 | D-1 결정에 따름 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
+| SC-3 | Low | `factor/data/schema.py::_FLOW_PROXY`(short_interest) | FMP 필드가 `prices` 에 영구 NULL 컬럼을 만든다 | D-1 결정에 따름 | — | fixed (#FMPPR) — FMP 어댑터 삭제로 해소(2026-12-20 사용자 결정: 무료 SEC 제공자가 목적을 대신한다) |
 | EXP-2 · B-2(잔여) | Medium | `factor/dsl/expr.py::_residualize` | 섹터 단독 중립화의 날짜 루프 OLS — 그룹 평균 제거로 대체 가능 | 그룹 평균 제거 | — | blocked — 사용자 결정(결과가 ulp 단위로 바뀜) |
 | EN-3 | Low | `factor/backtest/engine.py::run_backtest` | A 1-3 잔여: 폴드마다 빈 보유에서 출발, 편도 매수 비용·밴드 초기화 (비관 쪽 약 3%) | 폴드 간 보유 상태 인계 | — | wontfix (#100) — 실측: 인계하면 CAGR +0.45%p/년(15·50bps 모두, Sharpe +0.02). 비관 쪽 편향이라 공식 수치를 보수적으로 두고, 폴드를 이전 폴드의 파라미터 선택에서 독립으로 둔다 |
 | CM-4 | Low | `factor/library/_composites.py::altman_z_expr` | 제조업 원식을 비제조업에도 쓴다 (스펙 각주는 Z'') | Z'' 분기 도입 | — | wontfix (#100) — 실측: 비제조업(SIC 2000~3999 밖, 659/1,133종목)에 Z''(컷 1.1)를 쓰면 제외 셀 71.5만 → 84.9만, Sharpe 0.881 → 0.869 · DSR 0.968 → 0.963 (50bps 0.744 → 0.733 · 0.883 → 0.872). 관문 판정 불변. 결과를 본 뒤 유니버스를 바꾸면 미정산 시도가 하나 더 늘어나므로 사전 정의를 유지하고 민감도로 기록 |
@@ -343,7 +347,7 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 | 3-K(μ 클립) | Medium | `strategies/ou_process.py::OUForecaster.calibrate` | 0.999 로 클립한 slope 로 μ 계산 — 추세 시계열에서 목표 과대 (감사 미등급) | 클립 전 값으로 μ | — | blocked — 테스트가 현 동작 고정, 사용자 확인 필요(CLAUDE.md) |
 | D-4 · RISK-11 | Low | `utils/visualization.py::create_*` 4개 · `analysis/risk.py::calculate_all_metrics`·`get_risk_report` · `config.py::get_all_tickers` | 미참조 심볼 7개 | 삭제 | — | blocked — 보존 대상 삭제는 사용자 확인 필요 |
 | D-5 | Low | `core/`·`analysis/`·`strategies/`·`utils/helpers.py` (23개) | 레거시 VAA 미참조·테스트 전용 심볼 | 삭제 | — | blocked — 보존 대상 삭제는 사용자 확인 필요 |
-| 의존성(vaa extra) | Low | `pyproject.toml` | 레거시 전용 `yfinance`·`matplotlib`·`python-dateutil` 을 선택 의존성으로 | `[project.optional-dependencies] vaa` | — | blocked — 설치 방식 변경은 사용자 결정 (선행 B-10 은 #117 로 해소) |
+| 의존성(vaa extra) | Low | `pyproject.toml` | 레거시 전용 `yfinance`·`matplotlib`·`python-dateutil` 을 선택 의존성으로 | `[project.optional-dependencies] vaa` | — | fixed (#150) — 2026-12-20 사용자 결정 |
 | CTX-6 · EXP-3 · B-12(expr·context) | Low | `factor/dsl/context.py::PanelContext.groups` · `factor/dsl/expr.py::_apply_cross_section`·`_group_masks` | 그룹 라벨을 행×N object 로 타일링 | — | — | wontfix — 라이브러리 사용처 없음, 쓰게 될 때 groupby 로 (감사 판단) |
 | B-12(quantiles) | Low | `factor/research/quantiles.py` (`iterrows`) | 신호일 약 357행 `iterrows` | — | — | wontfix — 감사가 영향 미미로 판정 |
 | CTX-8 | Low | `factor/dsl/context.py::PanelContext.eval_daily` | `expr: object` + `type: ignore` | — | — | wontfix — 순수 타입 위생, 동작 무관 |
@@ -568,9 +572,15 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
 
 ## 3. 집계
 
-행 단위(중복 제거 뒤 고유 발견) 집계다. 2026-12-07 종료 시점.
+행 단위(중복 제거 뒤 고유 발견) 집계다. 2026-12-07 종료 뒤 2026-12-20 의 사용자 결정(FMP 삭제·`vaa` extra, EN-3·CM-4 wontfix)까지 반영했다.
 
 | 등급 | fixed | no-longer-applies | wontfix | blocked | 계 |
+|---|---|---|---|---|---|
+| Critical | 2 | 0 | 0 | 0 | 2 |
+| High | 11 | 0 | 0 | 0 | 11 |
+| Medium | 59 | 2 | 0 | 7 | 68 |
+| Low | 217 | 1 | 14 | 5 | 237 |
+| 계 | 289 | 3 | 14 | 12 | 318 |
 |---|---|---|---|---|---|
 | Critical | 2 | 0 | 0 | 0 | 2 |
 | High | 11 | 0 | 0 | 0 | 11 |
@@ -601,13 +611,14 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
 | G-legacy | #117 | 5 | 5 | |
 | G-repo | #103 | 4 | 4 | |
 
-- **blocked 23 이 풀리는 조건**
-  - 벤더 실계정 7: VP-5(통화), EX-1(주식수 분할), SC-8 과 그 뒤의 PR-1·UF-3(가격·거래량 조정),
-    SH-10(필터 동작), FMP-4(공매도 날짜), A 1-4 스토어 잔여(SF2 재적재).
-  - 사용자 결정 13: D-1(FMP 삭제 대 연결)과 그 뒤의 FMP-5~8·PV-5·SC-3, EXP-2(그룹 평균 중립화),
-    3-K 두 건(OU, `CHANGELOG.md` Known issues), D-4·D-5(레거시 삭제), `vaa` extra.
-  - 순차 walk-forward 재측정 2: EN-3(폴드 간 보유 인계), CM-4(Altman Z'') — #100 에서 실측 후 둘 다 wontfix.
+- **blocked 12 가 풀리는 조건** (2026-12-20 갱신)
+  - 벤더 실계정 6: VP-5(통화), EX-1(주식수 분할), SC-8 과 그 뒤의 PR-1·UF-3(가격·거래량 조정),
+    SH-10(필터 동작), A 1-4 스토어 잔여(SF2 재적재).
+  - 사용자 결정 5: EXP-2(그룹 평균 중립화), 3-K 두 건(OU, `CHANGELOG.md` Known issues),
+    D-4·D-5(레거시 삭제).
   - 실스토어 조회 1: SEC-1(WICS 매핑).
+  - 풀린 것: D-1(FMP 삭제 대 연결)과 그 뒤의 FMP-4~8·PV-5·SC-3 은 **삭제**로(2026-12-20 결정),
+    `vaa` extra 는 #150 으로, EN-3·CM-4 는 #100 실측 뒤 wontfix 로 닫았다.
 - **fixed 지만 남은 부분이 있는 행**(상태 칸 `—` 뒤): EX-2(원 논문과 남은 정의 차이 기록), CTX-4,
   REG-5, CLI-16. B-9 는 #123, ST-13 은 #122 로 닫았다.
 - **수치가 바뀌는 수정**은 README·README.ko 의 재측정 대기 주석과 `CHANGELOG.md` 에 모았다.

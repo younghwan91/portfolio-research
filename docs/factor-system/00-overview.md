@@ -29,6 +29,8 @@
 
 ### 결론: **Sharadar (직판) 를 1차 소스로, FMP 를 보조로**
 
+> **2026-12-20 — FMP 어댑터 삭제(원장 D-1).** 어떤 `ingest` 경로에도 연결되지 않은 고아 모듈이었고, 그 목적(Sharadar 밖의 보조 데이터)은 무료 SEC 제공자(`factor/data/sec.py`)가 대신한다. `PEG_FWD`·`SHORT_INT_CHG`·`INST_SHORT_COMBO`·`estimates` 테이블도 함께 지웠다. 아래는 설계 당시의 판단 기록이다.
+
 | 항목 | Sharadar (sharadar.com 직판) | FMP | Polygon |
 |---|---|---|---|
 | 월 비용 | **$9~29** (Fundamentals/Prices/Investors/Bundle) | $15~99 | $29~199 |
@@ -62,7 +64,7 @@ Sharadar 에는 애널리스트 추정치가 없다. 두 갈래 중 선택:
 ### 프로바이더 추상화
 
 특정 벤더에 고정하지 않는다. `factor/data/provider.py` 의 `DataProvider` 프로토콜을
-Sharadar/FMP 어댑터가 구현하고, 팩터 계산부는 **정규화된 표준 스키마**만 본다.
+Sharadar 어댑터(와 SEC 제공자)가 구현하고, 팩터 계산부는 **정규화된 표준 스키마**만 본다.
 → 나중에 벤더를 바꿔도 팩터 코드는 손대지 않는다.
 
 ---
@@ -313,10 +315,9 @@ src/opt_portfolio/
     ├── data/
     │   ├── provider.py            # DataProvider 프로토콜 + validate_pit_frame
     │   ├── sharadar.py            # Sharadar 어댑터 (직판 API, NDL 폴백, 벌크 CSV)
-    │   ├── fmp.py                 # FMP 어댑터 (추정치·공매도, 보조)
     │   ├── sec.py                 # SEC FSDS 재무 + Yahoo 가격 (키 없는 무료 경로, 생존편향)
     │   ├── limits.py              # 벤더 API 한도·HTTP 정책 (실측값의 단일 정의)
-    │   ├── _http.py               # Sharadar·FMP 공용 GET → JSON · 재시도 데코레이터
+    │   ├── _http.py               # 벤더 공용 GET → JSON · 재시도 데코레이터
     │   ├── schema.py              # 정규화 표준 스키마 + 필드 메타(stock/flow)
     │   └── store.py               # DuckDB bitemporal PIT 스토어 (PITStore)
     ├── dsl/
