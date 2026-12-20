@@ -18,6 +18,13 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
 fi
 wheel=$1
 
+# PyPI 배포 이름은 portfolio-research(결정 D2). 이름이 바뀌면 `uvx --from portfolio-research`
+# 안내와 trusted publisher 등록이 엇나간다 — wheel 파일 이름(정규화형)으로 확인한다.
+case $(basename "$wheel") in
+    portfolio_research-*.whl) ;;
+    *) echo "wheel 이름이 portfolio_research-*.whl 이 아니다: $(basename "$wheel")" >&2; exit 1 ;;
+esac
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
