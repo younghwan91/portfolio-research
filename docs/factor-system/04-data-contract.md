@@ -15,6 +15,7 @@
 | `tickers` | (ticker) | 섹터·소재지·유형·이름 | — |
 | `actions` | (ticker, date, action) | 분할·배당·상장·폐지·분사 | 해당일 |
 | `sp500` | (date, ticker, action) | 지수 편입·편출 이력 (1957~) | 해당일 |
+| `store_meta` | (key) | 스토어 전체 사실 — `survivorship_biased=true` 면 `report`·`optimize`·`status` 가 경고를 찍는다 (이슈 #98) | — |
 
 **현재 적재 상태** (2026-08-16 실측, 08-15 벌크 재구축 후):
 
@@ -317,3 +318,135 @@ SELECT COUNT(*)/COUNT(DISTINCT ticker) FROM fundamentals;
 > 아니라 DAILY 병합 실패를 의심한다.
 
 (파일럿용 S&P500 5년 스토어 기준값: 종목당 1,237거래일 / mcap 결측 0 / 19.8분기.)
+
+## 6. 무료 경로 스파이크 — SEC EDGAR Financial Statement Data Sets (2026-12-20 실측)
+
+이슈 #98 P2(결정 D1)의 "코드 전 실측"이다. 프로바이더 코드보다 먼저 이 숫자를 커밋한다(§4).
+벤더 데이터는 커밋하지 않는다 — 아래는 우리가 잰 비율·건수뿐이다.
+
+### 6.1 방법
+
+- **원본**: `https://www.sec.gov/files/dera/data/financial-statement-data-sets/<YYYY>q<N>.zip`
+  2009q1~2026q3 71개(5.4 GB, 2009q1 은 빈 파일(행 0), 2026q4 는 아직 없음 → 404). SEC fair-access 에 맞춰 요청 사이 1초,
+  개인 정보 없는 설명형 User-Agent(`opt-factor-research/0.1 (+https://www.sec.gov/os/accessing-edgar-data)`).
+  User-Agent 를 빼거나 너무 일반적인 값을 주면 **HTTP 403 "Request Rate Threshold Exceeded"** 가
+  HTML 로 온다(상태 코드를 보지 않으면 HTML 을 zip 으로 저장한다).
+- **필터**: `sub.txt` 에서 `form` ∈ {10-K, 10-Q, 10-KT, 10-QT}(원본 공시 389,451건, 정정 10-K/A·10-Q/A
+  17,341건은 버린다). `num.txt` 에서 `segments`·`coreg` 가 빈 행(연결 기준 총계), `uom` USD/shares,
+  `ddate` = 그 공시의 `period`(그 공시 자신의 기간 값 — 비교 기간으로 다시 실린 값은 쓰지 않는다).
+- **최초 공시 우선**: (cik, period) 마다 `filed`·`accepted` 가 가장 이른 원본 하나(389,239건). 공시일은
+  `sub.filed` 다.
+- **이산 분기**: 손익은 대개 3개월 값(`qtrs=1`)이 직접 있다. 현금흐름표는 누적(YTD)만 실린다 —
+  Q2 = YTD6 − YTD3, Q4 = FY − YTD9 처럼 직전 분기 공시의 누적값을 뺀다. 매출 279,473건 중 직접 값
+  235,359건, 차감으로만 얻은 값 44,114건 / 영업현금흐름 361,634건 중 차감으로만 얻은 값 263,712건(73%).
+  두 공시 모두 그 분기의 공시일 이전에 공개됐으므로 PIT 를 깨지 않는다.
+- **calendardate**: `period` 에서 가장 가까운 달력 분기말(Sharadar 규약 — NKE 11-30 → 12-31).
+- **태그 우선순위**(앞에 있는 것부터): revenue = `Revenues` → `RevenueFromContractWithCustomerExcludingAssessedTax`
+  → `SalesRevenueNet` → `…IncludingAssessedTax` → `SalesRevenueGoodsNet` → `SalesRevenueServicesNet`;
+  gp = `GrossProfit`, 없으면 revenue − cor(`CostOfRevenue` → `CostOfGoodsAndServicesSold` → `CostOfGoodsSold`
+  → `CostOfServices`); intangibles = `IntangibleAssetsNetIncludingGoodwill`, 없으면 `Goodwill` +
+  `IntangibleAssetsNetExcludingGoodwill`(→ `FiniteLivedIntangibleAssetsNet`); ncfo =
+  `NetCashProvidedByUsedInOperatingActivities`(→ `…ContinuingOperations`); capex =
+  `PaymentsToAcquirePropertyPlantAndEquipment`(→ `PaymentsToAcquireProductiveAssets`, SEC 는 양수,
+  Sharadar 는 음수); fcf = ncfo − capex; shares = `dei:EntityCommonStockSharesOutstanding`(표지 날짜) →
+  `CommonStockSharesOutstanding`.
+- **Sharadar 대조**: 스토어 `~/data/us_micro.local.duckdb`(2026-09-10 까지) `tickers.secfilings` 의 CIK 로
+  `Domestic Common Stock*` 종목을 잇고, (cik, calendardate) 로 ARQ 와 붙였다. Sharadar ARQ 2009-06-30 이후
+  319,086행. "일치" = |SEC − Sharadar| ≤ 1% × max(|Sharadar|, 1).
+- **가격**: Sharadar 에서 폐지된 `Domestic Common Stock*` 무작위 60종목(마지막 거래일 2010~2025) + 잘 알려진
+  폐지 15종목을 골라, 마지막 거래일 전 90일을 무료 소스에서 조회하고 Sharadar 미수정 종가와 2% 안에서
+  맞는 날의 비율을 쟀다. 티커 끝의 재사용 숫자(`RA2`)는 떼고 조회했다.
+
+### 6.2 결과
+
+**PIT** — 통과.
+
+| 항목 | 값 |
+|---|---|
+| `filed ≥ period` | 99.996% (389,188행 중 위반 14행 — `drop_pit_violations` 1% 한도 안) |
+| 공시일 − 결산일 (5% / 50% / 95%) | 28 / 43 / 95일 |
+| SEC `filed` = Sharadar `datekey` (같은 날) | 99.39% (±3일 99.60%, SEC 가 늦음 0.40%, 빠름 0.21%) |
+
+**히스토리** — 2009 년부터는 **안 된다.** XBRL 의무화가 단계적이었다(대형 가속 공시자 2009-06,
+나머지 대형 2010-06, 소형 보고 기업 2011-06). Sharadar ARQ 행 중 SEC 원본과 붙은 비율:
+
+| 연도 | 2009 | 2010 | 2011 | 2012 | 2015 | 2019 | 2022 | 2025 |
+|---|---|---|---|---|---|---|---|---|
+| 붙은 비율 | 8.2% | 22.8% | 74.0% | 92.1% | 94.7% | 94.5% | 96.6% | 97.1% |
+| 그중 폐지 종목 | 4.2% | 15.8% | 71.6% | 92.3% | 95.7% | 94.9% | 97.9% | 99.5% |
+
+실사용 가능한 시작은 **2011Q3**, 폭이 Sharadar 와 비슷해지는 것은 **2012** 다. 폐지 종목도 공시가
+남는다 — 2010 년 이후 재무가 있는 Sharadar 폐지 보통주 5,007종목 중 4,630종목(92.5%)이 SEC 원본
+공시를 가진다.
+
+**필드 커버리지·일치율** (2012~2026, Sharadar 값이 있는 행 기준. 비금융 = Sharadar 섹터가
+Financial Services·Real Estate 가 아님 — E안은 금융을 뺀다)
+
+| 필드 | 커버리지 (비금융) | 커버리지 (금융) | 일치 ≤1% | 일치 ≤5% |
+|---|---|---|---|---|
+| assets | 99.6% | 99.5% | 99.55% | 99.63% |
+| revenue | 85.9% | 50.0% | 97.41% | 97.97% |
+| gp (`GrossProfit` 또는 revenue − cor) | 63.8% | 8.7% | 92.56% | 93.44% |
+| gp, 위가 없으면 revenue (Sharadar 식 대체) | 86.4% | 50.1% | 74.8% | — |
+| intangibles (태그 없으면 0) | 99.7% | 99.5% | 88.8% | — |
+| ncfo | 97.7% | — | 98.75% | 98.94% |
+| capex | 81.2% | — | 71.78% | 78.14% |
+| fcf (capex 없으면 0) | 94.6% | — | 71.8% | — |
+
+- revenue 가 빈 비금융 28,020행의 **72%는 Sharadar 도 매출 0** 이다(임상 단계 바이오 등). 매출 0 을 맞은
+  것으로 치면 커버리지는 96.1%. 매출이 없는 공시에 0 을 채우지는 않는다 — 태그 누락과 구별할 수 없다.
+- gp 의 빈칸은 매출원가를 따로 적지 않는 기업이다. Sharadar 는 그때 gp = revenue 로 채우는 것으로 보인다
+  (SEC 에 gp 가 없고 Sharadar 에 있는 행의 50.5%가 gp = revenue). 그 대체를 따라 하면 커버리지는 오르지만
+  아래처럼 GP_A 순위 일치가 무너진다.
+- capex 는 Sharadar 정의(유형 + 무형 취득, 처분 차감으로 보임)와 태그가 달라 일치율이 가장 낮다.
+
+**팩터 순위 일치** — 분기별 횡단면 Spearman 의 중앙값(최솟값), 2012~2026 58분기, 비금융, 분기당 100종목 이상
+
+| 팩터 (E안 SF1 4개) | Spearman |
+|---|---|
+| GP_A — gp 엄격(대체 없음) | **0.974** (0.938) |
+| GP_A — gp 없으면 revenue 대체 | 0.837 (0.800) |
+| IT_TURNOVER (revenue / intangibles) | 0.973 (0.949) |
+| FCF / assets (PFCR 의 재무 쪽) | 0.962 (0.919) |
+| REVENUE_GROWTH_YOY | 0.992 (0.961) |
+
+E안 재무 입력 5개(gp·assets·revenue·intangibles·fcf)가 모두 있는 비율 — Sharadar 에 다섯 개가 다 있고
+매출 ≠ 0 인 비금융 행 기준: gp 엄격 **68.4%**, gp 대체 91.7%.
+
+**티커 매핑** — `sub.txt` 에는 티커가 없다(CIK 만). 무료 매핑 두 가지를 Sharadar 티커와 대조:
+
+| 방법 | 상장 중 (4,658) | 폐지 (5,836) |
+|---|---|---|
+| `https://www.sec.gov/files/company_tickers.json` (현재 상장사만) | 95.7% | 2.9% |
+| XBRL 인스턴스 파일명 접두어(`aapl-20090926.xml` → AAPL) | 62.7% | 53.9% |
+
+**가격(폐지 종목)** — 통과 못 함. 생존편향이 남는다.
+
+| 소스 | 결과 |
+|---|---|
+| Yahoo chart API (`query1.finance.yahoo.com/v8/finance/chart`, 키 없음) | 무작위 폐지 60종목 중 **4종목(6.7%)** 만 Sharadar 와 맞는 가격. 404 가 대부분, 2종목은 같은 티커의 다른 회사(일치 0%·1.6%). 잘 알려진 폐지 15종목(TWTR·CELG·ATVI·XLNX·SIVB·BBBY·SHLD·WFM·LNKD …) 중 FRCB 1종목만. 상장 중 종목은 정상 |
+| Stooq CSV (`stooq.com/q/d/l/`) | 자바스크립트 브라우저 확인 페이지가 와서 프로그램으로 받을 수 없다 |
+| Tiingo·Alpha Vantage | 무료지만 키 등록이 필요해 이 스파이크에서 재지 않았다 (Tiingo 는 폐지 종목을 준다고 문서화돼 있다 — 미확인) |
+
+### 6.3 판정
+
+| 기준 | 결과 | 판정 |
+|---|---|---|
+| PIT: `filed ≥ period` ≥ 99%, 공시일이 Sharadar 와 같은 날 ≥ 95% | 99.996% · 99.39% | 통과 |
+| E안 재무 팩터 순위 일치 중앙값 ≥ 0.9 | 0.962~0.992 (gp 엄격) | 통과 |
+| E안 재무 입력 커버리지 ≥ 80% (비금융) | 필드별 86~99.7%, 다섯 개 동시 68.4% (gp 엄격) | 부분 — gp 가 병목 |
+| 2009 년부터 | 2011Q3 부터 | 실패 (원본의 구조적 한계) |
+| 무료 가격 소스가 폐지 종목을 준다 | Yahoo 6.7% | 실패 → `survivorship_biased=true` |
+
+> 계획·이슈에 숫자 기준이 없어서 이 기준은 **결과를 본 뒤** 정했다 — 사후 기준이라는 점을 감안해 읽는다.
+
+**결론: 재무는 무료 경로로 쓸 만하고, 가격은 생존편향을 안고 간다.** D1 은 생존편향이 남는 조합도 경고를
+단 채로 허용했으므로 `--provider sec` 를 구현한다. 구현이 지킬 것:
+
+1. gp 는 엄격 규칙(`GrossProfit` 또는 revenue − cor)만 쓴다 — 대체하면 커버리지는 오르지만 틀린 값이
+   조용히 들어온다(GP_A 일치 0.974 → 0.837). 비워 두면 결측이 드러난다(§1).
+2. 스토어 메타데이터에 `survivorship_biased=true`·`fundamentals_start=2011-07-01` 을 남기고, 모든 리포트와
+   `optimize` 출력에 경고를 찍는다.
+3. 이 경로로 잰 성과는 Sharadar 성과(README·`07-experiment-log` §5.8)와 비교하지 않는다 — 시작 연도와
+   생존편향이 다르다.
+4. 비용 가정은 정가 그대로다(§1).

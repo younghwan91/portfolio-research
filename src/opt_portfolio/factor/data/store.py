@@ -83,6 +83,16 @@ DAILY_FIELDS = sorted(
     s.name for s in schema.FIELDS.values() if s.grid == "daily" and s.source == "DAILY"
 )
 META_FIELDS = sorted(s.name for s in schema.FIELDS.values() if s.kind == "meta") + ["name"]
+
+#: 스토어 메타데이터 키 — 이 스토어의 가격이 폐지 종목을 빠뜨렸는지 (`"true"`/`"false"`).
+#: 무료 가격 소스는 폐지 종목을 거의 주지 않는다 (`04-data-contract.md` §6, 이슈 #98 D1).
+META_SURVIVORSHIP_BIASED = "survivorship_biased"
+
+#: 생존편향 스토어로 만든 결과마다 붙는 경고 (리포트 머리·`optimize` 출력).
+SURVIVORSHIP_WARNING = (
+    "SURVIVORSHIP-BIASED DATA: 이 스토어의 가격은 폐지 종목 대부분을 빠뜨렸다 — "
+    "성과가 낙관 쪽으로 기운다. Sharadar 수치와 비교하지 말 것 (04-data-contract.md §6)"
+)
 EVENT_COLUMNS = ("ticker", "date", "action", "value", "name", "contraticker")
 
 #: 테이블별 업서트 키 — 같은 키의 행은 한 번만 남는다 (`_upsert` 는 최초 공시 우선,
@@ -456,6 +466,12 @@ class PITStore:
                 contraticker VARCHAR
             )
             """
+        )
+        # 스토어 전체에 걸린 사실(출처·생존편향) — 키·값 문자열. 읽기 전용으로 연 옛 DB 에는
+        # 없을 수 있어 `_check_schema` 대조에는 넣지 않는다 (`store_meta()` 가 빈 dict 로 읽는다).
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS store_meta "
+            "(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)"
         )
 
     # ------------------------------------------------------------ 트랜잭션
@@ -1486,6 +1502,50 @@ class PITStore:
             "SELECT DISTINCT ticker FROM tickers WHERE ticker IS NOT NULL ORDER BY ticker"
         ).fetchall()
         return [r[0] for r in rows]
+
+    def set_store_meta(self, key: str, value: str) -> None:
+        """스토어 메타데이터 한 키를 쓴다 (있으면 덮어쓴다).
+
+        Args:
+            key: 메타데이터 키 (예: `META_SURVIVORSHIP_BIASED`).
+            value: 문자열 값.
+
+        Raises:
+            ReadOnlyStoreError: 읽기 전용으로 연 스토어일 때.
+        """
+        self._require_writable("set_store_meta")
+        self.conn.execute(
+            "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)", [key, value]
+        )
+
+    def store_meta(self) -> dict[str, str]:
+        """스토어 메타데이터 전체.
+
+        Returns:
+            키 → 값. 메타 테이블이 없는 옛 DB 는 빈 dict.
+        """
+        # `_has_table` 은 스키마 대조 대상 테이블만 안다 — 메타 테이블은 카탈로그에서 직접 본다
+        exists = self.conn.execute(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'store_meta'"
+        ).fetchone()
+        if not exists or not exists[0]:
+            return {}
+        rows = self.conn.execute("SELECT key, value FROM store_meta ORDER BY key").fetchall()
+        return {str(k): str(v) for k, v in rows}
+
+    def data_warnings(self) -> list[str]:
+        """이 스토어로 만든 결과마다 보여야 할 데이터 경고 (§1-b).
+
+        낙관 쪽 어긋남은 스스로 드러나지 않으므로 결과 옆에 찍는다.
+
+        Returns:
+            경고 문장 목록. 생존편향 플래그가 `"true"` 면 `SURVIVORSHIP_WARNING`.
+        """
+        meta = self.store_meta()
+        out: list[str] = []
+        if meta.get(META_SURVIVORSHIP_BIASED, "").lower() == "true":
+            out.append(SURVIVORSHIP_WARNING)
+        return out
 
     def coverage(self) -> pd.DataFrame:
         """테이블별 행수·기간 — CLI status 와 수동 점검용.

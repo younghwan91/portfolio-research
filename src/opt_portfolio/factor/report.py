@@ -806,6 +806,7 @@ def render_tearsheet(
     n_candidates: int | None = None,
     pbo: float | None = None,
     cost_stress_sharpe: float | None = None,
+    data_warnings: list[str] | None = None,
 ) -> str:
     """티어시트 HTML 문자열을 만든다 — 파일 저장은 호출 측.
 
@@ -829,6 +830,8 @@ def render_tearsheet(
         n_candidates: 후보(패널) 종목 수 (깔때기 첫 칸).
         pbo: `opt-factor pbo` 의 PBO — 관문 ④.
         cost_stress_sharpe: 비용 2배 walk-forward 의 OOS Sharpe — 관문 ⑤.
+        data_warnings: 스토어가 단 데이터 경고 (`PITStore.data_warnings()` — 생존편향 등).
+            제목 바로 아래 경고 문단으로 보인다.
 
     Returns:
         외부 의존성 없는 자기완결 HTML 문서 문자열 (`<!DOCTYPE html>` 로 시작).
@@ -908,6 +911,12 @@ def render_tearsheet(
         else """<p class="sub warning">
 ⚠️ 이 결과는 파라미터 선택 과정을 검증하지 않았다. 전략 승인 판단에 사용 금지 —
 공식 성과는 opt-factor optimize (walk-forward + DSR) 로만 만든다.</p>"""
+    )
+
+    # 데이터 경고는 공식·참고용과 무관하게 붙는다 — 생존편향은 walk-forward 로도 안 사라진다
+    warning += "".join(
+        f'\n<p class="sub warning data-warning">⚠️ {html.escape(w)}</p>'
+        for w in (data_warnings or [])
     )
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

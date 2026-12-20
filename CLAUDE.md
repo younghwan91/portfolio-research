@@ -90,7 +90,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 ## 코드·커밋 규약
 
 - Python 3.10+(CI 3.10~3.13), line-length **100**, ruff(lint+format, isort 는 `I`).
-  mypy `disallow_untyped_defs` — 신규 함수에는 타입 힌트 필수(CI 가 트리 전체를 막는다, fcb526d).
+  mypy `disallow_untyped_defs` + strict 하위 플래그 대부분(`pyproject.toml` [tool.mypy]) — 신규 함수에는 타입 힌트 필수(CI 가 트리 전체를 막는다, fcb526d).
 - 테스트는 `tests/`(기존) / `tests/factor/`(팩터 엔진). 테스트는 네트워크 없이 돈다.
 - **pre-commit 의 `ruff-format` 은 마크다운 안 python 코드 블록도 고친다** — 문서만 고쳐도 `uvx pre-commit run
   --all-files` 를 돌린다(474ee78: 이걸로 푸시가 막혔다). 전역 git 훅이 커밋 때 `uvx pre-commit` 을, 푸시 때
