@@ -28,7 +28,19 @@ Point-in-time fundamentals with delisted names retained, zero silent truncation,
 
 ## Quick start
 
-Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). `make` is optional — each target is one `uv` command, so Windows works without it.
+Requires only [uv](https://docs.astral.sh/uv/) (it fetches Python itself). No clone, no API key; works the same on Windows, macOS and Linux.
+
+<!-- QUICKSTART:START -->
+```bash
+uvx --from git+https://github.com/younghwan91/portfolio-research opt-factor demo
+```
+<!-- QUICKSTART:END -->
+
+`demo` builds a synthetic point-in-time store and runs backtest → short walk-forward optimize → HTML report (`opt-factor-demo/tearsheet.html`) in under a minute. **The data is synthetic, so the numbers mean nothing**; it shows the pipeline, not a result. CI runs this exact block on Ubuntu, Windows and macOS.
+
+### Develop
+
+To work on the code or reproduce the published numbers, clone it. `make` is optional — each target is one `uv` command.
 
 ```bash
 git clone https://github.com/younghwan91/portfolio-research

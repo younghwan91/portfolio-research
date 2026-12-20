@@ -28,7 +28,19 @@
 
 ## 빠른 시작
 
-Python 3.10 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. `make` 없이도 `uv` 명령으로 실행할 수 있어 Windows에서도 그대로 동작합니다.
+[uv](https://docs.astral.sh/uv/)만 있으면 됩니다(Python 은 uv 가 받아 옵니다). 클론도 API 키도 필요 없고, Windows·macOS·Linux 에서 똑같이 동작합니다.
+
+<!-- QUICKSTART:START -->
+```bash
+uvx --from git+https://github.com/younghwan91/portfolio-research opt-factor demo
+```
+<!-- QUICKSTART:END -->
+
+`demo` 는 합성 PIT 스토어를 만들어 backtest → 짧은 walk-forward optimize → HTML 리포트(`opt-factor-demo/tearsheet.html`)까지 1분 안에 돌립니다. **합성 데이터라 수치에는 의미가 없습니다** — 결과가 아니라 파이프라인을 보여 줍니다. CI 가 이 블록을 그대로 Ubuntu·Windows·macOS 에서 실행합니다.
+
+### 개발
+
+코드를 고치거나 공개 수치를 재현하려면 클론합니다. `make` 는 선택이며, 각 타깃이 `uv` 명령 하나입니다.
 
 ```bash
 git clone https://github.com/younghwan91/portfolio-research
