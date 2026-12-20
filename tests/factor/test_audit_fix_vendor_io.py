@@ -17,6 +17,7 @@ import pytest
 import requests
 
 from opt_portfolio.factor.data import fmp, sharadar
+from opt_portfolio.factor.data.provider import APIRequestError
 from opt_portfolio.factor.data.sharadar import SharadarProvider, _aggregate_insiders
 
 _KEY = "SECRET123"
@@ -165,6 +166,28 @@ class TestDefaultGetJsonHidesKey:
 
         monkeypatch.setattr(requests, "get", fake_get)
         assert module._default_get_json(_URL, _key_params()) == body
+
+
+def test_adapters_share_one_getter() -> None:
+    """HTTP 규칙은 한 곳에만 있다 — FMP 사본이 SH-12 수정을 놓친 적이 있다."""
+    assert fmp._default_get_json is sharadar._default_get_json
+    assert fmp.FMPProvider(api_key="k")._get_json is sharadar._default_get_json
+
+
+def test_fmp_permanent_request_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """다시 보내도 같은 요청 오류를 FMP 도 한 번만 보낸다 (SH-12 — 예전 사본은 5회 재시도)."""
+    attempts: list[str] = []
+
+    def fake_get(url: str, params: dict | None = None, timeout: object = None) -> object:
+        attempts.append(url)
+        raise requests.exceptions.InvalidURL(f"Invalid URL {url}?apikey={_KEY}")
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    with pytest.raises(APIRequestError) as info:
+        fmp.FMPProvider(api_key=_KEY)._fetch(_URL, _key_params())
+    assert not isinstance(info.value, fmp.TransientAPIError)
+    assert _KEY not in _full_traceback(info.value)
+    assert len(attempts) == 1
 
 
 # --------------------------------------------------------------------- 1-4

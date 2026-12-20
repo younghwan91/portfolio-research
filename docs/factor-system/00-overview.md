@@ -316,6 +316,7 @@ src/opt_portfolio/
     │   ├── fmp.py                 # FMP 어댑터 (추정치·공매도, 보조)
     │   ├── sec.py                 # SEC FSDS 재무 + Yahoo 가격 (키 없는 무료 경로, 생존편향)
     │   ├── limits.py              # 벤더 API 한도·HTTP 정책 (실측값의 단일 정의)
+    │   ├── _http.py               # Sharadar·FMP 공용 GET → JSON · 재시도 데코레이터
     │   ├── schema.py              # 정규화 표준 스키마 + 필드 메타(stock/flow)
     │   └── store.py               # DuckDB bitemporal PIT 스토어 (PITStore)
     ├── dsl/

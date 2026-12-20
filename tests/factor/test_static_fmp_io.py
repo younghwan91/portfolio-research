@@ -7,6 +7,7 @@ FMP 는 보조 데이터라 기존 테스트가 없다. 정상 변환, 빈 응�
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 
@@ -168,6 +169,21 @@ class TestRetryAndConstruction:
         with pytest.raises(TransientAPIError):
             list(provider.short_interest(["A"]))
         assert len(calls) == 5
+
+    def test_retry_is_logged_under_fmp_logger(
+        self, no_backoff: None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # SH-15 가 FMP 사본에는 빠져 재시도가 조용했다 — 이제 같은 정책을 FMP 로거로 쓴다
+        provider, calls = _provider({"A": TransientAPIError("HTTP 503: https://x")})
+        with (
+            caplog.at_level(logging.WARNING, logger="opt_portfolio.factor.data.fmp"),
+            pytest.raises(TransientAPIError),
+        ):
+            list(provider.short_interest(["A"]))
+        assert len(calls) == 5
+        retries = [r for r in caplog.records if "Retrying" in r.getMessage()]
+        assert len(retries) == 4
+        assert {r.name for r in retries} == {"opt_portfolio.factor.data.fmp"}
 
     def test_sharadar_transient_class_is_retried_too(self, no_backoff: None) -> None:
         # SH-20·FMP-9: 예전에는 두 어댑터가 같은 이름의 다른 클래스를 따로 정의해 FMP 가

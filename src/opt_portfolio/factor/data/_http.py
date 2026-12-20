@@ -1,0 +1,119 @@
+"""
+벤더 REST 어댑터(Sharadar·FMP)가 함께 쓰는 HTTP 규칙 — GET → JSON 과 재시도 정책.
+
+키를 숨기는 오류 메시지·영구 요청 오류 분류·urllib3 로그 상한(리뷰 SH-12)·재시도 로그(SH-15)가
+어댑터마다 사본으로 있으면 한쪽만 고쳐진다. FMP 사본이 실제로 둘 다 놓쳤다. 숫자(타임아웃·
+재시도 횟수)는 `limits.py`, 예외 클래스는 `provider.py`.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import ParamSpec, TypeVar
+
+from tenacity import (
+    before_sleep_log,
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
+
+from opt_portfolio.factor.data.limits import (
+    HTTP_TIMEOUT_S,
+    RETRY_BACKOFF_MAX_S,
+    RETRY_BACKOFF_MULTIPLIER,
+    RETRY_MAX_ATTEMPTS,
+)
+from opt_portfolio.factor.data.provider import APIHTTPError, APIRequestError, TransientAPIError
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _transient_retry(
+    log: logging.Logger,
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """`TransientAPIError` 만 최대 5회 지수 백오프로 재시도하는 tenacity 데코레이터.
+
+    Args:
+        log: 재시도 직전 WARNING 을 남길 로거 (어댑터 모듈의 것).
+
+    Returns:
+        `_fetch` 에 거는 데코레이터. 함수마다 따로 `Retrying` 을 만든다.
+    """
+    return retry(
+        retry=retry_if_exception_type(TransientAPIError),
+        wait=wait_exponential(multiplier=RETRY_BACKOFF_MULTIPLIER, max=RETRY_BACKOFF_MAX_S),
+        stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
+        # 재시도가 일어났는지 로그로 남긴다 (리뷰 SH-15). 메시지에는 키 없는 예외 문자열만 실린다
+        before_sleep=before_sleep_log(log, logging.WARNING),
+        reraise=True,
+    )
+
+
+def _default_get_json(url: str, params: dict) -> dict | list:
+    """HTTP GET → JSON. 오류 메시지에 쿼리스트링(api_key)을 절대 담지 않는다.
+
+    requests 의 HTTPError·ConnectionError·Timeout 문자열은 키가 든 전체 URL 을
+    담고, CLI 는 예외를 잡지 않아 트레이스백이 터미널·Airflow 로그에 그대로
+    남는다. 그래서 `url`(쿼리 없는 기본 URL)만 남기고 `from None` 으로 원인
+    체인을 끊는다. `resp.url` 도 키를 담으므로 쓰지 않는다.
+
+    키는 여전히 쿼리스트링으로 간다 (헤더 인증을 벤더가 받는지 실측 기록이 없다, CLAUDE.md §4).
+    루트 로깅을 DEBUG 로 내리면 `urllib3` 가 요청 경로(키 포함)를 DEBUG 로 남기므로, 요청 전에
+    `urllib3` 로거를 INFO 이상으로 묶는다 (`_cap_urllib3_logging`, 리뷰 SH-12).
+
+    잘못된 URL·스킴처럼 다시 보내도 같은 결과인 요청 오류는 재시도하지 않는다
+    (`APIRequestError`). 예전에는 `RequestException` 전부를 일시 오류로 보고 5회 재시도했다.
+
+    Args:
+        url: 쿼리스트링 없는 기본 URL. 오류 메시지에는 이것만 담는다.
+        params: 쿼리 파라미터 (api_key 포함).
+
+    Returns:
+        해석된 JSON 응답 (dict 또는 list).
+
+    Raises:
+        TransientAPIError: 연결 오류·타임아웃, HTTP 429/5xx, JSON 해석 실패 (재시도 대상).
+        APIRequestError: 잘못된 URL·스킴·헤더 (재시도하지 않는다).
+        APIHTTPError: 429 를 뺀 HTTP 4xx.
+    """
+    import requests
+
+    _cap_urllib3_logging()
+    permanent = (
+        requests.exceptions.InvalidURL,
+        requests.exceptions.InvalidSchema,
+        requests.exceptions.MissingSchema,
+        requests.exceptions.InvalidHeader,
+        requests.exceptions.URLRequired,
+    )
+    try:
+        resp = requests.get(url, params=params, timeout=HTTP_TIMEOUT_S)
+    except permanent as exc:
+        raise APIRequestError(f"{type(exc).__name__}: {url}") from None
+    except requests.RequestException as exc:
+        raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
+    if resp.status_code == 429 or resp.status_code >= 500:
+        raise TransientAPIError(f"HTTP {resp.status_code}: {url}")
+    if resp.status_code >= 400:
+        raise APIHTTPError(f"HTTP {resp.status_code} {resp.reason}: {url}")
+    try:
+        payload: dict | list = resp.json()
+    except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
+        raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
+    return payload
+
+
+def _cap_urllib3_logging() -> None:
+    """`urllib3` 로거의 실효 레벨이 INFO 보다 낮으면 INFO 로 올린다.
+
+    `urllib3.connectionpool` 은 요청마다 쿼리스트링이 붙은 경로를 DEBUG 로 남긴다. 키가
+    쿼리스트링에 있으므로, 사용자가 루트 로깅을 DEBUG 로 내리면 키가 로그 파일·Airflow
+    로그로 샌다. 그 레코드만 막고 INFO 이상(경고·오류)은 그대로 둔다.
+    """
+    urllib3_logger = logging.getLogger("urllib3")
+    if urllib3_logger.getEffectiveLevel() < logging.INFO:
+        urllib3_logger.setLevel(logging.INFO)
