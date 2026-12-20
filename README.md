@@ -76,7 +76,7 @@ The original VAA interactive menu (`opt-portfolio`, free yfinance data) needs th
 | Deflated Sharpe (35 strategy trials) | **0.305** ✗ | 0.078 ✗ | — | *0.908* ✗ |
 | PBO (CSCV over 35 configs · monthly · S=16) | not decidable | — | — | *0.283 (0.115–0.66)* |
 
-**Every guard is on:** a $5 minimum price, a $1M minimum dollar volume, and slippage. The point-in-time runs AND the universe with the latest quarterly `sp500` snapshot on or before each day. Nothing else changes. Reproduce them with `scripts/pit_sp500_sensitivity.py`; the outputs are in `results/remeasure-2026-12/`. Only 32% of the fixed-list run's holdings were index members on the day they were bought. The SIZE factor picked the small names in the list, which are mostly stocks that had not joined yet.
+**Every guard is on:** a $5 minimum price, a $1M minimum dollar volume, and slippage. The point-in-time runs AND the universe with the latest quarterly `sp500` snapshot on or before each day. Nothing else changes. They were made with a stopgap script; the outputs are in `results/remeasure-2026-12/`. Point-in-time membership is now the engine default (`universe.index_membership: "sp500"`, which also applies the add/remove events between snapshots); the same E-plan run that way gives Sharpe 0.347 and DSR 0.234, still below the gates. Only 32% of the fixed-list run's holdings were index members on the day they were bought. The SIZE factor picked the small names in the list, which are mostly stocks that had not joined yet.
 
 Raising slippage from 15 to 50bps costs 2.6pp of return a year.
 
@@ -87,7 +87,7 @@ The PBO row is not decidable. The 35 configs mix this re-measured run with 34 ou
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) Plot growth, drawdown and DSR/PBO from `results/oos/` in the browser: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (no install, no key). It reads the 35 search outputs, so its E-plan is the void fixed-list run.
 
 - **What the audit fixes did on their own:** on the same store copy and the fixed list, the code fixes moved the E-plan from 15.85% to 19.56% CAGR. Of that, +3.5pp came from #86: in years where Dec 31 falls on a weekend, the old code sat in cash for the whole first quarter of a fold. The universe look-ahead is a separate, larger effect. Details are in [07-experiment-log §5.8](docs/factor-system/07-experiment-log.md).
-- **TAA: 9 pre-registered, 9 rejected** (`PBO 0.897`) — [`docs/taa/01-results.md`](docs/taa/01-results.md) and [guide](docs/guide.md#tactical-asset-allocation--nine-pre-registered-nine-rejected).
+- **TAA: 9 pre-registered, 9 rejected** (`PBO 0.778`) — [`docs/taa/01-results.md`](docs/taa/01-results.md) and [guide](docs/guide.md#tactical-asset-allocation--nine-pre-registered-nine-rejected).
 - **Micro-cap headline retracted** — an 8-factor micro-cap strategy (CAGR 23.78%) collapsed from Sharpe `1.047` to `−0.224` once mandatory guards were enabled ([guide](docs/guide.md#what-was-retired-and-what-it-cost)).
 
 ## What is inside
@@ -125,7 +125,7 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 
 - **Three major drawdowns only** (2008, 2020, 2022) — drawdown-defence claims rest on three events.
 - **Assumed transaction costs** — 15bps and 50bps are both reported, but realized spreads of actual holdings were never measured. Taxes are not modelled.
-- **Index membership must be point-in-time.** A fixed list of every name that was ever an S&P 500 member is look-ahead. The store keeps quarterly snapshots, but the engine has no point-in-time membership universe yet ([#145](https://github.com/younghwan91/portfolio-research/issues/145)); `scripts/pit_sp500_sensitivity.py` is the stopgap.
+- **Index membership must be point-in-time.** A fixed list of every name that was ever an S&P 500 member is look-ahead. Point-in-time S&P 500 membership is now the default universe, and candidates come from the store instead of a fixed file ([#145](https://github.com/younghwan91/portfolio-research/issues/145)). The old list is only available as the warned `"sp500_ever"` option. The other configs have not been re-measured on it yet.
 - **Factor set screening is uncharged** — 124 factors were screened to reach the 5 in use. The outer search over 35 strategies is charged, but its PBO mixes pre- and post-audit outputs and is not decidable.
 - **Optimistic details still open:** the 200-day overlay trades on the close it decides on (one more day of lag costs Sharpe 0.02 point-in-time), and the return on the delisting day is dropped.
 - **Data stops at 2026-08-14** — the Sharadar feed was discontinued on 2026-09-14, so live `ingest` no longer rebuilds the local store; checked-in `results/` remain reproducible.
