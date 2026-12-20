@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 실적 사유 상장폐지에 폐지 수익률을 넣는다 (#145)
+
+- **파산·규정 위반·자진 폐지 종목은 폐지 다음 거래일에 −30%**(`engine.PERFORMANCE_DELISTING_RETURN`,
+  Shumway 1997)를 넣는다. 옛 엔진은 폐지 뒤를 수익 0 으로 두어 마지막 거래가에 판 것으로 쳤다(낙관 쪽).
+  사유는 폐지일의 벤더 ACTIONS 행으로 가른다(`PITStore.delisting_events`) — 인수·합병은 넣지 않고,
+  사유 없는 폐지도 넣지 않는다(민감도는 07-experiment-log). actions 표가 없으면 경고한다.
+
 ### Fixed — 타이밍 오버레이가 종목 신호와 같은 날 체결한다 (#145)
 
 - **노출 전환을 판정 다음 날 종가에 체결한다**(`engine.EXPOSURE_LAG_DAYS = 2` — t 판정, t+1 체결, t+2 수익).

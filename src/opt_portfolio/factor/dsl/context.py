@@ -76,6 +76,9 @@ class PanelContext:
         index_membership: {지수명("sp500"): (거래일 × ticker) bool 프레임}. 그날 그 지수의
             구성종목이었는지 — 시점 기준 유니버스(`UniverseConfig.index_membership`)가 읽는다
             (`universe.membership.reconstruct_membership`).
+        delistings: 상장폐지 이벤트 — `ticker` 인덱스, `date`(폐지일 = 마지막 거래일)·`kind`
+            ("performance" | "merger" | "unknown") 열. 파이프라인이 실적 사유 폐지의 다음 거래일
+            수익률을 넣는다(`backtest.engine.apply_delisting_returns`). None 이면 정보 없음.
     """
 
     quarterly: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
@@ -85,6 +88,7 @@ class PanelContext:
     calendar: pd.DatetimeIndex | None = None
     availability_by_source: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
     index_membership: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
+    delistings: pd.DataFrame | None = None
 
     # (id(frame), id(avail)) → (원본 참조들, 승격 결과). 원본을 함께 보관해
     # GC 로 id 가 재사용되면서 엉뚱한 캐시가 히트하는 것을 막는다.
