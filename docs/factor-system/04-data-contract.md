@@ -268,6 +268,9 @@ export SHARADAR_API_KEY=...        # 직판 (기본)
 opt-factor ingest --store us.duckdb --provider sharadar \
   --tables sf1,sep,daily,sf3,sf2,tickers
 
+# 키 없는 무료 경로 — SEC 재무 + Yahoo 가격, 생존편향 스토어 (§6.4)
+opt-factor ingest --store sec.duckdb --provider sec --fsds-dir ~/data/sec_fsds --download
+
 # 특정 종목만 (파일럿)
 opt-factor ingest --store us.duckdb --provider sharadar --tables sf1,sep \
   --tickers AAPL,MSFT,NVDA
@@ -450,3 +453,31 @@ E안 재무 입력 5개(gp·assets·revenue·intangibles·fcf)가 모두 있는 
 3. 이 경로로 잰 성과는 Sharadar 성과(README·`07-experiment-log` §5.8)와 비교하지 않는다 — 시작 연도와
    생존편향이 다르다.
 4. 비용 가정은 정가 그대로다(§1).
+
+### 6.4 `--provider sec` 사용과 구현 실측 (2026-12-20)
+
+```bash
+# 새 스토어에만 적재한다 — 다른 출처가 든 스토어는 거부한다. 재무 적재는 RSS ~10.6GB 라 상한 안에서(§6)
+systemd-run --user --scope -p MemoryMax=20G -p MemorySwapMax=0 -- \
+  uv run opt-factor ingest --store ~/data/sec.duckdb --provider sec \
+    --fsds-dir ~/data/sec_fsds --download          # FSDS 71개 zip(5.4GB) + 재무 + 티커 + Yahoo 가격 + SPY
+uv run opt-factor status --store ~/data/sec.duckdb  # survivorship_biased=true 와 경고가 보인다
+```
+
+- 적재가 스토어 메타에 `data_source=sec`·`survivorship_biased=true`·`fundamentals_start=2011-07-01` 을 남기고,
+  `report`·`optimize`·`status` 가 생존편향 경고를 찍는다. 비용 가정은 정가 그대로다.
+- **재무 전량 적재**(2009q1~2026q3, `--tables sf1,tickers`): 6분 17초, 최대 RSS 10.6GB. 208,239행 ·
+  5,265종목 · 2009-03-31~2026-09-30. PIT 위반 2행 제외(PW·SDCH, 누적 0.001%).
+  **티커가 없는 CIK 9,836개(180,861행, 전체의 46%)가 빠진다** — `company_tickers.json` 은 현재 상장사만
+  싣기 때문이다. 연도별 행 수: 2012 9,138 · 2016 11,037 · 2020 13,736 · 2025 18,848. 생존편향은 가격만이
+  아니라 **유니버스 자체**에 있다.
+- 원본 대조(2023~2024, AAPL·MSFT·NKE·JNJ 20분기): revenue·gp·intangibles·fcf·datekey 가 Sharadar 와
+  같다. 예외 하나 — JNJ 2023Q4 매출 21.4B vs Sharadar 13.5B(Kenvue 분리로 FY 값이 재분류돼 FY − YTD9 가
+  어긋난다). 시총(`closeunadj` × 공시된 최신 발행주식수)은 AAPL·NKE 2024-03 첫 주에 Sharadar 와 0.1~0.2% 안.
+  NKE 처럼 주식 클래스가 여럿이면 발행주식수가 클래스별로만 실려 클래스 합을 쓴다.
+- 섹터는 SIC 근사다: Sharadar 보통주 17,007종목 중 섹터 일치 80.0%, **금융(Financial Services·Real Estate)
+  여부 일치 98.5%**(SPAC SIC 6770 은 Sharadar 처럼 Industrials, REIT 6798 은 Real Estate).
+- 가격 파일럿(무작위 120종목 + SPY, 2011~): 458,311행, 가격 없는 종목 1개. E안 설정(10종목)으로 `report`
+  가 끝까지 돌고 HTML 에 경고가 들어간다. `ebit` 을 주지 않아 Altman Z 부실 필터는 경고와 함께 생략된다
+  (Sharadar 의 ebit 정의를 SEC 태그로 재현하는 실측을 아직 안 했다 — 추측해서 채우지 않는다, §4).
+- Yahoo chart API 는 비공식이다 — 형식이 예고 없이 바뀔 수 있고, 개인 연구 용도로만 쓴다.
