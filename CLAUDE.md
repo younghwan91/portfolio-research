@@ -20,7 +20,8 @@ make lint        # ruff check + ruff format --check (src/ tests/ scripts/ run.py
 make format      # ruff --fix + format
 make typecheck   # mypy src/ scripts/ + run.py — 트리 전체, 예외 없음 (CI 가 실패로 막는다)
 make build       # uv build + twine check --strict + 깨끗한 venv 에 wheel 설치·콘솔 스크립트 기동
-make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build
+make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build → quickstart
+make quickstart  # README Quick start 블록을 빈 디렉터리에서 이 체크아웃으로 (CI first-user 잡, 3 OS)
 uvx pre-commit run --all-files   # CI 의 pre-commit 잡과 같다 — 푸시 전에 돌린다
 ```
 
@@ -31,7 +32,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 테스트 잡은 `UV_PYTHON` 을 매트릭스 버전으로 고정한다 — 없으면 `uv sync` 가 `.python-version`(3.13)을
 따라가 네 칸 모두 3.13 으로 돌았다(2026-12-07 까지 3.10~3.12 는 검증된 적이 없었다).
 
-팩터 엔진 CLI: `opt-factor {factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
+팩터 엔진 CLI: `opt-factor {demo,factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
 사용법은 `uv run opt-factor --help` 와 `docs/factor-system/04-data-contract.md` §5.
 **공식 성과 측정은 `optimize`(walk-forward)** 다. `backtest` 는 참고용.
 

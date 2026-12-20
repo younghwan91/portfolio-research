@@ -23,6 +23,30 @@ COST_BPS = 10.0
 _MIN_MONTHS = 200
 
 
+def clip_to_window(daily: pd.DataFrame, end: pd.Timestamp) -> pd.DataFrame:
+    """검증 구간 끝(`end`) 뒤의 가격을 버리고, 버린 거래일 수를 출력한다.
+
+    `evaluate_all(end=...)` 의 `end` 는 **결정 월말**의 상한이라, `end` 월말에 내린 결정의
+    다음 달 수익률이 그대로 들어온다. 데이터가 `end` 뒤로 반달만 더 있으면(벌크 끝
+    2026-09-10) 그 반달이 "9월 한 달"로 공통 구간 끝에 조용히 붙는다(CLAUDE.md §1).
+    잘라 두면 마지막 실현 달이 `end` 의 달이고, 구간이 데이터 갱신에 따라 움직이지 않는다.
+
+    Args:
+        daily: 일별 가격 패널(인덱스 = 거래일).
+        end: 검증 구간 끝(월말).
+
+    Returns:
+        `end` 이하 거래일만 남긴 패널.
+    """
+    after = int((daily.index > end).sum())
+    if after:
+        print(
+            f"검증 구간 끝 {end.date()} 뒤의 {after}거래일을 잘랐다 "
+            f"(데이터 끝 {daily.index.max().date()})"
+        )
+    return daily.loc[daily.index <= end]
+
+
 def main() -> int:
     """등록된 구성을 공통 구간에서 평가하고 지표·PBO·판정을 출력한다.
 
@@ -38,7 +62,7 @@ def main() -> int:
     """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     tickers = sorted({t for spec in REGISTERED.values() for t in spec.tickers()})
-    daily = load_prices(tickers)
+    daily = clip_to_window(load_prices(tickers), END)
     last_date = daily.index.max()
     print(f"가격 패널: {daily.shape[1]}종목 {daily.index.min().date()} ~ {last_date.date()}")
     # 마지막 관측일이 월말 근처가 아니면 to_monthly 가 그 반달치 데이터를

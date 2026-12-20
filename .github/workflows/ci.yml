@@ -172,3 +172,38 @@ jobs:
 
       - name: Install wheel in a clean venv and start console scripts
         run: sh scripts/check_wheel.sh dist
+
+  # README 의 Quick start 블록을 그대로, 빈 디렉터리에서 세 OS 로 돈다 (#98 P0).
+  # README 가 코드와 어긋나면 첫 사용자가 맨 처음 치는 명령이 실패한다 — 사람이 아니라
+  # CI 가 확인한다. 블록의 `git+https://…` 는 기본 브랜치(main)를 받으므로 PR 의 코드를
+  # 시험하도록 저장소 URL 만 이 체크아웃 경로로 바꾼다(scripts/readme_quickstart.py --local).
+  # 의존성은 uvx 가 새로 푼다 — 첫 사용자처럼 uv.lock·dev extra 없이.
+  first-user:
+    name: First-user quick start (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: Extract the README quick-start block
+        run: |
+          uv run --no-project --python 3.12 scripts/readme_quickstart.py README.md \
+            --local "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/quickstart.sh"
+          cat "$RUNNER_TEMP/quickstart.sh"
+
+      - name: Run it from an empty directory
+        run: |
+          mkdir "$RUNNER_TEMP/first-user"
+          cd "$RUNNER_TEMP/first-user"
+          bash "$RUNNER_TEMP/quickstart.sh"
+          test -s opt-factor-demo/tearsheet.html
+          grep -q "SYNTHETIC DATA: numbers are meaningless" opt-factor-demo/tearsheet.html
