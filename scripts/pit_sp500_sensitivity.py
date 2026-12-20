@@ -85,7 +85,7 @@ def main(argv: list[str]) -> int:
         )
         return out
 
-    plmod.build_universe = build_universe  # type: ignore[assignment]
+    setattr(plmod, "build_universe", build_universe)  # noqa: B010 — 시그니처 차이를 mypy 가 버전마다 달리 본다
     return int(cli.main(["optimize", "--store", store, *rest]) or 0)
 
 
