@@ -106,6 +106,8 @@ Three isolated subsystems answer separate questions against the same overfitting
 - **One JSON file per strategy.** Adopted, rejected, and retired configs live in [`configs/`](configs/README.md); layout and key reference in [Project layout](docs/guide.md#project-layout) and [Configuration](docs/guide.md#configuration).
 - **Point-in-time store.** `PITStore` (DuckDB) enforces first-print-wins fundamentals and retains delisted tickers ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
+For Korean listed companies, financial statements are handled by [fin-checkup](https://github.com/younghwan91/fin-checkup) — an MCP server that reads 17 financial ratios with their formulas, no DART API key needed.
+
 ## Why it is built this way
 
 Quant backtests fail in well-known ways. Each is blocked structurally under one principle: **never fail silently.**

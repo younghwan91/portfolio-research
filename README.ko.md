@@ -106,6 +106,8 @@ PBO는 판정할 수 없습니다. 35개 구성 가운데 이번 재측정 실�
 - **전략당 JSON 한 파일.** 채택·기각·폐기한 전략은 [`configs/`](configs/README.md)에 공개하며, 디렉터리 구조와 설정 표는 [디렉터리 구조](docs/guide.ko.md#디렉터리-구조)와 [설정](docs/guide.ko.md#설정)에 있습니다.
 - **PIT 스토어.** `PITStore`(DuckDB)가 최초 공시 우선 원칙을 지키며 상장폐지 종목을 보존합니다([ARCHITECTURE.md](ARCHITECTURE.md)).
 
+한국 상장사 재무제표 쪽은 [fin-checkup](https://github.com/younghwan91/fin-checkup) 이 맡습니다 — DART 키 없이 재무비율 17개를 계산식과 함께 읽는 MCP 서버입니다.
+
 ## 왜 이렇게 만들었나
 
 퀀트 백테스트가 실패하는 전형적인 원인을 구조적으로 차단합니다. 원칙은 하나, **조용히 틀리지 않는 것**입니다.
