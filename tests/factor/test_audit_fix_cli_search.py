@@ -31,6 +31,7 @@ from opt_portfolio.factor.optimize.search import search
 #: 서브커맨드별 최소 유효 argv — 새 서브커맨드를 추가하면 여기도 채워야 한다
 #: (test_table_covers_every_subcommand 가 강제한다).
 MINIMAL_ARGV: dict[str, list[str]] = {
+    "demo": [],
     "factors": [],
     "status": ["--store", "s.duckdb"],
     "ingest": ["--store", "s.duckdb", "--provider", "csv"],
