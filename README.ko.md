@@ -14,6 +14,7 @@
 [![CI](https://github.com/younghwan91/portfolio-research/actions/workflows/ci.yml/badge.svg)](https://github.com/younghwan91/portfolio-research/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb)
 
 [가이드](docs/guide.ko.md) · [팩터 라이브러리](docs/factor-library.ko.md) · [연구 저널](docs/journal/README.ko.md) · [English](README.md)
 
@@ -28,7 +29,19 @@
 
 ## 빠른 시작
 
-Python 3.10 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. `make` 없이도 `uv` 명령으로 실행할 수 있어 Windows에서도 그대로 동작합니다.
+[uv](https://docs.astral.sh/uv/)만 있으면 됩니다(Python 은 uv 가 받아 옵니다). 클론도 API 키도 필요 없고, Windows·macOS·Linux 에서 똑같이 동작합니다.
+
+<!-- QUICKSTART:START -->
+```bash
+uvx --from git+https://github.com/younghwan91/portfolio-research opt-factor demo
+```
+<!-- QUICKSTART:END -->
+
+`demo` 는 합성 PIT 스토어를 만들어 backtest → 짧은 walk-forward optimize → HTML 리포트(`opt-factor-demo/tearsheet.html`)까지 1분 안에 돌립니다. **합성 데이터라 수치에는 의미가 없습니다** — 결과가 아니라 파이프라인을 보여 줍니다. CI 가 이 블록을 그대로 Ubuntu·Windows·macOS 에서 실행합니다.
+
+### 개발
+
+코드를 고치거나 공개 수치를 재현하려면 클론합니다. `make` 는 선택이며, 각 타깃이 `uv` 명령 하나입니다.
 
 ```bash
 git clone https://github.com/younghwan91/portfolio-research
@@ -68,6 +81,8 @@ uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/P
 마지막 두 줄은 **walk-forward 바깥**을 정산한 값입니다("35개 전략을 훑어 하나를 골랐다"는 상위 탐색까지 시도 횟수에 반영). `uv run python scripts/strategy_search_cost.py`로 `results/oos/`만으로 재현할 수 있습니다.
 
 <!-- PERFORMANCE:END -->
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) `results/oos/`만 읽어 누적수익·낙폭·DSR/PBO를 브라우저에서 그립니다: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (설치·키 불필요).
 
 - **일별 PBO는 탈락합니다** (블록 수에 따라 0.52~0.66). 월별 주기만 관문을 통과하며, 재현 스크립트가 두 수치를 모두 출력합니다.
 - **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.770`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.

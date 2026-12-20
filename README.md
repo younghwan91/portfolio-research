@@ -14,6 +14,7 @@ Point-in-time fundamentals with delisted names retained, zero silent truncation,
 [![CI](https://github.com/younghwan91/portfolio-research/actions/workflows/ci.yml/badge.svg)](https://github.com/younghwan91/portfolio-research/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb)
 
 [Docs](docs/guide.md) · [Factor Library](docs/factor-library.md) · [Journal](docs/journal/README.md) · [한국어](README.ko.md)
 
@@ -28,7 +29,19 @@ Point-in-time fundamentals with delisted names retained, zero silent truncation,
 
 ## Quick start
 
-Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). `make` is optional — each target is one `uv` command, so Windows works without it.
+Requires only [uv](https://docs.astral.sh/uv/) (it fetches Python itself). No clone, no API key; works the same on Windows, macOS and Linux.
+
+<!-- QUICKSTART:START -->
+```bash
+uvx --from git+https://github.com/younghwan91/portfolio-research opt-factor demo
+```
+<!-- QUICKSTART:END -->
+
+`demo` builds a synthetic point-in-time store and runs backtest → short walk-forward optimize → HTML report (`opt-factor-demo/tearsheet.html`) in under a minute. **The data is synthetic, so the numbers mean nothing**; it shows the pipeline, not a result. CI runs this exact block on Ubuntu, Windows and macOS.
+
+### Develop
+
+To work on the code or reproduce the published numbers, clone it. `make` is optional — each target is one `uv` command.
 
 ```bash
 git clone https://github.com/younghwan91/portfolio-research
@@ -68,6 +81,8 @@ For the original VAA interactive menu on free yfinance data, run `make run`. Ful
 The last two rows charge for the search **outside** the walk-forward ("35 strategies were tried and one was picked"). Reproduce with `uv run python scripts/strategy_search_cost.py` using only `results/oos/`.
 
 <!-- PERFORMANCE:END -->
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) Plot growth, drawdown and DSR/PBO from `results/oos/` in the browser: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (no install, no key).
 
 - **Daily PBO fails** (0.52–0.66 across block counts); only the monthly cadence passes, and `scripts/strategy_search_cost.py` prints both.
 - **TAA: 9 pre-registered, 9 rejected** (`PBO 0.770`) — [`docs/taa/01-results.md`](docs/taa/01-results.md) and [guide](docs/guide.md#tactical-asset-allocation--nine-pre-registered-nine-rejected).
