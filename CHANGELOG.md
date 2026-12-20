@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — E안 재측정: 관문 탈락 (#100)
+
+- **E안을 감사 수정 후 다시 쟀고, 관문을 넘지 못한다.** 고정 목록(`universe_sp500_ever.txt`)으로 재면
+  CAGR 19.56% · Sharpe 0.881 · DSR 0.968 이다. 하지만 그 목록은 S&P 500 에 한 번이라도 든 종목 전부라
+  미래 편입 정보다(보유의 32% 만 그날 구성종목이었다). 시점 기준 편입으로 재면 CAGR 8.84% · Sharpe 0.327 ·
+  DSR 0.206 으로 SPY 에 진다. README 표제·그림을 이 값으로 바꿨고, 튜닝은 하지 않았다.
+  재현은 `scripts/pit_sp500_sensitivity.py`, 산출물은 `results/remeasure-2026-12/` 에 있다.
+- `results/oos/oos_lean_timed_{train5,slip50}.json` 을 재측정 실행으로 바꿨다. 전략 탐색 PBO 는 0.283 이고,
+  감사 전 산출물과 섞여 판정 불가로 표기한다. `strategy_search_cost.py` 는 관문 상수를 공유하고
+  초과수익 순위 PBO(0.313)도 출력한다. `make_readme_charts.py` 는 저장소 `results/` 를 먼저 읽는다.
+- EN-3 · CM-4 는 측정한 뒤 wontfix 로 정했다(원장 참고).
+
 ### Changed — PyPI 배포 준비 (#99)
 
 - **배포 이름을 `portfolio-research` 로(결정 D2).** import 경로 `opt_portfolio` 와 콘솔 스크립트

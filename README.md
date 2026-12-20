@@ -22,10 +22,10 @@ Point-in-time fundamentals with delisted names retained, zero silent truncation,
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/performance-dark.png">
-  <img alt="Cumulative growth over the walk-forward validation window, 2002-12 to 2026-08: large-cap 5-factor with 200-day timing reaches 36x at 15bps slippage and 27x at 50bps, against 14x for SPY buy-and-hold. Log vertical axis." src="docs/images/performance-light.png" width="100%">
+  <img alt="Cumulative growth over the walk-forward validation window, 2002-12 to 2026-08. With S&P 500 membership as of each date, the large-cap 5-factor strategy with 200-day timing reaches 7x at 15bps slippage and 4x at 50bps, against 14x for SPY buy-and-hold. The dashed grey line at 68x is the same strategy on the fixed ever-member list, which looks ahead and is void. Log vertical axis." src="docs/images/performance-light.png" width="100%">
 </picture>
 
-<p align="center"><sub>Log scale — equal slopes mean equal returns. The flat stretches in 2008, 2012, and 2022 are the 200-day overlay holding cash. (Chart labels are Korean; the alt text carries the reading.)</sub></p>
+<p align="center"><sub>Log scale — equal slopes mean equal returns. Flat stretches, such as 2008 and 2022, are the 200-day overlay holding cash. The dashed line is the void look-ahead run, kept to show what changed. (Chart labels are Korean; the alt text carries the reading.)</sub></p>
 
 ## Quick start
 
@@ -57,34 +57,36 @@ For the original VAA interactive menu on free yfinance data, run `make run`. Ful
 
 ## Results
 
-> **Re-measurement pending.** The figures on this page were measured on data through 2026-08-14, before the December 2026 audit and code-review fixes, and have not been re-run yet ([#100](https://github.com/younghwan91/portfolio-research/issues/100)). Fixes that can move them: Deflated Sharpe on excess returns, costs on 200-day overlay switches, folds no longer starting in cash (#86); no peer look-ahead in quarterly winsorizing and neutralizing, Altman Z on trailing-twelve-month flows (#89); in the walk-forward, returns on the day trading resumes after a halt (A 1-13), holding through rebalances with no candidates (A 1-14), drawdown and the Calmar search objective measured from initial capital (WF-11), and the denominator guards behind `REVENUE_GROWTH_YOY` and `PFCR` (EXP-7, VP-4); PBO counting a median-rank in-sample winner as overfit (OF-3); TAA switching costs, turnover on drifted weights and excess-return Sharpe/DSR (A 1-12, TB-5, EVA-1); the IC tables in `results/analysis/` (F_SCORE on TTM flows and other factor-library fixes). Details in [`CHANGELOG.md`](CHANGELOG.md).
+> **No strategy currently clears the gates.** The December 2026 re-measurement ([#100](https://github.com/younghwan91/portfolio-research/issues/100)) found that the operating candidate's universe looked ahead. The fixed list `universe_sp500_ever.txt` holds every name that was *ever* an S&P 500 member, so a stock was eligible years before it joined the index. With membership taken as of each date, the large-cap E-plan trails SPY and fails both gates. Nothing was tuned in response. The config is unchanged and is kept as the record.
 
 <!-- PERFORMANCE:START -->
 
-*Operating candidate · walk-forward validation window · 2002-12 – 2026-08 (23.6y)*
+*Walk-forward validation window · 2002-12-31 – 2026-08-14 (23.6y) · re-measured 2026-12-20 with the audit fixes*
 
 **Large-cap, 5 factors + 200-day moving-average timing overlay** (`configs/strategy_lean_timed.json`)
 
-| Metric | Slippage 15bps | Slippage 50bps | SPY (same window) |
-|---|---|---|---|
-| CAGR | **16.34%** | 14.91% | 11.66% |
-| Max drawdown | −24.3% | −24.3% | −55.2% |
-| Volatility | 15.7% | 15.7% | 18.6% |
-| Sharpe | **0.727** | 0.648 | 0.418 |
-| Calmar | **0.67** | 0.61 | 0.21 |
-| Deflated Sharpe (72 parameter trials) | **0.996** ✓ | 0.988 ✓ | — |
-| Deflated Sharpe (**35 strategy trials**) | **0.982** ✓ | 0.957 ✓ | — |
-| PBO (CSCV over 35 configs · monthly · S=16) | **0.303** ✓ | — | — |
+| Metric | Point-in-time membership, 15bps | Point-in-time, 50bps | SPY (same window) | *Fixed "ever" list, 15bps (look-ahead, void)* |
+|---|---|---|---|---|
+| CAGR | **8.84%** | 6.27% | 11.68% | *19.56%* |
+| Max drawdown | −25.8% | −28.2% | −55.2% | *−22.3%* |
+| Volatility | 13.3% | 13.5% | 18.6% | *16.1%* |
+| Sharpe (excess of 5% rf) | **0.327** | 0.147 | 0.419 | *0.881* |
+| Calmar | 0.34 | 0.22 | 0.21 | *0.88* |
+| Deflated Sharpe (72 parameter trials, gate 0.95) | **0.206** ✗ | 0.045 ✗ | — | *0.968* |
+| Deflated Sharpe (35 strategy trials) | **0.305** ✗ | 0.078 ✗ | — | *0.908* ✗ |
+| PBO (CSCV over 35 configs · monthly · S=16) | not decidable | — | — | *0.283 (0.115–0.66)* |
 
-**Measured with all guards switched on** — $5 minimum price, $1M minimum dollar volume, and slippage across the historical S&P 500 universe (no capacity limit). Raising slippage to 50bps leaves drawdown and volatility unchanged and costs 1.4pp of return.
+**Every guard is on:** a $5 minimum price, a $1M minimum dollar volume, and slippage. The point-in-time runs AND the universe with the latest quarterly `sp500` snapshot on or before each day. Nothing else changes. Reproduce them with `scripts/pit_sp500_sensitivity.py`; the outputs are in `results/remeasure-2026-12/`. Only 32% of the fixed-list run's holdings were index members on the day they were bought. The SIZE factor picked the small names in the list, which are mostly stocks that had not joined yet.
 
-The last two rows charge for the search **outside** the walk-forward ("35 strategies were tried and one was picked"). Reproduce with `uv run python scripts/strategy_search_cost.py` using only `results/oos/`.
+Raising slippage from 15 to 50bps costs 2.6pp of return a year.
+
+The PBO row is not decidable. The 35 configs mix this re-measured run with 34 outputs from before the audit, 29 of which carry the folds-start-in-cash artefact fixed in #86. The value also moves from 0.115 to 0.66 depending on ranking, block count and frequency. `uv run python scripts/strategy_search_cost.py` prints every variant from `results/oos/` alone.
 
 <!-- PERFORMANCE:END -->
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) Plot growth, drawdown and DSR/PBO from `results/oos/` in the browser: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (no install, no key).
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) Plot growth, drawdown and DSR/PBO from `results/oos/` in the browser: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (no install, no key). It reads the 35 search outputs, so its E-plan is the void fixed-list run.
 
-- **Daily PBO fails** (0.52–0.66 across block counts); only the monthly cadence passes, and `scripts/strategy_search_cost.py` prints both.
+- **What the audit fixes did on their own:** on the same store copy and the fixed list, the code fixes moved the E-plan from 15.85% to 19.56% CAGR. Of that, +3.5pp came from #86: in years where Dec 31 falls on a weekend, the old code sat in cash for the whole first quarter of a fold. The universe look-ahead is a separate, larger effect. Details are in [07-experiment-log §5.8](docs/factor-system/07-experiment-log.md).
 - **TAA: 9 pre-registered, 9 rejected** (`PBO 0.897`) — [`docs/taa/01-results.md`](docs/taa/01-results.md) and [guide](docs/guide.md#tactical-asset-allocation--nine-pre-registered-nine-rejected).
 - **Micro-cap headline retracted** — an 8-factor micro-cap strategy (CAGR 23.78%) collapsed from Sharpe `1.047` to `−0.224` once mandatory guards were enabled ([guide](docs/guide.md#what-was-retired-and-what-it-cost)).
 
@@ -98,7 +100,7 @@ Three isolated subsystems answer separate questions against the same overfitting
 | Scope | US single stocks (20,931 tickers, 1997–2026) | 18 ETFs | 7–11 ETFs |
 | Data | Sharadar direct (point-in-time, delisted included) | Sharadar funds bulk (`closeadj`) | yfinance daily closes |
 | Entry point | `opt-factor` · `opt-factor-tui` | `scripts/run_taa.py` | `make run` · `run.py` |
-| Outcome | **1 adopted** (large-cap) | **0 adopted** — all 9 failed the PBO gate | Kept as the record of why it failed |
+| Outcome | **0 adopted** — the large-cap candidate fails once index membership is point-in-time | **0 adopted** — all 9 failed the PBO gate | Kept as the record of why it failed |
 
 - **155 factors via declarative DSL.** Generates TTM / QoQ / YoY / acceleration variants from documented academic signals (Novy-Marx 2013, Sloan 1996, Ball et al. 2016, Chen & Zimmermann) — [`docs/factor-library.md`](docs/factor-library.md).
 - **One JSON file per strategy.** Adopted, rejected, and retired configs live in [`configs/`](configs/README.md); layout and key reference in [Project layout](docs/guide.md#project-layout) and [Configuration](docs/guide.md#configuration).
@@ -121,7 +123,9 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 
 - **Three major drawdowns only** (2008, 2020, 2022) — drawdown-defence claims rest on three events.
 - **Assumed transaction costs** — 15bps and 50bps are both reported, but realized spreads of actual holdings were never measured. Taxes are not modelled.
-- **Factor set screening is uncharged** — 124 factors were screened to reach the 5 in use; the outer search over 35 strategies *is* charged (`PBO 0.303`, `DSR 0.982`).
+- **Index membership must be point-in-time.** A fixed list of every name that was ever an S&P 500 member is look-ahead. The store keeps quarterly snapshots, but the engine has no point-in-time membership universe yet ([#145](https://github.com/younghwan91/portfolio-research/issues/145)); `scripts/pit_sp500_sensitivity.py` is the stopgap.
+- **Factor set screening is uncharged** — 124 factors were screened to reach the 5 in use. The outer search over 35 strategies is charged, but its PBO mixes pre- and post-audit outputs and is not decidable.
+- **Optimistic details still open:** the 200-day overlay trades on the close it decides on (one more day of lag costs Sharpe 0.02 point-in-time), and the return on the delisting day is dropped.
 - **Data stops at 2026-08-14** — the Sharadar feed was discontinued on 2026-09-14, so live `ingest` no longer rebuilds the local store; checked-in `results/` remain reproducible.
 - **No adopted TAA config** — `strategies/` (original VAA) is in-sample on yfinance; use `taa/` for fair comparison.
 
