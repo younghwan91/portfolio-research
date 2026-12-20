@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 타이밍 오버레이가 종목 신호와 같은 날 체결한다 (#145)
+
+- **노출 전환을 판정 다음 날 종가에 체결한다**(`engine.EXPOSURE_LAG_DAYS = 2` — t 판정, t+1 체결, t+2 수익).
+  옛 시프트 1 은 판정한 그날 종가에 거래한 셈이라 종목 신호보다 하루 빨랐다(낙관 쪽, #100 리뷰 M4). 타이밍을
+  켠 모든 설정의 수치가 바뀐다.
+
 ### Changed — 구 VAA 의존성을 선택 extra `vaa` 로 (#99)
 
 - **기본 설치가 가벼워졌다.** 구 VAA 만 쓰는 `yfinance`·`matplotlib`·`python-dateutil` 을
