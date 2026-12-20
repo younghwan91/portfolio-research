@@ -11,7 +11,10 @@
   리밸런싱일 비중을 고정 적용하면 (특히 월간 이상 주기에서)
   수익률이 체계적으로 왜곡된다. 세그먼트별 누적곱으로 정확히 계산한다.
 - 상장폐지 처리: 세그먼트 도중 가격이 사라진 종목은 마지막 관측가로
-  청산했다고 가정하고 그 비중을 현금(수익률 0)으로 옮긴다.
+  청산했다고 가정하고 그 비중을 현금(수익률 0)으로 옮긴다. 다만 실적 사유 폐지
+  (파산·규정 위반·자진 폐지)는 마지막 거래가에 팔 수 없다 — 폐지 다음 거래일에
+  `PERFORMANCE_DELISTING_RETURN`(−30%, Shumway 1997)을 넣는다(`apply_delisting_returns`).
+  넣지 않으면 폐지 직전 보유가 손실 없이 현금이 되어 낙관 쪽으로 기운다(#145).
   NaN 을 forward-fill 하면 폐지 종목이 '얼어붙은 가격'으로 살아남아
   생존 편향의 잔재가 된다.
 - 일시 거래정지(가격 공백 뒤 재개)는 폐지와 다르다. 공백 동안은 수익 0 이지만
@@ -51,6 +54,70 @@ COVARIANCE_SCHEMES = frozenset({"inverse_vol", "risk_parity", "hrp", "mvo", "bla
 
 #: 비중 합계 1 검사의 허용 오차 (`_drift_segment`).
 WEIGHT_SUM_TOL = 1e-6
+
+
+#: 실적 사유 상장폐지의 폐지 수익률 — 마지막 거래가 대비. Shumway(1997)가 CRSP 에서 잰 NYSE·AMEX
+#: 실적 사유 폐지의 평균 −30% 를 쓴다(나스닥은 −55% 로 더 나쁘다, Shumway·Warther 1999). 넣지 않으면
+#: 폐지 종목이 마지막 거래가에 팔린 것으로 남는다 — 낙관 쪽이다 (#145).
+PERFORMANCE_DELISTING_RETURN = -0.30
+
+#: 폐지 이벤트가 마지막 관측가 뒤 이 날짜 수(달력일) 안에 있어야 폐지로 본다. 벤더 실측: 폐지 이벤트
+#: 날짜가 마지막 거래일과 같다(18,226건 전부, 2026-12 재측정 스토어). 구간을 --end 로 자른 경우처럼
+#: 마지막 관측이 폐지가 아니면 넣지 않는다.
+DELISTING_MATCH_DAYS = 14
+
+
+def apply_delisting_returns(
+    returns: pd.DataFrame,
+    close: pd.DataFrame,
+    delistings: pd.DataFrame,
+    rate: float = PERFORMANCE_DELISTING_RETURN,
+) -> int:
+    """실적 사유 폐지 종목의 폐지 다음 거래일 수익률을 `rate` 로 채운다 (제자리 수정).
+
+    `close_to_close_returns` 는 폐지 뒤를 NaN 으로 두고, 엔진은 NaN 을 수익 0(현금)으로 본다 —
+    즉 마지막 거래가에 팔았다고 가정한다. 파산·규정 위반으로 폐지된 종목은 그 값에 팔 수 없다.
+    마지막 관측 다음 행(그 종목의 첫 NaN)에 `rate` 를 넣으면 보유 비중이 그만큼 줄어든 채 현금이
+    된다. 인수합병 폐지는 마지막 거래가가 인수가에 수렴하므로 넣지 않는다.
+
+    Args:
+        returns: `close_to_close_returns(close)` — 제자리에서 고친다.
+        close: 같은 모양의 수정 종가.
+        delistings: `ticker` 인덱스, `date`(폐지일)·`kind` 열. kind 가 "performance" 인 행만 쓴다.
+        rate: 넣을 폐지 수익률.
+
+    Returns:
+        수익률을 넣은 종목 수.
+
+    Raises:
+        ValueError: returns 와 close 의 모양이 다를 때.
+    """
+    if returns.shape != close.shape or not returns.columns.equals(close.columns):
+        raise ValueError("returns 와 close 의 모양·열이 다르다 — 같은 close 에서 만들 것")
+    perf = delistings[delistings["kind"] == "performance"]
+    perf = perf[perf.index.isin(close.columns)]
+    if perf.empty:
+        return 0
+    calendar = close.index
+    applied = 0
+    for ticker, date in pd.to_datetime(perf["date"]).items():
+        col = close.columns.get_loc(ticker)
+        last = close.iloc[:, col].last_valid_index()
+        if last is None or not last <= date <= last + pd.Timedelta(days=DELISTING_MATCH_DAYS):
+            continue
+        pos = int(calendar.searchsorted(last)) + 1
+        if pos >= len(calendar):
+            continue
+        returns.iat[pos, col] = rate
+        applied += 1
+    if applied:
+        logger.info(
+            "실적 사유 상장폐지 %d종목: 폐지 다음 거래일 수익률 %.0f%% 를 넣었다 (후보 %d종목)",
+            applied,
+            rate * 100,
+            len(perf),
+        )
+    return applied
 
 
 def close_to_close_returns(close: pd.DataFrame) -> pd.DataFrame:

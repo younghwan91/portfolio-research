@@ -55,6 +55,25 @@ from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
 
 logger = logging.getLogger(__name__)
 
+#: 폐지일에 이 행이 있으면 인수·합병 폐지다 — 마지막 거래가가 인수가에 수렴한다 (벤더 ACTIONS 어휘).
+MERGER_ACTIONS = frozenset(
+    {
+        "acquisitionby",
+        "acquisitioncash",
+        "acquisitionstock",
+        "acquisitionelectcash",
+        "acquisitionelectstock",
+        "mergerfrom",
+        "mergerto",
+        "spacmerger",
+    }
+)
+
+#: 폐지일에 이 행이 있으면 실적 사유 폐지다 — Shumway(1997)의 실적 사유(파산·규정 미달·자진 폐지).
+PERFORMANCE_DELISTING_ACTIONS = frozenset(
+    {"bankruptcyliquidation", "regulatorydelisting", "voluntarydelisting"}
+)
+
 
 def _quarterly_fields(sources: tuple[str, ...]) -> list[str]:
     """주어진 원천 테이블에서 오는 분기 그리드 표준 필드명을 고른다.
@@ -1145,7 +1164,41 @@ class PITStore:
             daily=daily,
             meta=meta,
             calendar=calendar,
+            delistings=self.delisting_events(),
         )
+
+    def delisting_events(self) -> pd.DataFrame | None:
+        """상장폐지 이벤트를 사유별로 가른다 — 폐지 수익률의 근거 (#145).
+
+        종목마다 마지막 'delisted' 행을 폐지일로 보고, **같은 날**의 다른 행으로 사유를 정한다.
+        인수·합병(`MERGER_ACTIONS`)이 있으면 "merger"(마지막 거래가가 인수가다), 파산·규정 위반·
+        자진 폐지(`PERFORMANCE_DELISTING_ACTIONS`)가 있으면 "performance", 둘 다 없으면 "unknown"
+        이다. 벤더 실측(2026-12 재측정 스토어, 폐지 18,226종목): 인수 약 7,300 · 실적 4,730 ·
+        사유 없음 3,131 · 'relation' 만 2,116 이다. 'unknown' 에는 폐지 수익률을 넣지 않는다 —
+        넣으면 인수 폐지에도 손실을 준다. 그만큼 낙관 쪽이 남는다(07-experiment-log 에 민감도).
+
+        Returns:
+            `ticker` 인덱스, `date`·`kind` 열의 프레임. `actions` 표가 없으면 None.
+        """
+        if not self._has_table("actions"):
+            return None
+        rows = self.conn.execute(
+            "WITH d AS (SELECT ticker, max(date) AS date FROM actions "
+            "WHERE action = 'delisted' GROUP BY ticker) "
+            "SELECT d.ticker, d.date, a.action FROM d "
+            "LEFT JOIN actions a ON a.ticker = d.ticker AND a.date = d.date"
+        ).df()
+        if rows.empty:
+            return pd.DataFrame(columns=["date", "kind"], index=pd.Index([], name="ticker"))
+        merger = rows["action"].isin(MERGER_ACTIONS).groupby(rows["ticker"]).any()
+        perf = rows["action"].isin(PERFORMANCE_DELISTING_ACTIONS).groupby(rows["ticker"]).any()
+        out = rows.groupby("ticker")["date"].first().to_frame()
+        out["date"] = pd.to_datetime(out["date"])
+        out["kind"] = "unknown"
+        out.loc[perf.reindex(out.index, fill_value=False), "kind"] = "performance"
+        # 같은 날 인수 기록이 있으면 인수가 이긴다 — 파산 후 자산 인수 등은 마지막 거래가가 값이다
+        out.loc[merger.reindex(out.index, fill_value=False), "kind"] = "merger"
+        return out
 
     def _load_quarterly(
         self,

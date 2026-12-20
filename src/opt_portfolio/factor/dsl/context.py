@@ -73,6 +73,9 @@ class PanelContext:
               `field()` 로 읽으면 안 된다 — 베타 팩터(`library.price.Beta`)가 직접 꺼내고,
               파이프라인 타이밍은 close 에 벤치마크 열이 없을 때만 쓴다.
         calendar: 일별 평가 캘린더 (거래일). 미지정 시 daily `close` 의 인덱스.
+        delistings: 상장폐지 이벤트 — `ticker` 인덱스, `date`(폐지일 = 마지막 거래일)·`kind`
+            ("performance" | "merger" | "unknown") 열. 파이프라인이 실적 사유 폐지의 다음 거래일
+            수익률을 넣는다(`backtest.engine.apply_delisting_returns`). None 이면 정보 없음.
     """
 
     quarterly: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
@@ -81,6 +84,7 @@ class PanelContext:
     meta: dict[str, pd.Series] = dc_field(default_factory=dict)
     calendar: pd.DatetimeIndex | None = None
     availability_by_source: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
+    delistings: pd.DataFrame | None = None
 
     # (id(frame), id(avail)) → (원본 참조들, 승격 결과). 원본을 함께 보관해
     # GC 로 id 가 재사용되면서 엉뚱한 캐시가 히트하는 것을 막는다.

@@ -31,6 +31,7 @@ from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
 from opt_portfolio.factor.backtest.engine import (
     BacktestConfig,
     BacktestResult,
+    apply_delisting_returns,
     close_to_close_returns,
     run_backtest,
 )
@@ -712,6 +713,26 @@ class FactorPipeline:
             self._adv = dollar_volume.rolling(ADV_WINDOW_DAYS, min_periods=ADV_MIN_PERIODS).mean()
         return self._adv
 
+    def daily_returns(self) -> pd.DataFrame:
+        """엔진에 넘길 일별 수익률 — 재개일 갭 포함, 실적 사유 폐지의 폐지 수익률 포함.
+
+        `close_to_close_returns` 위에 `apply_delisting_returns` 를 얹는다. 폐지 이벤트가 없는
+        컨텍스트(`ctx.delistings` None — actions 미적재)는 경고하고 폐지 수익률 없이 간다 —
+        그 결과는 낙관 쪽이다 (CLAUDE.md §1-b, #145).
+
+        Returns:
+            close 와 같은 모양의 일별 수익률.
+        """
+        returns = close_to_close_returns(self.close)
+        if self.ctx.delistings is None:
+            logger.warning(
+                "상장폐지 이벤트(actions)가 없어 폐지 수익률을 넣지 않는다 — 폐지 종목이 마지막 "
+                "거래가에 팔린 것으로 남아 결과가 낙관 쪽으로 기운다 (#145)"
+            )
+        else:
+            apply_delisting_returns(returns, self.close, self.ctx.delistings)
+        return returns
+
     # ------------------------------------------------------------ 실행
     def run(
         self,
@@ -752,6 +773,7 @@ class FactorPipeline:
             sectors=self.ctx.meta.get("sector"),
             start=pd.Timestamp(start) if start else None,
             end=pd.Timestamp(end) if end else None,
+            returns=self.daily_returns(),
             adv_dollars=self._adv_dollars(config.backtest),
         )
 
@@ -795,7 +817,7 @@ class FactorPipeline:
         # 호출되는데 그때마다 다시 만들면 500MB 짜리 프레임을 백 번 할당하고
         # 버린다 — 해제된 아레나가 OS 로 돌아가지 않아 RSS 가 계단식으로 올랐다.
         # 엔진 기본 경로와 같은 함수라 재개일 갭 수익을 버리지 않는다(감사 A 1-13).
-        daily_returns = close_to_close_returns(self.close)
+        daily_returns = self.daily_returns()
         # 승격 캐시는 패널을 **다 만든 뒤** 한 번 비운다. 패널마다 비우면 필드 리프
         # (F.fcf 등)의 승격을 팩터끼리 나눠 쓰지 못한다. 비우지 않으면 일별 프레임 최대
         # 4장(풀 폭 ≈5GB)이 폴드 루프 내내 남는다. select_top_k·regime 경로도
