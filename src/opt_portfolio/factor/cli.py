@@ -260,6 +260,18 @@ def _open_existing(path: str) -> PITStore:
     return PITStore(path, read_only=True)
 
 
+def _print_data_warnings(warnings: list[str]) -> None:
+    """스토어 데이터 경고(생존편향 등)를 결과 옆에 찍는다 (CLAUDE.md §1-b, 이슈 #98).
+
+    stdout 에 찍는다 — 로그 수준 설정과 무관하게 결과를 읽는 사람이 본다.
+
+    Args:
+        warnings: `PITStore.data_warnings()` 의 경고 문장.
+    """
+    for w in warnings:
+        print(f"⚠️  {w}")
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     """`status` — 스토어 테이블별 커버리지를 표로 출력한다.
 
@@ -271,6 +283,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     """
     with _open_existing(args.store) as store:
         print(store.coverage().to_string(index=False))
+        meta = store.store_meta()
+        data_warnings = store.data_warnings()
+    if meta:
+        print("\n스토어 메타: " + ", ".join(f"{k}={v}" for k, v in meta.items()))
+    _print_data_warnings(data_warnings)
     return 0
 
 
@@ -836,6 +853,8 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     with _open_existing(args.store) as store:
         coverage = store.coverage()
+        data_warnings = store.data_warnings()
+    _print_data_warnings(data_warnings)
 
     universe_mask = pipeline.universe(config.universe)
     universe_avg = float(universe_mask.sum(axis=1).mean())
@@ -857,6 +876,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         n_target=config.backtest.n_stocks,
         n_candidates=int(pipeline.close.shape[1]),
         pbo=pbo,
+        data_warnings=data_warnings,
     )
     out = Path(args.out)
     _write_text_atomic(out, html)
@@ -1179,6 +1199,9 @@ def cmd_optimize(args: argparse.Namespace) -> int:
 
     space = load_space(args.space)
     _check_optimize_args(args, space)
+    with _open_existing(args.store) as store:
+        data_warnings = store.data_warnings()
+    _print_data_warnings(data_warnings)
     pipeline, config = _pipeline(args)
     result = run_walk_forward(
         pipeline.evaluator(config),
@@ -1203,6 +1226,8 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     if args.out:
         write_oos_returns(result.oos_returns, args.out)
         print(f"\nOOS 수익률 저장: {args.out}")
+    # 결과 바로 아래에 한 번 더 — 긴 폴드 로그 뒤에서도 숫자와 경고가 같이 보이게
+    _print_data_warnings(data_warnings)
     return 0
 
 
