@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — 시점 기준 지수 편입이 기본 유니버스 (#145)
+
+- **`universe.index_membership` 기본값이 `"sp500"` 이다.** 그날 실제 S&P 500 구성종목만 후보다. 분기
+  스냅샷 사이는 편입·편출 이벤트로 굴리고(스냅샷 114개 전부에서 어긋남 0), 첫 스냅샷 이전은 이벤트를
+  거꾸로 되돌린다. 이력이 없으면 `MissingDataError` 로 멈춘다. 옛 "한 번이라도 편입" 은
+  `"sp500_ever"` 로만 고를 수 있고 쓸 때마다 경고한다. 시총 밴드 설정은 `index_membership: null` 을 명시한다.
+- **`--tickers-file` 없이 돌리면 후보를 스토어에서 유도한다** — 유니버스 조건(지수·시총·주가)을 하루라도
+  만족한 보통주. 손실 없는 상위집합이라 결과를 바꾸지 않고 패널만 줄인다. 옛 고정 목록(`universe_quantus.txt`
+  등)은 이 상위집합보다 작았다(밴드에 잠깐 든 보통주 9,913개 중 3,063개 누락). `--tickers-file` 을 쓰면 경고한다.
+- 임시 스크립트 `scripts/pit_sp500_sensitivity.py` 는 지웠다. 같은 E안을 엔진 옵션으로 재면 Sharpe
+  0.347 · DSR 0.234 다(스크립트 0.327 — 차이는 스냅샷 사이 이벤트 반영과 1998년 이전 처리).
+
+
 ### Removed — 고아 FMP 어댑터 (원장 D-1)
 
 - **`factor/data/fmp.py` 를 지웠다**(2026-12-20 결정). 어떤 `ingest` 경로에도 연결되지 않은 모듈이었고,
@@ -37,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CAGR 19.56% · Sharpe 0.881 · DSR 0.968 이다. 하지만 그 목록은 S&P 500 에 한 번이라도 든 종목 전부라
   미래 편입 정보다(보유의 32% 만 그날 구성종목이었다). 시점 기준 편입으로 재면 CAGR 8.84% · Sharpe 0.327 ·
   DSR 0.206 으로 SPY 에 진다. README 표제·그림을 이 값으로 바꿨고, 튜닝은 하지 않았다.
-  재현은 `scripts/pit_sp500_sensitivity.py`, 산출물은 `results/remeasure-2026-12/` 에 있다.
+  재현은 당시 `scripts/pit_sp500_sensitivity.py`(#145 에서 엔진 옵션으로 대체), 산출물은 `results/remeasure-2026-12/` 에 있다.
 - `results/oos/oos_lean_timed_{train5,slip50}.json` 을 재측정 실행으로 바꿨다. 전략 탐색 PBO 는 0.283 이고,
   감사 전 산출물과 섞여 판정 불가로 표기한다. `strategy_search_cost.py` 는 관문 상수를 공유하고
   초과수익 순위 PBO(0.313)도 출력한다. `make_readme_charts.py` 는 저장소 `results/` 를 먼저 읽는다.

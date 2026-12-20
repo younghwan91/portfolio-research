@@ -61,6 +61,11 @@ from opt_portfolio.factor.io_schema import (
 )
 from opt_portfolio.factor.library._composites import altman_z_expr
 from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
+from opt_portfolio.factor.universe.membership import (
+    LOOKAHEAD_MEMBERSHIPS,
+    POINT_IN_TIME_MEMBERSHIPS,
+    membership_index,
+)
 
 if TYPE_CHECKING:
     from opt_portfolio.factor.optimize.search import ParamSpace
@@ -126,12 +131,39 @@ def _warn_disabled_guards(config: StrategyConfig, path: str | Path) -> None:
         off.append("universe.min_adv_usd=0")
     if not universe.min_price_usd:
         off.append("universe.min_price_usd=0")
+    if universe.index_membership in LOOKAHEAD_MEMBERSHIPS:
+        off.append(f"universe.index_membership={universe.index_membership} (미래 정보, #145)")
     if off:
         logger.warning(
             "%s: 방어 장치를 끈 설정 — %s. 이유를 설정의 `_note` 나 커밋에 남겨라 "
             "(CLAUDE.md §1-b).",
             path,
             ", ".join(off),
+        )
+
+
+def _warn_fixed_ticker_file(path: str, index_membership: str | None) -> None:
+    """고정 티커 목록으로 후보를 좁힐 때 경고한다 (#145).
+
+    고정 목록은 시점 기준이 아니다. "한 번이라도 S&P 500 에 든 종목" 목록은 나중에 편입될
+    만큼 컸다는 미래 정보를 처음부터 후보 자격에 넣었다(E안 Sharpe 0.881 → 0.327). 지수
+    편입이 켜져 있으면 그 마스크가 다시 걸리므로 목록은 패널을 줄이는 역할만 한다 — 다만
+    목록 밖의 실제 구성종목은 빠진다. 지수 편입이 꺼져 있으면 목록이 곧 유니버스다.
+
+    Args:
+        path: 티커 목록 파일 경로.
+        index_membership: 설정의 `universe.index_membership`.
+    """
+    if index_membership in POINT_IN_TIME_MEMBERSHIPS:
+        print(
+            f"⚠️  고정 티커 목록 {path} — 시점 기준 지수 편입({index_membership})이 다시 걸리지만 "
+            "목록 밖의 구성종목은 빠진다. 파일 없이 돌리면 스토어에서 후보를 유도한다."
+        )
+    else:
+        print(
+            f"⚠️  고정 티커 목록 {path} 가 곧 후보 유니버스다 — 시점 기준이 아니다. 목록을 "
+            "미래 정보(나중의 지수 편입·생존·시총)로 만들었다면 결과가 낙관 쪽으로 기운다 "
+            "(#145). 옛 결과 재현 외에는 --tickers-file 없이 돌려라."
         )
 
 
@@ -781,18 +813,39 @@ def _pipeline(
             return hit
 
     config = load_strategy(args.config)
+    universe = config.universe
     # 후보 유니버스를 미리 좁히지 않으면 패널이 (전 종목 × 전 거래일) 로
     # 만들어진다. 전체 미장이면 22,000종목 × 7,000일 = 1.5억 셀 × 팩터 수라
     # 15GB 머신에서는 OOM 으로 죽는다 (2026-08-12 실측). 유니버스 필터는
     # 어차피 밴드 밖 종목을 버리므로, 로딩 단계에서 거르는 게 맞다.
-    tickers = _read_ticker_file(Path(args.tickers_file)) if args.tickers_file else None
-    if tickers:
+    #
+    # 기본은 스토어에서 유도한 손실 없는 상위집합이다(#145) — 고정 목록 파일은 만든 기준이
+    # 남지 않아 미래 정보가 섞였는지 알 수 없다(역대 S&P500 목록은 실제로 섞였다).
+    if args.tickers_file:
+        tickers = _read_ticker_file(Path(args.tickers_file))
         print(f"후보 유니버스: {len(tickers)}종목 ({args.tickers_file})")
-        # 벤치마크는 유니버스 밖이라도 반드시 싣는다 — 마켓타이밍·베타 팩터가
-        # 이걸 쓴다. 유니버스 파일에 SPY 를 넣어야 한다는 것을 사용자가
-        # 기억하게 만드는 설계는 틀렸다.
-        if config.benchmark and config.benchmark not in tickers:
-            tickers = [*tickers, config.benchmark]
+        _warn_fixed_ticker_file(args.tickers_file, universe.index_membership)
+    else:
+        with _open_existing(args.store) as store:
+            tickers = store.candidate_tickers(
+                index=membership_index(universe.index_membership)
+                if universe.index_membership
+                else None,
+                min_mcap_usd=universe.min_mcap_usd,
+                max_mcap_usd=universe.max_mcap_usd,
+                min_price_usd=universe.min_price_usd,
+                start=args.start,
+                end=args.end,
+            )
+        print(
+            f"후보 유니버스: {len(tickers)}종목 (스토어에서 유도 — 조건을 하루라도 만족한 보통주, "
+            f"지수 편입={universe.index_membership})"
+        )
+    # 벤치마크는 유니버스 밖이라도 반드시 싣는다 — 마켓타이밍·베타 팩터가
+    # 이걸 쓴다. 유니버스 파일에 SPY 를 넣어야 한다는 것을 사용자가
+    # 기억하게 만드는 설계는 틀렸다.
+    if config.benchmark and config.benchmark not in tickers:
+        tickers = [*tickers, config.benchmark]
     quarterly_fields = strategy_fields(config)
     with _open_existing(args.store) as store:
         ctx = store.build_context(
@@ -806,6 +859,9 @@ def _pipeline(
             price_fields=("close", "closeunadj", "volume", "mcap"),
             # 분기 필드도 팩터·유니버스 필터가 읽는 것만 (감사 B-9). None 이면 전부.
             quarterly_fields=quarterly_fields,
+            index_memberships=(
+                (membership_index(universe.index_membership),) if universe.index_membership else ()
+            ),
         )
     built = (FactorPipeline(ctx), config)
     if cache is not None and key is not None:

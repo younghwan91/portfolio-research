@@ -51,6 +51,7 @@ import pandas as pd
 
 from opt_portfolio.factor.data import schema
 from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
+from opt_portfolio.factor.universe.membership import ever_members, reconstruct_membership
 
 logger = logging.getLogger(__name__)
 
@@ -1010,6 +1011,7 @@ class PITStore:
         benchmark: str | None = None,
         price_fields: tuple[str, ...] | None = None,
         quarterly_fields: Iterable[str] | None = None,
+        index_memberships: Iterable[str] = (),
     ) -> PanelContext:
         """저장소 → PanelContext.
 
@@ -1027,17 +1029,20 @@ class PITStore:
             quarterly_fields: 실을 분기 필드 (B-9). None 이면 전부. 분기 필드가 아닌
                 이름(일별·메타)은 무시하므로 표현식이 쓰는 필드 이름을 통째로 넘겨도 된다.
                 한 필드도 고르지 않은 분기 테이블은 조회하지 않는다.
+            index_memberships: 실을 지수 편입 이력 (예: `("sp500",)`). 지수마다 일별
+                캘린더 × close 열의 시점 기준 편입 마스크를 `ctx.index_membership` 에 넣는다.
 
         Returns:
-            분기 패널(소스별 공시일 포함)·일별 패널(date × ticker)·티커 메타를 담은
-            `PanelContext`.
+            분기 패널(소스별 공시일 포함)·일별 패널(date × ticker)·티커 메타·지수 편입을
+            담은 `PanelContext`.
 
         Raises:
             ValueError: `tickers` 가 빈 목록일 때 (None 과 달리 '종목 없음' 이다 —
                 전 종목을 싣는 최대 메모리 경로로 바뀌면 안 된다), 또는 가격 테이블에 키
                 중복이 있을 때.
             MissingDataError: DAILY 필드(mcap·ev)를 요청했는데 (`price_fields=None` 포함)
-                범위 안에 가격 행만 있고 DAILY 값이 한 칸도 없을 때 — DAILY 미적재 (SC-4).
+                범위 안에 가격 행만 있고 DAILY 값이 한 칸도 없을 때 — DAILY 미적재 (SC-4),
+                지수 편입을 요청했는데 그 이력 표가 없거나 비었을 때.
         """
         if tickers is not None and len(tickers) == 0:
             raise ValueError("tickers=[] 는 빈 유니버스다 — 전 종목을 원하면 None 을 넘겨라")
@@ -1106,6 +1111,15 @@ class PITStore:
                     benchmark,
                 )
 
+        index_membership: dict[str, pd.DataFrame] = {}
+        close_cols = daily["close"].columns if "close" in daily else pd.Index([])
+        for index in index_memberships:
+            if calendar is None:
+                raise MissingDataError(f"지수 편입 '{index}' 를 펼칠 일별 캘린더가 없다")
+            index_membership[index] = reconstruct_membership(
+                self.index_events(index), calendar, close_cols
+            )
+
         return PanelContext(
             quarterly=quarterly,
             availability=fund_avail,
@@ -1113,7 +1127,101 @@ class PITStore:
             daily=daily,
             meta=meta,
             calendar=calendar,
+            index_membership=index_membership,
         )
+
+    def index_events(self, index: str = "sp500") -> pd.DataFrame:
+        """지수 편입 이력 표를 읽는다 (스냅샷 'historical' + 'added'/'removed' 이벤트).
+
+        Args:
+            index: 지수 이름. 지금은 "sp500" 하나 — 스토어 표 이름과 같다.
+
+        Returns:
+            `date`·`action`·`ticker` 열의 프레임.
+
+        Raises:
+            ValueError: 모르는 지수일 때.
+            MissingDataError: 표가 없거나 비었을 때 — 빈 이력으로 모든 종목을 조용히
+                지우지 않는다 (CLAUDE.md §1).
+        """
+        if index != "sp500":
+            raise ValueError(f"모르는 지수 {index!r} — 스토어에는 sp500 이력만 있다")
+        if not self._has_table(index):
+            raise MissingDataError(f"스토어에 '{index}' 표가 없다 — 시점 기준 편입을 만들 수 없다")
+        frame = self.conn.execute(f"SELECT date, action, ticker FROM {index}").df()
+        if frame.empty:
+            raise MissingDataError(f"스토어 '{index}' 표가 비었다 — 시점 기준 편입을 만들 수 없다")
+        return frame
+
+    def candidate_tickers(
+        self,
+        *,
+        index: str | None = None,
+        min_mcap_usd: float | None = None,
+        max_mcap_usd: float | None = None,
+        min_price_usd: float = 0.0,
+        start: str | pd.Timestamp | None = None,
+        end: str | pd.Timestamp | None = None,
+    ) -> list[str]:
+        """유니버스 필터가 하루라도 통과시킬 수 있는 티커 — 패널을 미리 좁히는 상위집합.
+
+        고정 목록 파일 대신 쓴다. 조건은 전부 **그날의 값**(일별 시총·수정 전 종가)으로 "어느
+        하루라도 만족" 을 묻고, 지수는 이력에 한 번이라도 나온 종목이다. 그래서 이 목록 밖의
+        종목은 유니버스 필터를 하루도 통과할 수 없다 — 좁혀도 결과가 같다(손실 없음). 실제
+        자격은 `build_universe` 가 그날 기준으로 다시 판정한다. 보통주(`tickers.category` 에
+        'Common Stock') 만 남긴다 — 우선주·ETF·워런트는 팩터 유니버스가 아니다.
+
+        옛 고정 목록(`universe_quantus.txt` 등)은 이 상위집합보다 작았다 — 시총 밴드에
+        잠깐이라도 들어온 보통주 9,913개 중 3,063개가 빠져 있었고, 빠진 종목은 밴드에 머문
+        날이 짧았다(중앙값 104일 대 854일). 목록을 만든 기준이 남아 있지 않아 미래 정보가
+        섞였는지 확인할 수 없다 (#145).
+
+        Args:
+            index: 지수 이름("sp500"). 주면 그 이력에 나온 티커로 좁힌다.
+            min_mcap_usd: 일별 시총 하한 (USD). None 이면 없음.
+            max_mcap_usd: 일별 시총 상한 (USD). None 이면 없음.
+            min_price_usd: 수정 전 종가 하한 (USD). 0 이면 없음.
+            start: 이 날짜 이후의 가격만 본다. None 이면 처음부터.
+            end: 이 날짜 이전의 가격만 본다. None 이면 끝까지.
+
+        Returns:
+            정렬된 티커 목록.
+
+        Raises:
+            MissingDataError: 조건을 만족하는 티커가 하나도 없을 때, 또는 `tickers` 표가
+                없어 보통주를 가를 수 없을 때.
+        """
+        clauses = ["close IS NOT NULL"]
+        params: list[object] = []
+        if min_mcap_usd is not None:
+            clauses.append("mcap >= ?")
+            params.append(float(min_mcap_usd))
+        if max_mcap_usd is not None:
+            clauses.append("mcap <= ?")
+            params.append(float(max_mcap_usd))
+        if min_price_usd > 0:
+            clauses.append("closeunadj >= ?")
+            params.append(float(min_price_usd))
+        if start is not None:
+            clauses.append("date >= ?")
+            params.append(pd.Timestamp(start).date())
+        if end is not None:
+            clauses.append("date <= ?")
+            params.append(pd.Timestamp(end).date())
+        if not self._has_table("tickers"):
+            raise MissingDataError("tickers 표가 없어 보통주를 가를 수 없다 — TICKERS 를 적재하라")
+        sql = (
+            "SELECT DISTINCT p.ticker FROM prices p JOIN tickers t ON p.ticker = t.ticker "
+            f"WHERE t.category LIKE '%Common Stock%' AND {' AND '.join('p.' + c for c in clauses)}"
+        )
+        found = {r[0] for r in self.conn.execute(sql, params).fetchall()}
+        if index is not None:
+            found &= ever_members(self.index_events(index))
+        if not found:
+            raise MissingDataError(
+                "후보 티커가 하나도 없다 — 유니버스 조건(지수·시총·주가)과 스토어 범위를 확인하라"
+            )
+        return sorted(found)
 
     def _load_quarterly(
         self,

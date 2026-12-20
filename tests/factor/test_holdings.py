@@ -221,7 +221,9 @@ class TestEngineParity:
     ) -> None:
         strategy = StrategyConfig(
             factors=("PER_TTM", "GP_A", "MOM_12_1"),
-            universe=UniverseConfig(min_adv_usd=0.0, exclude_distressed=False),
+            universe=UniverseConfig(
+                index_membership=None, min_adv_usd=0.0, exclude_distressed=False
+            ),
             backtest=BacktestConfig(
                 n_stocks=5,
                 rebalance="ME",

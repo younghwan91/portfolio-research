@@ -86,8 +86,8 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
   (2026-12-06 사용자 결정 — `results/analysis/holdings_*.csv` 는 43575db 부터 이미 공개돼 있었다).
 - **운용 후보는 없다(2026-12-20, #100).** E안 `configs/strategy_lean_timed.json` 은 유니버스 파일
   `universe_sp500_ever.txt`(언젠가 S&P 500 에 든 종목 전부)가 미래 편입 정보라, 시점 기준 편입으로 재면
-  Sharpe 0.327 · DSR 0.206 으로 관문 탈락이다(`scripts/pit_sp500_sensitivity.py`). **지수 편입 목록을 고정
-  파일로 쓰지 않는다.** 초소형 G안은 방어 장치를 켜면 무너진다. 수치·남은 제약은 `docs/rules.md` '알려진 제약'.
+  Sharpe 0.327 · DSR 0.206 으로 관문 탈락이다. **지수 편입 목록을 고정 파일로 쓰지 않는다** — 기본
+  유니버스가 시점 기준 편입(`universe.index_membership: "sp500"`, #145)이고 후보는 스토어에서 유도한다. 초소형 G안은 방어 장치를 켜면 무너진다. 수치·남은 제약은 `docs/rules.md` '알려진 제약'.
 
 ## 코드·커밋 규약
 

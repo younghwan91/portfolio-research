@@ -8,6 +8,7 @@
   ],
   "factor_weights": null,
   "universe": {
+    "index_membership": null,
     "min_mcap_usd": 300000000.0,
     "max_mcap_usd": 5000000000.0,
     "min_price_usd": 5.0,

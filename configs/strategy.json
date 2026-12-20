@@ -9,6 +9,7 @@
   "factor_weights": null,
 
   "universe": {
+    "index_membership": "sp500",
     "min_mcap_usd": 1000000000.0,
     "max_mcap_usd": 50000000000.0,
     "smallcap_bottom_pct": null,
