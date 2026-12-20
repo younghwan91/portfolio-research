@@ -85,7 +85,7 @@ uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/P
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) `results/oos/`만 읽어 누적수익·낙폭·DSR/PBO를 브라우저에서 그립니다: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (설치·키 불필요).
 
 - **일별 PBO는 탈락합니다** (블록 수에 따라 0.52~0.66). 월별 주기만 관문을 통과하며, 재현 스크립트가 두 수치를 모두 출력합니다.
-- **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.770`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.
+- **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.897`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.
 - **초소형주 표제 철회** — CAGR 23.78%를 기록하던 초소형주 8팩터 전략은 필수 방어 장치를 켜자 Sharpe `1.047 → −0.224`로 무너졌습니다([폐기한 것과 그 대가](docs/guide.ko.md#폐기한-것과-그-대가)).
 
 ## 무엇이 들어 있나
