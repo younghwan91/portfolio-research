@@ -40,6 +40,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -756,6 +757,34 @@ def _pipeline_key(args: argparse.Namespace) -> tuple[object, ...]:
         _mtime(args.tickers_file),
         args.start,
         args.end,
+        getattr(args, "slippage_bps", None),
+    )
+
+
+def _with_slippage(config: StrategyConfig, slippage_bps: float | None) -> StrategyConfig:
+    """`--slippage-bps` 가 있으면 설정의 슬리피지를 그 값으로 바꾼다 (#145 기준선 재측정).
+
+    35개 설정이 슬리피지 0·15·50·150 으로 제각각이라, 같은 비용 가정에서 비교하려면 설정을
+    건드리지 않고 비용만 맞춰야 한다. 바꾼 사실을 결과 옆에 찍는다.
+
+    Args:
+        config: 읽은 전략 설정.
+        slippage_bps: 덮어쓸 편도 슬리피지(bps). None 이면 설정 그대로.
+
+    Returns:
+        슬리피지만 바꾼 설정.
+
+    Raises:
+        SystemExit: 음수일 때.
+    """
+    if slippage_bps is None:
+        return config
+    if slippage_bps < 0:
+        raise SystemExit(f"--slippage-bps 는 0 이상이어야 합니다 ({slippage_bps})")
+    cost = config.backtest.cost
+    print(f"슬리피지 덮어쓰기: 설정 {cost.slippage_bps:g}bps → {slippage_bps:g}bps")
+    return replace(
+        config, backtest=replace(config.backtest, cost=replace(cost, slippage_bps=slippage_bps))
     )
 
 
@@ -812,7 +841,7 @@ def _pipeline(
         if hit is not None:
             return hit
 
-    config = load_strategy(args.config)
+    config = _with_slippage(load_strategy(args.config), getattr(args, "slippage_bps", None))
     universe = config.universe
     # 후보 유니버스를 미리 좁히지 않으면 패널이 (전 종목 × 전 거래일) 로
     # 만들어진다. 전체 미장이면 22,000종목 × 7,000일 = 1.5억 셀 × 팩터 수라
@@ -1569,6 +1598,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="롤링 윈도 학습 — 직전 N년만 학습한다 (미지정 시 확장 윈도)",
     )
     p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
+    p.add_argument(
+        "--slippage-bps",
+        type=float,
+        default=None,
+        help="설정의 편도 슬리피지를 이 값으로 덮어쓴다 (같은 비용 가정에서 비교할 때)",
+    )
     p.add_argument("--objective", default="sharpe", choices=["sharpe", "calmar"])
     p.add_argument(
         "--ensemble",

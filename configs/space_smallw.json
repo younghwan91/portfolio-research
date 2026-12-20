@@ -1,0 +1,4 @@
+{
+  "n_stocks": ["cat", [15, 20, 30]],
+  "weighting": ["cat", ["equal", "inverse_vol"]]
+}
