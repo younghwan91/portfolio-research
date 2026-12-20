@@ -118,13 +118,13 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 | ST-2 | Medium | `factor/data/store.py::PITStore.detect_adjustment_factors` | 비율 불일치 티커를 무로그로 건너뛰어 경계 가짜 수익이 남는다 | 경고 + 티커 목록 | G-store | fixed (#111) |
 | ST-3 | Medium | `factor/data/store.py::PITStore.known_tickers` | `tickers` 테이블을 안 봐 `--universe store` 가 비거나 좁혀짐 (휴면) | `tickers` 테이블 사용 | G-store | fixed (#111, #118) |
 | ST-4 · CLI-12 · TUI-2 | Medium | `factor/data/store.py::PITStore.__init__` · `factor/cli.py::_open_existing` · `factor/tui.py::show_store` | 읽기 전용 모드가 없고 열 때마다 DDL — 원본 스토어는 `status` 도 실패 | `read_only` 모드 추가 후 읽기 명령 전환 | G-store → G-cli | fixed (#111, #118) |
-| B-5 · ST-6 | Medium | `factor/data/store.py::PITStore._load_prices` | object 티커 4,570만 행 + `pivot_table` 4회 + `ORDER BY` (피크 6~8GB) | 정수 코드 산포, 기존 경로와 `assert_frame_equal` 대조 | G-store | fixed (#111) |
-| B-9 · ST-7 | Medium | `factor/data/store.py::PITStore._load_quarterly`·`build_context` | 분기 테이블 `SELECT *` + 44필드 전부 피벗 | 필요한 필드 목록만 조회 | G-store | fixed (#111) — `build_context(quarterly_fields=)` 추가, 호출 쪽 필드 목록 연결은 남음(헬퍼 없음) |
+| B-5 · ST-6 | Medium | `factor/data/store.py::PITStore._load_prices` | object 티커 4,570만 행 + `pivot_table` 4회 + `ORDER BY` (피크 6~8GB) | 정수 코드 산포, 기존 경로와 `assert_frame_equal` 대조 | G-store | fixed (#111) — 스토어 복사본 대조 완료(아래 G-store) |
+| B-9 · ST-7 | Medium | `factor/data/store.py::PITStore._load_quarterly`·`build_context` | 분기 테이블 `SELECT *` + 44필드 전부 피벗 | 필요한 필드 목록만 조회 | G-store | fixed (#111, #123) — `build_context(quarterly_fields=)` 추가(#111), 호출 쪽 `cli.strategy_fields`·`context_fields` 연결(#123) |
 | A 1-19 · ST-9 | Low | `factor/data/store.py::PITStore._upsert_events` | DELETE·INSERT 가 트랜잭션 밖, 독스트링과 반대로 최신 우선 | BEGIN/COMMIT/ROLLBACK, 독스트링 정정 | G-store | fixed (#111) |
 | ST-10 | Low | `factor/data/store.py::PITStore._upsert_events` | NULL 키 미제거 → 중복 누적·기존 행 소실 | 키 결측 행 제거 + 로그 | G-store | fixed (#111) |
 | ST-11 | Low | `factor/data/store.py::PITStore._upsert` | `COALESCE` 가 덮어쓰기(주석과 다름), 병합 갱신 행 미계수 | 주석·계약 정정, 갱신 행 수 반환 | G-store | fixed (#111) |
 | ST-12 | Low | `factor/data/store.py::PITStore._upsert` | 배치 중복·`to_numeric` 손실 무계수 | 원인별 감소 로그 | G-store | fixed (#111) |
-| ST-13 | Low | `factor/data/store.py::PITStore._upsert` | "최초 공시 우선" 이 배치 간에는 적재 순서 의존 — 미문서 | 모듈 독스트링·데이터 계약 기록 | G-store | fixed (#111) — 모듈 독스트링, `04-data-contract.md` 반영은 남음 |
+| ST-13 | Low | `factor/data/store.py::PITStore._upsert` | "최초 공시 우선" 이 배치 간에는 적재 순서 의존 — 미문서 | 모듈 독스트링·데이터 계약 기록 | G-store | fixed (#111, #122) — 모듈 독스트링(#111), `04-data-contract.md` §2(#122) |
 | ST-14 | Low | `factor/data/store.py::PITStore._init_schema` | PK·UNIQUE 제약 없음 | 적재 후 키 중복 단언 | G-store | fixed (#111, #118) |
 | ST-15 | Low | `factor/data/store.py::PITStore.upsert_tickers` | 기존 티커 행 미갱신, 불안정 정렬 | 갱신 정책 + 안정 정렬 | G-store | fixed (#111) |
 | ST-16 | Low | `factor/data/store.py::PITStore.coverage` | `actions`·`sp500` 미보고 | 보고 항목 추가 | G-store | fixed (#111) |
@@ -318,10 +318,10 @@ blocked 23. 열린 행은 없다. 수정 그룹 PR 은 #103~#111, #113~#119 이�
 | A 1-16 | Medium | `core/cache.py::DataCache.save_data`·`get_missing_date_ranges` | `auto_adjust` 가격이 수집 시점별 기준으로 이어 붙는다 | 티커 단위 통째 교체 | G-legacy | fixed (#117) |
 | A 1-17 | Medium | `core/cache.py::DataCache.save_data`·`get_incremental_data` · `analysis/data_fetcher.py::DataFetcher.fetch_all_asset_data` | 저장·다운로드 실패를 삼키고 일부 티커가 빠진 패널 반환 | 빠진 티커 예외 | G-legacy | fixed (#117) |
 | A 3-4 | Low | `core/portfolio.py` (yfinance 호출) · `core/cache.py` (`yf.download`) | 타임아웃 없음, 빠진 티커는 경고만 → 포트폴리오 가치 과소 | `timeout` 명시 + 빠진 티커 예외 | G-legacy | fixed (#117) |
-| A 3-5 | Medium | `.github/workflows/*.yml` | 최상위 `permissions` 없음, 액션 태그 미고정, auto-merge 가 `github.actor` 조건 | `contents: read`, SHA 고정, `pull_request.user.login` | G-repo | fixed (#90, #103) |
-| A 3-6 | Low | `.gitignore` | `*.wal`·`*.parquet`·`*.sqlite`·`*.pem`·`credentials*.json` 없음 | 패턴 추가 | G-repo | fixed (#103) |
-| 3-C(00-overview) | Low | `docs/factor-system/00-overview.md` §9 | 없는 파일을 적고 `pipeline.py`·`cli.py`·`optimize/`·`holdings.py` 누락 | 파일 목록 갱신 | G-repo | fixed (#103) |
-| 3-C(guide) | Low | `docs/guide.md` | `make typecheck` 범위를 `mypy src/` 로 적는다 | Makefile 에 맞춤 | G-repo | fixed (#103) |
+| A 3-5 | Medium | `.github/workflows/*.yml` | 최상위 `permissions` 없음, 액션 태그 미고정, auto-merge 가 `github.actor` 조건 | `contents: read`, SHA 고정, `pull_request.user.login` | G-repo | fixed (#90, #103; 재발 방지 테스트 #127) |
+| A 3-6 | Low | `.gitignore` | `*.wal`·`*.parquet`·`*.sqlite`·`*.pem`·`credentials*.json` 없음 | 패턴 추가 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
+| 3-C(00-overview) | Low | `docs/factor-system/00-overview.md` §9 | 없는 파일을 적고 `pipeline.py`·`cli.py`·`optimize/`·`holdings.py` 누락 | 파일 목록 갱신 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
+| 3-C(guide) | Low | `docs/guide.md` | `make typecheck` 범위를 `mypy src/` 로 적는다 | Makefile 에 맞춤 | G-repo | fixed (#103; 재발 방지 테스트 #127) |
 | VP-5 · SC-1 · quality#9 · value_ev#5 · experimental#9 · oap#7 | Medium | `factor/data/schema.py::_INCOME`·`_BALANCE`·`_CASHFLOW` · 가치·퀄리티 배수 전반 | `mcap`·`debt`·`cashneq` 만 USD, 손익·자본은 원시 — 비 USD 보고 종목 배수가 환율만큼 틀릴 수 있다 | 벤더 실측 후 매핑 통일 또는 비 USD 제외 | — | blocked — 벤더 통화 실측 필요(§4), Sharadar 구독 해지로 확인 불가 |
 | EX-1 · CM-2 · flow_proxy#8 | Medium | `factor/library/experimental.py::NET_ISSUANCE` · `factor/library/_composites.py::piotroski_f_expr` · `factor/library/flow_proxy.py::INST_HOLD_CHG`·`INSIDER_NET_BUY` | `sharesbas` 를 분할 조정 없이 차분 — 분할이 발행으로 읽힐 수 있다 | 벤더 정의(`sharefactor`) 실측 후 조정 경로 | — | blocked — 주식수 분할 기준 벤더 실측 필요(§4), 구독 해지 |
 | FMP-4 | Medium | `factor/data/fmp.py::FMPProvider.short_interest` | `date` 를 공표일로 가정 — 결제일이면 약 8 거래일 look-ahead (고아 모듈이라 잠복) | FMP 실계정으로 날짜 의미 확인 | — | blocked — FMP 공매도 날짜 의미 실계정 확인 필요(§4) |
@@ -414,6 +414,28 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
   ST-14, ST-15, ST-16, ST-17, ST-18(검증), IO-3
 - 선행 없음. B-5 는 스토어 복사본에서 기존 경로와 프레임 동일성 대조가 필요하다
   (로컬 실행이 허락된 뒤).
+- **스토어 복사본 대조 (2026-12-20, #94).** `~/data/us_micro.local.duckdb` 의 새 복사본을
+  `read_only=True` 로 열었다. 옛 경로는 `tests/factor/test_store.py::_old_load_prices`(B-5 전
+  코드 그대로)다. 프로세스 하나에 한 경로만 돌리고, 피크는 `/usr/bin/time -v` 최대 RSS 로 쟀다.
+  `systemd-run --scope -p MemoryMax=24G` 아래에서 돌렸다.
+
+  | 대조 | 결과 |
+  |---|---|
+  | B-5, 역대 S&P500 1,191종목 × `optimize` 4필드 | 4필드 `check_exact` 동일 (close 7,217 × 1,173, 셀 5,509,090) |
+  | B-5, 역대 S&P500 × 8필드 전부 | 8필드 동일 |
+  | B-5, 전 종목 20,967 × 4필드 | 4필드 동일 (close 셀 45,330,325) |
+  | B-9, 같은 S&P500 컨텍스트 — E안 필드 9개 대 44개 전부 | 고른 9필드·`availability`·소스별 공시일 동일. 고른 쪽은 SF1 만 읽는다(전부는 SF1·SF2·SF3) |
+
+  | 피크 RSS (옛 → 새) | 옛 경로 | 새 경로 |
+  |---|---|---|
+  | B-5, S&P500 × 4필드 | 3.14 GB · 7.8 s | **1.87 GB** · 13.2 s |
+  | B-5, 전 종목 × 4필드 | 18.95 GB · 139 s | **10.67 GB** · 34 s |
+  | B-5, 전 종목 × 8필드 | 24 GB 상한에서 OOM 종료 | **18.44 GB** · 81 s |
+  | B-9, S&P500 `build_context` (44 → 9필드) | 2.07 GB | **1.91 GB** |
+  | `optimize` E안 전체 (walk-forward 24폴드, #100) | 기록 없음(옛 로그는 폴드 시점 RSS 1.1 GB 뿐) | 1.92 GB · 약 70 s |
+
+  B-9 의 절감은 S&P500 폭에서 작다(분기 패널이 일별보다 작다). 작은 폭에서는 새 B-5 경로가
+  옛 경로보다 느리다(13.2 대 7.8 s). 메모리는 줄었다.
 
 ### G-cli
 
@@ -524,7 +546,7 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
 ### G-repo
 
 - 이슈: [#99](https://github.com/younghwan91/portfolio-research/issues/99) (PyPI 배포·CI 후속과 함께)
-- PR: #103 (A 3-5 의 나머지는 #90)
+- PR: #103 (A 3-5 의 나머지는 #90), 재발 방지 테스트 #127 (`tests/test_repo_hygiene.py`)
 - 파일: `.github/workflows/ci.yml`, `.github/workflows/release.yml`,
   `.github/workflows/dependabot-auto-merge.yml`, `.github/workflows/codeql.yml`,
   `.github/workflows/commit-identity.yml`, `.gitignore`,
@@ -586,7 +608,7 @@ PR 하나로는 크므로 파일이 겹치지 않는 하위 PR 셋으로 나눈�
     3-K 두 건(OU, `CHANGELOG.md` Known issues), D-4·D-5(레거시 삭제), `vaa` extra.
   - 순차 walk-forward 재측정 2: EN-3(폴드 간 보유 인계), CM-4(Altman Z'') — #100 에서 판단.
   - 실스토어 조회 1: SEC-1(WICS 매핑).
-- **fixed 지만 남은 부분이 있는 행**(상태 칸 `—` 뒤): B-9(호출 쪽 필드 목록 미연결),
-  ST-13(`04-data-contract.md` 미반영), EX-2(원 논문과 남은 정의 차이 기록), CTX-4, REG-5, CLI-16.
+- **fixed 지만 남은 부분이 있는 행**(상태 칸 `—` 뒤): EX-2(원 논문과 남은 정의 차이 기록), CTX-4,
+  REG-5, CLI-16. B-9 는 #123, ST-13 은 #122 로 닫았다.
 - **수치가 바뀌는 수정**은 README·README.ko 의 재측정 대기 주석과 `CHANGELOG.md` 에 모았다.
   재측정은 [#100](https://github.com/younghwan91/portfolio-research/issues/100).

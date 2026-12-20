@@ -314,6 +314,7 @@ src/opt_portfolio/
     │   ├── provider.py            # DataProvider 프로토콜 + validate_pit_frame
     │   ├── sharadar.py            # Sharadar 어댑터 (직판 API, NDL 폴백, 벌크 CSV)
     │   ├── fmp.py                 # FMP 어댑터 (추정치·공매도, 보조)
+    │   ├── sec.py                 # SEC FSDS 재무 + Yahoo 가격 (키 없는 무료 경로, 생존편향)
     │   ├── limits.py              # 벤더 API 한도·HTTP 정책 (실측값의 단일 정의)
     │   ├── schema.py              # 정규화 표준 스키마 + 필드 메타(stock/flow)
     │   └── store.py               # DuckDB bitemporal PIT 스토어 (PITStore)
@@ -357,6 +358,7 @@ src/opt_portfolio/
     ├── config_schema.py           # configs/strategy*.json · space*.json 엄격 로더
     ├── io_schema.py               # results/ 산출물 형식 (OOS 수익률·보유 CSV)
     ├── holdings.py                # 오늘의 보유목록 · 리밸런싱 계획
+    ├── demo.py                    # opt-factor demo — 합성 데이터로 파이프라인 한 바퀴 (키 불필요)
     ├── report.py                  # HTML 티어시트
     ├── cli.py                     # opt-factor 서브커맨드
     └── tui.py                     # opt-factor-tui 월간 운용 화면

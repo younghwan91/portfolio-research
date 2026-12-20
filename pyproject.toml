@@ -1,12 +1,12 @@
 [project]
-name = "opt-portfolio"
+name = "portfolio-research"
 version = "3.1.0"
 description = "US equity factor engine — walk-forward gated by Deflated Sharpe on point-in-time, survivorship-bias-free data. Plus a VAA tactical asset allocation backtester."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
-    {name = "Portfolio Management Team"}
+    {name = "younghwan91"}
 ]
 keywords = [
     "factor-investing",
@@ -58,10 +58,14 @@ dev = [
     "pre-commit>=4.0.0",
 ]
 
+# PyPI 배포 이름은 `portfolio-research`(결정 D2, 저장소 이름과 같게). import 경로 `opt_portfolio` 와
+# 콘솔 스크립트 이름은 그대로 둔다 — 바꾸면 기존 사용자의 import·스크립트가 깨진다.
 [project.urls]
 Homepage = "https://github.com/younghwan91/portfolio-research"
-Documentation = "https://github.com/younghwan91/portfolio-research#readme"
-Repository = "https://github.com/younghwan91/portfolio-research.git"
+Documentation = "https://github.com/younghwan91/portfolio-research/blob/main/docs/guide.md"
+Repository = "https://github.com/younghwan91/portfolio-research"
+Issues = "https://github.com/younghwan91/portfolio-research/issues"
+Changelog = "https://github.com/younghwan91/portfolio-research/blob/main/CHANGELOG.md"
 
 [project.scripts]
 opt-portfolio = "opt_portfolio.ui.cli:main"
@@ -93,6 +97,7 @@ select = [
     "F",   # pyflakes
     "I",   # isort
     "UP",  # pyupgrade
+    "B",   # flake8-bugbear: zip() without strict= truncates silently (CLAUDE.md §1), loop-bound closures
 ]
 ignore = [
     "E203",  # whitespace before ':'
