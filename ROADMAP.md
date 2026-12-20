@@ -83,8 +83,6 @@ A renewed subscription or a short trial account unblocks them. The free-data spi
 
 **A maintainer decision.**
 
-- The two OU defects in the legacy VAA (`strategies/ou_process.py`). Tests pin the current behaviour; see
-  `CHANGELOG.md` Known issues.
 - Group-mean neutralization (EXP-2), which changes results at the ulp level.
 - Deleting unreferenced legacy symbols (D-4, D-5). `utils/visualization.py` stays untouched until then.
 

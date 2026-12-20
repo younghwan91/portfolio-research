@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 구 VAA OU 예측의 두 결함 (3-K)
+
+- **시뮬레이션이 지평을 끝까지 걷는다.** `OUForecaster.simulate`·`simulate_momentum_ou` 가
+  `range(1, forecast_days)` 로 21일 지평을 20걸음만 걸었고, 예측 프레임은 현재값 열을 첫 미래 영업일로
+  라벨했다. 이제 0열(현재) + 지평 걸음이고, 예측 프레임은 미래 열만 싣는다. `simulate(..., return_paths=True)`
+  의 경로는 열이 하나 늘어 `(시뮬레이션 수, 지평 + 1)` 이다.
+- **μ 를 클립 전 기울기로 계산한다.** 0.999 로 클립한 기울기와 클립 전 절편을 섞어 μ = 1000×절편이
+  됐다(0..99 추세의 회귀 목표가 1000). 클립 전 기울기가 `SLOPE_MAX` 이상(단위근 근처)이면 표본 평균을 쓴다.
+  `calibrate` 결과에 `raw_slope` 가 더해졌다.
+- 구 VAA 의 OU 전략(1·3·6개월 예측) 선택 결과가 바뀔 수 있다(2026-12-20 사용자 결정). 현 동작을 고정하던
+  테스트는 지우지 않고 고친 기대값과 이유를 주석으로 남겼다. CHANGELOG 의 Known issues 항목은 지웠다.
+
 ### Removed — 고아 FMP 어댑터 (원장 D-1)
 
 - **`factor/data/fmp.py` 를 지웠다**(2026-12-20 결정). 어떤 `ingest` 경로에도 연결되지 않은 모듈이었고,
@@ -140,7 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matplotlib·구 VAA 를 싣지 않는다(B-10). 레거시 캐시는 수정주가를 티커 단위로 통째 교체하고 이어 붙은
   캐시를 감지해 다시 받으며, 저장·다운로드 실패나 빠진 티커는 예외다(A 1-16·A 1-17·A 3-4). VAA 백테스트의
   날짜 라벨 밀림을 고치고 CAGR 을 실제 구간으로 잰다(A 1-15). 성과 보고서 Sharpe 는 월 12회로 연율화한다.
-  `run.py` 는 패키지 이름으로 import 한다. OU 결함 두 건(아래 Known issues)은 그대로다.
+  `run.py` 는 패키지 이름으로 import 한다. OU 결함 두 건은 이때 그대로 뒀다(2026-12-20 '구 VAA OU 예측의 두 결함' 에서 수정).
 - **저장소 위생(#103).** Dependabot 자동 머지를 `github.actor` 가 아니라 PR 작성자와 같은 저장소 출처로
   거르고, CodeQL 기본 토큰을 읽기 전용으로 낮췄다. `.gitignore` 가 DuckDB WAL·parquet·sqlite·`*.pem`·
   `credentials*.json` 을 막는다. `00-overview.md` §9 트리와 `guide.md` 의 `make typecheck` 범위를 현재
@@ -255,13 +267,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   98~100%, 전체 58% → 65%. 네트워크 없이 돈다.
 - 클래스 범위 pytest 픽스처를 classmethod 로 — pytest 10 에서 제거되는 형태였다.
 - CI 매트릭스에 Python 3.13 추가. pre-commit ruff 핀 v0.16.2 → v0.16.9.
-
-### Known issues (미수정, 테스트는 현 동작을 고정)
-
-- `ou_process.py` 두 시뮬레이션의 `range(1, forecast_days)` 는 21일 지평을
-  20걸음만 걷고, `future_dates` 는 현재값 열을 첫 미래 영업일로 라벨한다.
-- `OUForecaster.calibrate` 의 μ 가 0.999 로 클립된 slope 로 계산되어 추세
-  시계열에서 회귀 목표가 비현실적으로 커진다.
 
 ## [3.1.0] - 2026-08-16
 

@@ -83,6 +83,27 @@ class TestCalibrate:
         assert params["theta"] == pytest.approx(-np.log(OU_PROCESS.SLOPE_MAX), rel=1e-6)
         assert params["theta"] >= OU_PROCESS.THETA_MIN
         assert params["valid"] is True
+        # 3-K (2026-12-20 수정): 예전에는 클립된 0.999 로 μ = intercept/0.001 = 1000 이었다 —
+        # 0..99 추세의 "회귀 목표"가 1000. 단위근 근처면 장기 평균이 식별되지 않아 표본 평균을 쓴다.
+        assert params["raw_slope"] == pytest.approx(1.0)
+        assert params["mu"] == pytest.approx(trend.mean())
+
+    def test_mu_uses_unclipped_slope(self, forecaster: OUForecaster) -> None:
+        """3-K: μ 는 회귀가 낸 (절편, 기울기) 짝으로 — 클립은 θ 에만 건다."""
+        # 음의 기울기(진동형)는 SLOPE_MIN 으로 클립되지만 정상(stationary) 과정이라 μ 가 정의된다.
+        osc = make_ar1(-0.5, 4.0, 1.0, n=2000, seed=5)
+        params = forecaster.calibrate(osc)
+        assert params["slope"] == OU_PROCESS.SLOPE_MIN
+        assert params["raw_slope"] == pytest.approx(-0.5, abs=0.1)
+        assert params["mu"] == pytest.approx(params["intercept"] / (1 - params["raw_slope"]))
+        assert params["mu"] == pytest.approx(4.0, abs=0.2)
+
+    def test_trending_series_target_stays_in_range(self, forecaster: OUForecaster) -> None:
+        """3-K: 추세 + 잡음에서도 회귀 목표가 관측 범위를 벗어나 튀지 않는다."""
+        rng = np.random.default_rng(0)
+        trend = pd.Series(np.linspace(0.0, 10.0, 200) + rng.normal(0, 0.05, 200))
+        mu = forecaster.calibrate(trend)["mu"]
+        assert trend.min() <= mu <= trend.max()
 
     def test_short_series_returns_fallback(self, forecaster: OUForecaster) -> None:
         short = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0])
@@ -193,10 +214,26 @@ class TestSimulate:
         mean, std, paths = forecaster.simulate(ou_series, months=2, return_paths=True)
 
         assert paths is not None
-        assert paths.shape == (1000, 2 * MOMENTUM.TRADING_DAYS_PER_MONTH)
+        # 3-K (2026-12-20 수정): 예전 기대값은 (1000, 42) — 0열이 현재값이라 42일 지평을
+        # 41걸음만 걸었다. 이제 0열(현재) + 42걸음 = 43열이다.
+        assert paths.shape == (1000, 2 * MOMENTUM.TRADING_DAYS_PER_MONTH + 1)
         assert np.all(paths[:, 0] == ou_series.iloc[-1])
         assert mean == pytest.approx(paths[:, -1].mean())
         assert std == pytest.approx(paths[:, -1].std())
+
+    def test_walks_the_full_horizon(
+        self,
+        forecaster: OUForecaster,
+        ou_series: pd.Series,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """3-K: 잡음을 0 으로 두면 지평 끝 값이 정확히 T 걸음의 오일러 해다 (예전엔 T−1)."""
+        monkeypatch.setattr(np.random, "normal", lambda loc, scale, size: np.zeros(size))
+        params = forecaster.calibrate(ou_series)
+        x0, mu, theta = ou_series.iloc[-1], params["mu"], params["theta"]
+        steps = MOMENTUM.TRADING_DAYS_PER_MONTH
+        mean, _, _ = forecaster.simulate(ou_series, months=1)
+        assert mean == pytest.approx(mu + (x0 - mu) * (1 - theta) ** steps)
 
     def test_num_simulations_respected(self, ou_series: pd.Series) -> None:
         np.random.seed(2)
@@ -251,8 +288,13 @@ class TestSimulateMomentumOU:
         assert set(forecast_df.columns) == {"HIGH", "LOW"}
         assert forecast_df.index[0] > momentum_df.index[-1]
         assert forecast_df.index.freqstr == "B"
-        # Mean path starts at current value and stays near each asset's mean
-        assert forecast_df["HIGH"].iloc[0] == pytest.approx(momentum_df["HIGH"].iloc[-1])
+        # 3-K (2026-12-20 수정): 예전에는 첫 행이 현재값 그대로였다 — 현재값 열을 첫 미래
+        # 영업일로 라벨했다. 이제 첫 행은 한 걸음 뒤의 기대값 x0 + θ(μ − x0) 이다.
+        params = forecaster.calibrate(momentum_df["HIGH"])
+        x0 = momentum_df["HIGH"].iloc[-1]
+        one_step = x0 + params["theta"] * (params["mu"] - x0)
+        assert forecast_df["HIGH"].iloc[0] == pytest.approx(one_step, abs=0.15)
+        assert forecast_df["HIGH"].iloc[0] != pytest.approx(x0, abs=1e-9)
         assert forecast_df["HIGH"].iloc[-1] > 10
         assert forecast_df["LOW"].iloc[-1] < -10
 
