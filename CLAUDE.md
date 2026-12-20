@@ -20,7 +20,8 @@ make lint        # ruff check + ruff format --check (src/ tests/ scripts/ run.py
 make format      # ruff --fix + format
 make typecheck   # mypy src/ scripts/ + run.py — 트리 전체, 예외 없음 (CI 가 실패로 막는다)
 make build       # uv build + twine check --strict + 깨끗한 venv 에 wheel 설치·콘솔 스크립트 기동
-make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build
+make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build → quickstart
+make quickstart  # README Quick start 블록을 빈 디렉터리에서 이 체크아웃으로 (CI first-user 잡, 3 OS)
 uvx pre-commit run --all-files   # CI 의 pre-commit 잡과 같다 — 푸시 전에 돌린다
 ```
 

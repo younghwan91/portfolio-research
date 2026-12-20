@@ -1416,6 +1416,20 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _utf8_stdio() -> None:
+    """표준 출력·오류를 UTF-8 로 바꾼다 — 출력에 한글·기호가 섞여 있어서.
+
+    Windows 에서 출력을 파이프·파일로 돌리면 파이썬은 로케일 인코딩(cp1252 등)을 쓰고,
+    한글 한 글자에서 `UnicodeEncodeError` 로 죽는다. 첫 사용자 CI 잡(windows)이 이 경로를
+    돈다. 이미 UTF-8 이면 건드리지 않는다.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        reconfigure = getattr(stream, "reconfigure", None)
+        if encoding != "utf8" and reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
     """`opt-factor` 진입점 — 로깅을 설정하고 서브커맨드 핸들러를 실행한다.
 
@@ -1425,6 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         핸들러의 종료 코드.
     """
+    _utf8_stdio()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
     return int(args.fn(args))
