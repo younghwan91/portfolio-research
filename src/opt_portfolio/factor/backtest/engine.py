@@ -49,6 +49,11 @@ MIN_COV_OBS = 60
 #: 트레일링 수익률 창(공분산·변동성)을 쓰는 비중 스킴. `equal`·`value` 는 창이 필요 없다.
 COVARIANCE_SCHEMES = frozenset({"inverse_vol", "risk_parity", "hrp", "mvo", "black_litterman"})
 
+#: 타이밍 익스포저의 적용 지연(거래일). 판정은 t 종가, 체결은 종목 신호와 같은 t+1 종가, 새 노출의
+#: 수익은 t+1 → t+2 부터다 — 그래서 2. 옛 값 1 은 판정한 그날 종가에 체결한 셈이라 종목 신호보다
+#: 하루 빨랐다(#100 리뷰 M4, #145). 낙관 쪽 어긋남이다: 이탈 신호가 뜬 날의 하락을 피한다.
+EXPOSURE_LAG_DAYS = 2
+
 #: 비중 합계 1 검사의 허용 오차 (`_drift_segment`).
 WEIGHT_SUM_TOL = 1e-6
 
@@ -254,7 +259,8 @@ def run_backtest(
         config: 전략 정의 (종목 수·주기·비중 스킴·비용 등).
         universe: 불리언 마스크 (date × ticker). 없으면 스코어 관측 = 편입 가능.
         market_caps: 시총 패널 (date × ticker). 'value'·BL 스킴이 신호일 행을 쓴다.
-        exposure: 타이밍 익스포저 (판정일 기준). 내부에서 1일 시프트해 적용.
+        exposure: 타이밍 익스포저 (판정일 기준). 내부에서 `EXPOSURE_LAG_DAYS`(2)일 시프트해
+            적용한다 — t 종가 판정, t+1 종가 체결, t+2 수익부터 (종목 신호와 같다).
             첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 적용일에 문다.
         sectors: (ticker → 섹터) 시리즈. config.max_sector_weight < 1 일 때 섹터 상한에 쓴다.
         start: 평가 구간 시작. 신호·공분산은 구간 밖 과거를 쓸 수 있다.
@@ -307,9 +313,9 @@ def run_backtest(
     if start is not None and (len(rb_dates) == 0 or rb_dates[0] > span[0]):
         rb_dates = pd.DatetimeIndex([span[0], *rb_dates])
 
-    # 익스포저: 판정일 t → 적용 t+1 (신호와 같은 규약)
+    # 익스포저: 판정일 t → 체결 t+1 종가 → 수익 t+2 부터 (종목 신호와 같은 규약, #145)
     exp_applied = (
-        exposure.reindex(calendar).ffill().shift(1).fillna(1.0)
+        exposure.reindex(calendar).ffill().shift(EXPOSURE_LAG_DAYS).fillna(1.0)
         if exposure is not None
         else pd.Series(1.0, index=calendar)
     )
