@@ -8,13 +8,14 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 
 
 def create_equity_chart(
     equity_curves: dict[str, pd.Series],
     title: str = "Equity Curves",
     figsize: tuple[float, float] = (12, 6),
-) -> plt.Figure:
+) -> Figure:
     """Create equity curve comparison chart.
 
     Args:
@@ -44,7 +45,7 @@ def create_allocation_pie(
     allocations: dict[str, float],
     title: str = "Portfolio Allocation",
     figsize: tuple[float, float] = (8, 8),
-) -> plt.Figure:
+) -> Figure:
     """Create allocation pie chart.
 
     Args:
@@ -81,7 +82,7 @@ def create_allocation_pie(
 
 def create_drawdown_chart(
     equity_curve: pd.Series, title: str = "Drawdown", figsize: tuple[float, float] = (12, 4)
-) -> plt.Figure:
+) -> Figure:
     """Create drawdown chart.
 
     낙폭은 누적 최고점 대비 퍼센트(0 이하)로 그린다.
@@ -116,7 +117,7 @@ def create_momentum_chart(
     title: str = "Momentum History",
     forecast_df: pd.DataFrame | None = None,
     figsize: tuple[float, float] = (14, 6),
-) -> plt.Figure:
+) -> Figure:
     """Create momentum history chart with optional forecast.
 
     예측은 같은 색 점선으로 겹쳐 그리고, 마지막 관측일에 "Today" 세로선을 긋는다.
@@ -162,7 +163,7 @@ def create_returns_histogram(
     title: str = "Returns Distribution",
     bins: int = 50,
     figsize: tuple[float, float] = (10, 6),
-) -> plt.Figure:
+) -> Figure:
     """Create returns distribution histogram.
 
     수익률은 퍼센트로 바꿔 그리고, 0 과 평균에 세로선을 긋는다.
@@ -197,7 +198,7 @@ def create_returns_histogram(
     return fig
 
 
-def create_performance_summary(results: dict, figsize: tuple[float, float] = (12, 8)) -> plt.Figure:
+def create_performance_summary(results: dict, figsize: tuple[float, float] = (12, 8)) -> Figure:
     """Create performance summary chart with multiple metrics.
 
     2×2 막대 그래프 — CAGR·Sharpe·MDD·승률 (비율은 퍼센트로 바꿔 그린다).

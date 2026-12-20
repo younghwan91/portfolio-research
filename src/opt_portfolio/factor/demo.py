@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
 from opt_portfolio.factor.data.store import PITStore
 
 #: 데모 출력·리포트 첫머리에 박는 경고 문구.
@@ -211,7 +212,7 @@ def run_demo(out_dir: str | Path, *, trials: int = 4) -> Path:
             method="random",
             trials=trials,
             min_train_years=2.0,
-            embargo=cli.TRADING_DAYS_PER_MONTH,
+            embargo=TRADING_DAYS_PER_MONTH,
             train_window=None,
             objective="sharpe",
             ensemble=1,

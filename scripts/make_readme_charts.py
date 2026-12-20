@@ -30,6 +30,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
+from matplotlib.axes import Axes  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
 
 from opt_portfolio.factor.io_schema import read_oos_returns  # noqa: E402
 
@@ -87,7 +89,7 @@ def load_daily(name: str) -> pd.Series:
     raise FileNotFoundError(f"산출물이 없다: {name}")
 
 
-def _style(ax: plt.Axes, t: Mapping[str, Any]) -> None:
+def _style(ax: Axes, t: Mapping[str, Any]) -> None:
     """축·격자를 뒤로 물린다 — 데이터가 앞에 오게.
 
     Args:
@@ -104,7 +106,7 @@ def _style(ax: plt.Axes, t: Mapping[str, Any]) -> None:
     ax.tick_params(colors=str(t["muted"]), labelsize=9)
 
 
-def _save(fig: plt.Figure, name: str, mode: str, t: Mapping[str, Any]) -> Path:
+def _save(fig: Figure, name: str, mode: str, t: Mapping[str, Any]) -> Path:
     """그림을 ``docs/images/<name>-<mode>.png`` 로 저장하고 닫는다.
 
     Args:
