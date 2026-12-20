@@ -1235,8 +1235,13 @@ def _build_parser() -> argparse.ArgumentParser:
     Returns:
         서브파서마다 `fn`(핸들러)을 기본값으로 단 `opt-factor` 파서.
     """
-    parser = argparse.ArgumentParser(prog="opt-factor", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    # 모듈 docstring 의 예시 블록이 줄바꿈 그대로 보이게 — 기본 포매터는 한 문단으로 뭉갠다
+    parser = argparse.ArgumentParser(
+        prog="opt-factor",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
 
     p = sub.add_parser("factors", help="팩터 카탈로그")
     p.add_argument("--category", default=None)
@@ -1299,11 +1304,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(fn=cmd_ingest)
 
-    for name, fn in [
-        ("validate", cmd_validate),
-        ("backtest", cmd_backtest),
+    for name, fn, help_ in [
+        ("validate", cmd_validate, "팩터별 Rank IC·5분위 표"),
+        ("backtest", cmd_backtest, "단일 백테스트 통계 (참고용 — 공식 성과는 optimize)"),
     ]:
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, help=help_)
         p.add_argument("--store", required=True)
         p.add_argument("--config", required=True)
         p.add_argument("--start", default=None)
@@ -1380,7 +1385,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None)
     p.set_defaults(fn=cmd_optimize)
 
+    # 서브커맨드 `-h` 에도 한 줄 설명이 머리에 붙게 (help 를 description 으로 복사)
+    for action in sub._choices_actions:
+        sub.choices[action.dest].description = action.help
     return parser
+
+
+def _utf8_stdio() -> None:
+    """표준 출력·오류를 UTF-8 로 바꾼다 — 출력에 한글·기호가 섞여 있어서.
+
+    Windows 에서 출력을 파이프·파일로 돌리면 파이썬은 로케일 인코딩(cp1252 등)을 쓰고,
+    한글 한 글자에서 `UnicodeEncodeError` 로 죽는다. 첫 사용자 CI 잡(windows)이 이 경로를
+    돈다. 이미 UTF-8 이면 건드리지 않는다.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        reconfigure = getattr(stream, "reconfigure", None)
+        if encoding != "utf8" and reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1392,6 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         핸들러의 종료 코드.
     """
+    _utf8_stdio()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
     return int(args.fn(args))

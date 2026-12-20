@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — PyPI 배포 준비 (#99)
+
+- **배포 이름을 `portfolio-research` 로(결정 D2).** import 경로 `opt_portfolio` 와 콘솔 스크립트
+  (`opt-factor`·`opt-factor-tui`·`opt-portfolio`)는 그대로다. 작성자·프로젝트 URL 의 자리표시자를 실제 값으로.
+- **`release.yml` 이 trusted publishing(OIDC)으로 올린다.** 태그 → 빌드·검사 → TestPyPI → TestPyPI 에서
+  설치 확인 → PyPI → 깨끗한 러너에서 `uvx --from portfolio-research opt-factor --help` → GitHub Release.
+  `id-token: write` 는 두 publish 잡에만 있다. 아직 아무것도 배포하지 않았다.
+
 ### Fixed — 원장 밖 후속 (#120)
 
 - **DAILY(mcap·ev) 미적재를 조립 단계에서 잡는다(SC-4 잔여).** 팩터 `requires` 는 mcap 을 "SEP" 로
