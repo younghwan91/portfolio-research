@@ -93,6 +93,7 @@ select = [
     "F",   # pyflakes
     "I",   # isort
     "UP",  # pyupgrade
+    "B",   # flake8-bugbear: zip() without strict= truncates silently (CLAUDE.md §1), loop-bound closures
 ]
 ignore = [
     "E203",  # whitespace before ':'
