@@ -36,11 +36,11 @@ written down:** [`docs/journal/`](journal/README.md).
 ### Tactical asset allocation — nine pre-registered, nine rejected
 
 Monthly rotation across 18 ETFs. **Nine pre-registered configurations, all nine
-rejected: PBO = 0.897** (re-measured 2026-12-20). The gate was not relaxed.
+rejected: PBO = 0.778** (re-measured 2026-12-20). The gate was not relaxed.
 
 That does not mean nothing works. All six BAA variants (Keller 2022) beat 60/40 on
 Calmar without exception, 0.540–0.809 against 0.351 — but PBO across just those six is
-0.897, so **which one is best cannot be determined from this data.** Both sentences
+0.877, so **which one is best cannot be determined from this data.** Both sentences
 have to stand together.
 
 The nine configurations, the eight defects caught along the way, and why VAA measured

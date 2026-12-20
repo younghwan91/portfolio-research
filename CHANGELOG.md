@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — TAA PBO 를 초과수익 Sharpe 순위로 (#120)
+
+- **TAA PBO 도 Sharpe·DSR 과 같은 초과수익(월 rf/12) 순위로 잰다**(`taa.evaluate.taa_pbo`, 2026-12-20
+  결정). 원수익률 순위는 변동성이 다른 구성 사이에서 IS 최적을 바꿔 실제 선택 규칙이 아닌 것을 쟀다.
+  게시값 0.897 → **0.778**(BAA 6개 0.897 → 0.877). 0.5 관문 위라 "채택 0개" 결론은 그대로다.
+
 ### Changed — E안 재측정: 관문 탈락 (#100)
 
 - **E안을 감사 수정 후 다시 쟀고, 관문을 넘지 못한다.** 고정 목록(`universe_sp500_ever.txt`)으로 재면
