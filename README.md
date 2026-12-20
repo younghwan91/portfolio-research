@@ -68,7 +68,7 @@ The last two rows charge for the search **outside** the walk-forward ("35 strate
 <!-- PERFORMANCE:END -->
 
 - **Daily PBO fails** (0.52–0.66 across block counts); only the monthly cadence passes, and `scripts/strategy_search_cost.py` prints both.
-- **TAA: 9 pre-registered, 9 rejected** (`PBO 0.770`) — [`docs/taa/01-results.md`](docs/taa/01-results.md) and [guide](docs/guide.md#tactical-asset-allocation--nine-pre-registered-nine-rejected).
+- **TAA: 9 pre-registered, 9 rejected** (`PBO 0.897`) — [`docs/taa/01-results.md`](docs/taa/01-results.md) and [guide](docs/guide.md#tactical-asset-allocation--nine-pre-registered-nine-rejected).
 - **Micro-cap headline retracted** — an 8-factor micro-cap strategy (CAGR 23.78%) collapsed from Sharpe `1.047` to `−0.224` once mandatory guards were enabled ([guide](docs/guide.md#what-was-retired-and-what-it-cost)).
 
 ## What is inside
