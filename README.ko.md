@@ -51,6 +51,8 @@ uv run pytest                                        # 오프라인 테스트, A
 uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/PBO 재현 (~6초)
 ```
 
+첫 PyPI 릴리스가 나오면([#99](https://github.com/younghwan91/portfolio-research/issues/99)에서 추적, 아직 배포 전) 클론 없이 CLI 를 설치할 수 있습니다: `uv tool install portfolio-research`, 한 번만 돌릴 땐 `uvx --from portfolio-research opt-factor --help`. 그 전까지는 저장소에서 설치합니다: `uv tool install git+https://github.com/younghwan91/portfolio-research`.
+
 무료 yfinance 데이터로 VAA 원본 대화형 메뉴를 보려면 `make run`을 실행하세요. Sharadar 전체 이력 `ingest`·`optimize`(메모리 5~12GB, 한 번에 하나씩 실행)·`holdings` 명령과 JSON 설정·환경 변수는 [사용법](docs/guide.ko.md#사용법)과 [설정](docs/guide.ko.md#설정)에 정리했습니다.
 
 ## 성과
@@ -83,7 +85,7 @@ uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/P
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) `results/oos/`만 읽어 누적수익·낙폭·DSR/PBO를 브라우저에서 그립니다: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (설치·키 불필요).
 
 - **일별 PBO는 탈락합니다** (블록 수에 따라 0.52~0.66). 월별 주기만 관문을 통과하며, 재현 스크립트가 두 수치를 모두 출력합니다.
-- **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.770`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.
+- **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.897`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.
 - **초소형주 표제 철회** — CAGR 23.78%를 기록하던 초소형주 8팩터 전략은 필수 방어 장치를 켜자 Sharpe `1.047 → −0.224`로 무너졌습니다([폐기한 것과 그 대가](docs/guide.ko.md#폐기한-것과-그-대가)).
 
 ## 무엇이 들어 있나
