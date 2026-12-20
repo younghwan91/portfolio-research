@@ -30,12 +30,56 @@ from opt_portfolio.factor.data.sec import (
 from opt_portfolio.factor.data.store import META_SURVIVORSHIP_BIASED, PITStore
 
 # 실제 FSDS 헤더 (2009q2~2026q3 동일, 2026-12-20 확인)
-SUB_HEADER = (
-    "adsh cik name sic countryba stprba cityba zipba bas1 bas2 baph countryma stprma cityma "
-    "zipma mas1 mas2 countryinc stprinc ein former changed afs wksi fye form period fy fp "
-    "filed accepted prevrpt detail instance nciks aciks"
-).split()
-NUM_HEADER = "adsh tag version ddate qtrs uom segments coreg value footnote".split()
+SUB_HEADER = [
+    "adsh",
+    "cik",
+    "name",
+    "sic",
+    "countryba",
+    "stprba",
+    "cityba",
+    "zipba",
+    "bas1",
+    "bas2",
+    "baph",
+    "countryma",
+    "stprma",
+    "cityma",
+    "zipma",
+    "mas1",
+    "mas2",
+    "countryinc",
+    "stprinc",
+    "ein",
+    "former",
+    "changed",
+    "afs",
+    "wksi",
+    "fye",
+    "form",
+    "period",
+    "fy",
+    "fp",
+    "filed",
+    "accepted",
+    "prevrpt",
+    "detail",
+    "instance",
+    "nciks",
+    "aciks",
+]
+NUM_HEADER = [
+    "adsh",
+    "tag",
+    "version",
+    "ddate",
+    "qtrs",
+    "uom",
+    "segments",
+    "coreg",
+    "value",
+    "footnote",
+]
 
 AAA, BBB, ORPHAN = "0000000001", "0000000002", "0000000003"
 

@@ -446,7 +446,7 @@ class TestPbo:
 def _result(n: int = 300, tickers: tuple[str, ...] = ("AAA", "<b>X</b>")) -> BacktestResult:
     idx = pd.bdate_range("2020-01-01", periods=n)
     returns = pd.Series(np.random.default_rng(1).normal(0.0004, 0.01, n), index=idx)
-    holdings = pd.DataFrame({t: 0.5 for t in tickers}, index=idx[::21])
+    holdings = pd.DataFrame(dict.fromkeys(tickers, 0.5), index=idx[::21])
     return BacktestResult(
         returns=returns,
         equity=(1.0 + returns).cumprod(),
