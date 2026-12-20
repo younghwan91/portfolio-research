@@ -314,6 +314,7 @@ src/opt_portfolio/
     │   ├── provider.py            # DataProvider 프로토콜 + validate_pit_frame
     │   ├── sharadar.py            # Sharadar 어댑터 (직판 API, NDL 폴백, 벌크 CSV)
     │   ├── fmp.py                 # FMP 어댑터 (추정치·공매도, 보조)
+    │   ├── sec.py                 # SEC FSDS 재무 + Yahoo 가격 (키 없는 무료 경로, 생존편향)
     │   ├── limits.py              # 벤더 API 한도·HTTP 정책 (실측값의 단일 정의)
     │   ├── schema.py              # 정규화 표준 스키마 + 필드 메타(stock/flow)
     │   └── store.py               # DuckDB bitemporal PIT 스토어 (PITStore)
