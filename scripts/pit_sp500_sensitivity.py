@@ -30,6 +30,7 @@ import pandas as pd
 
 import opt_portfolio.factor.cli as cli
 import opt_portfolio.factor.pipeline as plmod
+from opt_portfolio.factor.universe.filters import build_universe as filters_build_universe
 
 
 def membership_mask(store: str) -> pd.DataFrame:
@@ -70,7 +71,9 @@ def main(argv: list[str]) -> int:
         return 2
     store, rest = argv[0], argv[1:]
     members = membership_mask(store)
-    original = plmod.build_universe
+    # pipeline 이 filters 에서 import 한 그 함수다. 정의 모듈에서 가져온다(no_implicit_reexport).
+    # 바꿔 끼우는 대상은 pipeline 의 이름이라 아래 setattr 는 plmod 에 한다.
+    original = filters_build_universe
 
     def build_universe(ctx: Any, config: Any) -> pd.DataFrame:
         mask = original(ctx, config)
