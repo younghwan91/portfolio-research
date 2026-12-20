@@ -1,6 +1,7 @@
 """
 opt-factor CLI — 운영 진입점
 
+    opt-factor demo                                # API 키 없이 합성 데이터로 전 과정 체험
     opt-factor factors [--category quality]        # 팩터 카탈로그
     opt-factor status --store data.duckdb          # 스토어 커버리지
     opt-factor ingest --store data.duckdb --provider sharadar --tables sf1,sep,tickers
@@ -253,7 +254,8 @@ def _open_existing(path: str) -> PITStore:
         return PITStore(path)
     if not Path(path).exists():
         raise SystemExit(
-            f"스토어가 없습니다: {path}\n먼저 `opt-factor ingest` 로 데이터를 적재하세요."
+            f"스토어가 없습니다: {path}\n먼저 `opt-factor ingest` 로 데이터를 적재하세요.\n"
+            "키 없이 파이프라인을 먼저 보려면 `opt-factor demo` (합성 데이터) 를 실행하세요."
         )
     return PITStore(path, read_only=True)
 
@@ -1204,6 +1206,21 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_demo(args: argparse.Namespace) -> int:
+    """`demo` — 합성 스토어로 backtest → 짧은 optimize → report 를 돌린다 (API 키 불필요).
+
+    Args:
+        args: 파싱된 인자. `out`(출력 디렉터리)·`trials` 를 읽는다.
+
+    Returns:
+        종료 코드 0.
+    """
+    from opt_portfolio.factor.demo import run_demo
+
+    run_demo(args.out, trials=args.trials)
+    return 0
+
+
 # ------------------------------------------------------------------ 엔트리
 
 
@@ -1218,12 +1235,24 @@ def _build_parser() -> argparse.ArgumentParser:
     Returns:
         서브파서마다 `fn`(핸들러)을 기본값으로 단 `opt-factor` 파서.
     """
-    parser = argparse.ArgumentParser(prog="opt-factor", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    # 모듈 docstring 의 예시 블록이 줄바꿈 그대로 보이게 — 기본 포매터는 한 문단으로 뭉갠다
+    parser = argparse.ArgumentParser(
+        prog="opt-factor",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
 
     p = sub.add_parser("factors", help="팩터 카탈로그")
     p.add_argument("--category", default=None)
     p.set_defaults(fn=cmd_factors)
+
+    p = sub.add_parser(
+        "demo", help="API 키 없이 합성 데이터로 backtest → optimize → report 를 돌린다"
+    )
+    p.add_argument("--out", default="opt-factor-demo", help="스토어·설정·리포트를 쓸 디렉터리")
+    p.add_argument("--trials", type=int, default=4, help="walk-forward 폴드당 시도 수")
+    p.set_defaults(fn=cmd_demo)
 
     p = sub.add_parser("status", help="스토어 커버리지")
     p.add_argument("--store", required=True)
@@ -1275,11 +1304,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(fn=cmd_ingest)
 
-    for name, fn in [
-        ("validate", cmd_validate),
-        ("backtest", cmd_backtest),
+    for name, fn, help_ in [
+        ("validate", cmd_validate, "팩터별 Rank IC·5분위 표"),
+        ("backtest", cmd_backtest, "단일 백테스트 통계 (참고용 — 공식 성과는 optimize)"),
     ]:
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, help=help_)
         p.add_argument("--store", required=True)
         p.add_argument("--config", required=True)
         p.add_argument("--start", default=None)
@@ -1356,6 +1385,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None)
     p.set_defaults(fn=cmd_optimize)
 
+    # 서브커맨드 `-h` 에도 한 줄 설명이 머리에 붙게 (help 를 description 으로 복사)
+    for action in sub._choices_actions:
+        sub.choices[action.dest].description = action.help
     return parser
 
 
