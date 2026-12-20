@@ -8,7 +8,7 @@
 
 | 파일 | 왜 먼저 보나 |
 |---|---|
-| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E안 — 지금의 운용 후보.** 대형주 5팩터 + 200일 이동평균 타이밍, 방어 장치를 전부 켠 채 잰 결과다. README 의 성과 표가 이 설정이다 |
+| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E안 — 옛 운용 후보, 2026-12-20 관문 탈락(#100).** 대형주 5팩터 + 200일 이동평균 타이밍, 방어 장치를 전부 켠 채 잰다. 유니버스 파일이 미래 편입 정보(언젠가 S&P 500 에 든 종목 전부)라 시점 기준 편입으로 재면 Sharpe 0.327 · DSR 0.206 이다. README 의 성과 표가 이 설정이다 |
 | [`strategy.json`](strategy.json) | **스키마 예제.** 모든 필드를 한 번씩 적었다. 새 설정은 이것을 복사해 시작한다 |
 | [`strategy_quantus.json`](strategy_quantus.json) | **기각 사례.** 초소형주 8팩터. 최소 주가·거래대금·슬리피지를 0 으로 끄고 잰 성과는 좋았지만, 켜자 Sharpe 1.05 → −0.22 로 무너졌다 (`07-experiment-log.md` §5.5) |
 
