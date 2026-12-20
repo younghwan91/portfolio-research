@@ -84,9 +84,10 @@ def resolve_signal_date(
 
 
 def exposure_at(exposure: pd.Series | None, date: pd.Timestamp) -> float:
-    """`date` 에 판정된 타이밍 노출 — 엔진이 다음 거래일부터 적용하는 값.
+    """`date` 에 판정된 타이밍 노출 — 다음 거래일 종가에 체결할 값.
 
-    엔진 규약(`run_backtest`: `reindex → ffill → shift(1) → fillna(1.0)`)과 같게
+    엔진 규약(`run_backtest`: `reindex → ffill → shift(EXPOSURE_LAG_DAYS) → fillna(1.0)` —
+    t 판정, t+1 종가 체결, t+2 수익부터)과 같게
     `date` 이하의 마지막 유효값을 쓰고, 값이 없으면 1.0(전액 투자)이다.
 
     Args:

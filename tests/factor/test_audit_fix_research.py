@@ -8,7 +8,12 @@ import pytest
 
 from opt_portfolio.config import RISK_FREE_RATE
 from opt_portfolio.factor.backtest.costs import CostModel
-from opt_portfolio.factor.backtest.engine import BacktestConfig, rebalance_dates, run_backtest
+from opt_portfolio.factor.backtest.engine import (
+    EXPOSURE_LAG_DAYS,
+    BacktestConfig,
+    rebalance_dates,
+    run_backtest,
+)
 from opt_portfolio.factor.optimize.search import SearchResult, Trial
 from opt_portfolio.factor.optimize.walkforward import Fold, WalkForwardResult
 from opt_portfolio.factor.research.overfitting import deflated_sharpe_ratio
@@ -117,11 +122,12 @@ class TestExposureSwitchCost:
         costly = run_backtest(close, scores, _config(self.COST), exposure=exposure)
         free = run_backtest(close, scores, _config(CostModel.zero()), exposure=exposure)
 
-        off_day = pd.Timestamp("2021-03-11")  # 3/10 판정 → 3/11 적용 (1→0)
-        on_day = pd.Timestamp("2021-04-15")  # 4/14 판정 → 4/15 적용 (0→1)
-        assert costly.exposure.loc["2021-03-10"] == 1.0
+        # 3/10 판정 → 3/11 종가 체결 → 3/12 수익부터 (1→0). 종목 신호와 같은 규약 (#145)
+        off_day = pd.Timestamp("2021-03-12")
+        on_day = pd.Timestamp("2021-04-16")  # 4/14 판정 → 4/15 체결 → 4/16 (0→1)
+        assert costly.exposure.loc["2021-03-11"] == 1.0, "판정한 날의 다음 날 수익이 이미 바뀌었다"
         assert costly.exposure.loc[off_day] == 0.0
-        assert costly.exposure.loc["2021-04-14"] == 0.0
+        assert costly.exposure.loc["2021-04-15"] == 0.0
         assert costly.exposure.loc[on_day] == 1.0
 
         rate = self.COST.linear_rate
@@ -135,6 +141,22 @@ class TestExposureSwitchCost:
         others = diff.drop([FIRST_EXEC, off_day, on_day])
         assert (others.abs() < 1e-12).all()
         assert diff.sum() == pytest.approx(3 * rate, abs=1e-12)
+
+    def test_overlay_trades_at_the_next_close_like_stock_signals(self) -> None:
+        """#145 (#100 리뷰 M4): 판정한 그날 종가에 체결하면 이탈일의 하락을 공짜로 피한다.
+
+        종목 신호는 t 판정 → t+1 종가 체결 → t+2 수익부터다. 오버레이도 같아야 한다 —
+        t+1 의 수익률은 옛 노출로 남는다.
+        """
+        close = _close()
+        scores = _favor_a(close)
+        exposure = _flip_exposure("2021-03-10", "2021-04-14")
+        result = run_backtest(close, scores, _config(CostModel.zero()), exposure=exposure)
+        flat = run_backtest(close, scores, _config(CostModel.zero()))
+
+        assert EXPOSURE_LAG_DAYS == 2
+        assert result.returns.loc["2021-03-11"] == pytest.approx(flat.returns.loc["2021-03-11"])
+        assert result.returns.loc["2021-03-12"] == 0.0
 
     def test_switch_before_first_execution_is_free(self) -> None:
         """첫 체결 전에는 팔 것도 살 것도 없다 — 전환 비용이 없어야 한다."""
