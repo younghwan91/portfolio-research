@@ -1,12 +1,30 @@
 # configs/ — 전략 설정
 
+[English](README.en.md)
+
+## 여기서 시작
+
+파일이 30개가 넘지만 처음에는 셋만 보면 된다.
+
+| 파일 | 왜 먼저 보나 |
+|---|---|
+| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E안 — 지금의 운용 후보.** 대형주 5팩터 + 200일 이동평균 타이밍, 방어 장치를 전부 켠 채 잰 결과다. README 의 성과 표가 이 설정이다 |
+| [`strategy.json`](strategy.json) | **스키마 예제.** 모든 필드를 한 번씩 적었다. 새 설정은 이것을 복사해 시작한다 |
+| [`strategy_quantus.json`](strategy_quantus.json) | **기각 사례.** 초소형주 8팩터. 최소 주가·거래대금·슬리피지를 0 으로 끄고 잰 성과는 좋았지만, 켜자 Sharpe 1.05 → −0.22 로 무너졌다 (`07-experiment-log.md` §5.5) |
+
+데이터 없이 설정 형식과 파이프라인을 먼저 보려면 `opt-factor demo` 를 돌린다 —
+합성 스토어와 데모용 `strategy.json` 을 만들어 backtest → optimize → report 까지 간다
+(합성 데이터라 수치에는 의미가 없다).
+
+## 전체 목록
+
 **전부 공개한다.** 채택 전략, 기각된 후보, 검증 실험까지 이 디렉터리의 JSON
 하나면 각각을 그대로 재현할 수 있다.
 
 | 파일 | 무엇인가 |
 |---|---|
 | `strategy.json` · `space.json` | 스키마 전 필드를 보여주는 기본 예제 (중대형주 밴드) |
-| `strategy_quantus*.json` | 채택 계열 — 초소형주 8팩터, `_timed` 가 200일 타이밍 포함 |
+| `strategy_quantus*.json` | 옛 채택 계열(G안) — 초소형주 8팩터, `_timed` 가 200일 타이밍 포함. 방어를 켜면 무너져 기각 |
 | `strategy_lean*.json` | 대형주(역대 S&P500) 5팩터 — `_timed` 가 E안 |
 | `strategy_mid*.json` · `strategy_micro.json` · `strategy_small_agg.json` | 유니버스 사다리 실험 |
 | `strategy_band_*.json` | 시총 밴드 사다리 (`07-experiment-log.md` §3.4) |
@@ -16,8 +34,8 @@
 
 ```bash
 opt-factor optimize --store us.duckdb \
-  --config configs/strategy_quantus_timed.json \
-  --space configs/space_small.json --objective calmar
+  --config configs/strategy_lean_timed.json \
+  --space configs/space.json --objective calmar
 ```
 
 ## 스키마와 주석
@@ -60,7 +78,7 @@ opt-factor optimize --store us.duckdb \
 
 ## 숫자를 그대로 믿지는 마시라
 
-설정마다 **어떤 방어를 끄고 잰 것인지**가 다르다. 채택 계열(`strategy_quantus*`)은
+설정마다 **어떤 방어를 끄고 잰 것인지**가 다르다. 옛 채택 계열(`strategy_quantus*`)은
 슬리피지 0 · 최소 주가 0 · 최소 거래대금 0 이고, 그 상태의 성과는 실현되지 않는다.
 
 어떤 설정이 무엇을 껐고 그래서 결과가 어떻게 달라지는지는

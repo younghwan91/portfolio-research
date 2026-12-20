@@ -35,3 +35,17 @@ def test_demo_is_rerunnable_in_same_dir(tmp_path: Path) -> None:
 def test_missing_store_points_to_demo(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="opt-factor demo"):
         cli.main(["status", "--store", str(tmp_path / "nope.duckdb")])
+
+
+def test_cli_switches_non_utf8_stdout_to_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows 파이프(cp1252)에서 한글 출력이 UnicodeEncodeError 로 죽지 않게."""
+    import io
+    import sys
+
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    cli._utf8_stdio()
+    print("합성 데이터 ⚠️")
+    stream.flush()
+    assert "합성 데이터".encode() in raw.getvalue()

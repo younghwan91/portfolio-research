@@ -14,6 +14,7 @@
 [![CI](https://github.com/younghwan91/portfolio-research/actions/workflows/ci.yml/badge.svg)](https://github.com/younghwan91/portfolio-research/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb)
 
 [가이드](docs/guide.ko.md) · [팩터 라이브러리](docs/factor-library.ko.md) · [연구 저널](docs/journal/README.ko.md) · [English](README.md)
 
@@ -28,7 +29,19 @@
 
 ## 빠른 시작
 
-Python 3.10 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. `make` 없이도 `uv` 명령으로 실행할 수 있어 Windows에서도 그대로 동작합니다.
+[uv](https://docs.astral.sh/uv/)만 있으면 됩니다(Python 은 uv 가 받아 옵니다). 클론도 API 키도 필요 없고, Windows·macOS·Linux 에서 똑같이 동작합니다.
+
+<!-- QUICKSTART:START -->
+```bash
+uvx --from git+https://github.com/younghwan91/portfolio-research opt-factor demo
+```
+<!-- QUICKSTART:END -->
+
+`demo` 는 합성 PIT 스토어를 만들어 backtest → 짧은 walk-forward optimize → HTML 리포트(`opt-factor-demo/tearsheet.html`)까지 1분 안에 돌립니다. **합성 데이터라 수치에는 의미가 없습니다** — 결과가 아니라 파이프라인을 보여 줍니다. CI 가 이 블록을 그대로 Ubuntu·Windows·macOS 에서 실행합니다.
+
+### 개발
+
+코드를 고치거나 공개 수치를 재현하려면 클론합니다. `make` 는 선택이며, 각 타깃이 `uv` 명령 하나입니다.
 
 ```bash
 git clone https://github.com/younghwan91/portfolio-research
@@ -37,6 +50,8 @@ uv sync --extra dev                                  # = make install
 uv run pytest                                        # 오프라인 테스트, API 키 불필요
 uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/PBO 재현 (~6초)
 ```
+
+첫 PyPI 릴리스가 나오면([#99](https://github.com/younghwan91/portfolio-research/issues/99)에서 추적, 아직 배포 전) 클론 없이 CLI 를 설치할 수 있습니다: `uv tool install portfolio-research`, 한 번만 돌릴 땐 `uvx --from portfolio-research opt-factor --help`. 그 전까지는 저장소에서 설치합니다: `uv tool install git+https://github.com/younghwan91/portfolio-research`.
 
 무료 yfinance 데이터로 VAA 원본 대화형 메뉴를 보려면 `make run`을 실행하세요. Sharadar 전체 이력 `ingest`·`optimize`(메모리 5~12GB, 한 번에 하나씩 실행)·`holdings` 명령과 JSON 설정·환경 변수는 [사용법](docs/guide.ko.md#사용법)과 [설정](docs/guide.ko.md#설정)에 정리했습니다.
 
@@ -67,8 +82,10 @@ uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/P
 
 <!-- PERFORMANCE:END -->
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) `results/oos/`만 읽어 누적수익·낙폭·DSR/PBO를 브라우저에서 그립니다: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (설치·키 불필요).
+
 - **일별 PBO는 탈락합니다** (블록 수에 따라 0.52~0.66). 월별 주기만 관문을 통과하며, 재현 스크립트가 두 수치를 모두 출력합니다.
-- **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.770`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.
+- **TAA 9개 사전등록, 9개 전부 기각** (`PBO 0.897`) — [`docs/taa/01-results.md`](docs/taa/01-results.md)와 [전술적 자산배분](docs/guide.ko.md#전술적-자산배분--9개-사전등록-9개-기각)을 참고하세요.
 - **초소형주 표제 철회** — CAGR 23.78%를 기록하던 초소형주 8팩터 전략은 필수 방어 장치를 켜자 Sharpe `1.047 → −0.224`로 무너졌습니다([폐기한 것과 그 대가](docs/guide.ko.md#폐기한-것과-그-대가)).
 
 ## 무엇이 들어 있나
