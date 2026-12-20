@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 # 이 워크플로는 읽기만 한다. 토큰 권한을 최소로 둔다 — 잡이 따로 늘리지 않는 한
 # 서드파티 액션이 저장소에 쓸 수 없다.
