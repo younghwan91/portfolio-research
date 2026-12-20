@@ -10,6 +10,8 @@
 # 순차 실행이고, 경쟁할 상대가 없다.
 #
 #   nohup sh scripts/run_backtests.sh > ~/data/logs/queue.log 2>&1 &
+#
+# 몇 개만: JOBS="eplan15_0814 eplan50_0814" RESULTS=... sh scripts/run_backtests.sh
 set -u
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,6 +31,13 @@ mkdir -p "$RESULTS" "$LOGS"
 # `configs/README.md`) 사본이 남은 것이다. 저장소 쪽을 쓰려면
 # CONFIGS=$REPO/configs 로 넘긴다.
 CONFIGS=${CONFIGS:-$HOME/data/configs}
+# 대형주 E안(역대 S&P500) 유니버스. 위 UNIVERSE 는 초소형 계열 기본값이다.
+UNIVERSE_SP500=${UNIVERSE_SP500:-$HOME/data/universe_sp500_ever.txt}
+# 고를 작업 이름(공백 구분). 비우면 아래 목록 전부를 순서대로 돈다.
+#
+# 새 결과 디렉터리(RESULTS=...)로 몇 개만 다시 재야 할 때가 있다(#100 재측정).
+# "이미 있으면 건너뜀" 만으로는 그게 안 된다 — 빈 디렉터리면 목록 전부가 돈다.
+JOBS=${JOBS:-}
 
 # 시작 전에 벤치마크를 확인한다. 없으면 여기서 죽어야 한다.
 #
@@ -47,12 +56,25 @@ run() {
     name=$1
     config=$2
     shift 2
+    if [ -n "$JOBS" ]; then
+        case " $JOBS " in
+            *" $name "*) ;;
+            *) return ;;
+        esac
+    fi
     if [ -f "$RESULTS/oos_$name.json" ]; then
         echo "건너뜀 (이미 있음): $name"
         return
     fi
     echo "=== $name 시작 $(date +%H:%M:%S) ==="
-    uv run --project "$REPO" opt-factor optimize \
+    # 최대 RSS 를 로그 끝에 남긴다. 폴드별 로그의 RSS 는 그 순간 값이라
+    # 적재 단계의 정점을 놓친다 (#100: 성능 수정 B-5~B-11 의 메모리 증거).
+    # RUSAGE_CHILDREN 은 기다린 자손 전부를 세므로 `uv run` 아래 python 도 잡힌다.
+    timer=""
+    if [ -x /usr/bin/time ]; then
+        timer="/usr/bin/time -v"
+    fi
+    $timer uv run --project "$REPO" opt-factor optimize \
         --store "$STORE" --config "$config" \
         --space "$CONFIGS/space_small.json" \
         --tickers-file "$UNIVERSE" \
@@ -65,7 +87,7 @@ run() {
     if [ "$status" -ne 0 ]; then
         echo "!!! $name 실패 (종료코드 $status) — $LOGS/opt_$name.log 확인"
     else
-        grep -E "Deflated|OOS Sharpe" "$LOGS/opt_$name.log"
+        grep -E "Deflated|OOS Sharpe|Maximum resident" "$LOGS/opt_$name.log"
     fi
     echo "=== $name 종료 $(date +%H:%M:%S) ==="
 }
@@ -110,4 +132,17 @@ run band_down06_guards "$CONFIGS/strategy_band_down06_guards.json"
 # 달라지므로 추론하지 않고 실제로 돌린다.
 run v2_band16_guards "$CONFIGS/strategy_v2_band16_guards.json"
 run v2_band20_guards "$CONFIGS/strategy_v2_band20_guards.json"
+# 2026-12 재측정 (#100) — 감사 수정 뒤 E안의 공식 성과를 다시 잰다.
+#
+# 두 구간을 따로 잰다. `_0814` 는 게시 수치와 **같은 구간**(데이터 2026-08-14 까지)
+# 이라 차이를 수정 탓으로 돌릴 수 있고, `_full` 은 스토어 끝(2026-09-10)까지다.
+# 설정은 저장소 `configs/` 의 것을 쓴다(CONFIGS=$REPO/configs 로 넘긴다).
+# `--tickers-file` 을 한 번 더 넘기면 argparse 는 마지막 값을 쓴다 — 위 기본
+# 유니버스를 E안의 역대 S&P500 으로 바꾸는 방법이다.
+run eplan15_0814 "$CONFIGS/strategy_lean_timed.json" \
+    --tickers-file "$UNIVERSE_SP500" --end 2026-08-14
+run eplan50_0814 "$CONFIGS/strategy_lean_timed_slip50.json" \
+    --tickers-file "$UNIVERSE_SP500" --end 2026-08-14
+run eplan15_full "$CONFIGS/strategy_lean_timed.json" --tickers-file "$UNIVERSE_SP500"
+run eplan50_full "$CONFIGS/strategy_lean_timed_slip50.json" --tickers-file "$UNIVERSE_SP500"
 echo "전체 완료 $(date +%H:%M:%S)"
