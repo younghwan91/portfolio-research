@@ -77,6 +77,10 @@ def close_to_close_returns(close: pd.DataFrame) -> pd.DataFrame:
     return close / close.ffill().shift(1) - 1.0
 
 
+#: 트레일링 수익률을 쓰지 않는 비중 스킴 — 공분산 창을 만들 필요가 없다.
+RETURN_FREE_SCHEMES = frozenset({"equal", "value"})
+
+
 @dataclass(frozen=True)
 class BacktestConfig:
     """전략 정의 — PO 가 탐색할 수 있는 필드는 `pipeline.BACKTEST_PARAM_KEYS` 다.
@@ -576,7 +580,13 @@ def _weights_for(
     counter: Counter[str] = fallbacks if fallbacks is not None else Counter()
 
     scheme = config.weighting
-    complete = rets.loc[:date, names].tail(config.cov_window).dropna(how="any")
+    if scheme in RETURN_FREE_SCHEMES:
+        complete = pd.DataFrame(columns=names)  # 종목 이름만 쓴다
+    else:
+        # 행을 먼저 자른다 — 종목부터 고르면 리밸런싱마다 그날까지의 이력 전체를 복사한다
+        stop = int(rets.index.searchsorted(date, side="right"))
+        window = rets.iloc[max(0, stop - config.cov_window) : stop]
+        complete = window.loc[:, names].dropna(how="any")
     if scheme in COVARIANCE_SCHEMES and len(complete) < MIN_COV_OBS:
         counter["short_window"] += 1
         scheme = "equal"
@@ -696,12 +706,15 @@ def _drift_segment(
             f"세그먼트 시작 비중 합이 1 이 아니다 (Σw0 = {total!r}) — 현금 비중을 비중으로 "
             "넘기면 첫날 가짜 손실과 레버리지가 생긴다."
         )
-    r = seg_rets[w0.index].fillna(0.0)
-    growth = (1.0 + r).cumprod()
-    value = growth.mul(w0, axis=1).sum(axis=1)  # 포트폴리오 가치 (시작 1.0)
+    # 리밸런싱마다 불리는 작은 배열이라 numpy 로 계산한다. 합은 행 우선 배열에서 낸다 — 더하는
+    # 순서가 달라지면 pandas 의 `sum(axis=1)` 과 마지막 비트가 어긋난다.
+    r = seg_rets[w0.index].to_numpy(dtype=float)
+    growth = np.cumprod(1.0 + np.where(np.isnan(r), 0.0, r), axis=0)
+    totals = np.ascontiguousarray(growth * w0.to_numpy(dtype=float)).sum(axis=1)
+    value = pd.Series(totals, index=seg_rets.index)  # 포트폴리오 가치 (시작 1.0)
 
     port_ret = value.pct_change()
     port_ret.iloc[0] = value.iloc[0] - 1.0
 
-    end_w = growth.iloc[-1] * w0 / value.iloc[-1]
+    end_w = growth[-1] * w0 / value.iloc[-1]
     return port_ret, end_w
