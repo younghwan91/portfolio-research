@@ -23,6 +23,7 @@ from opt_portfolio.factor.data.provider import APIHTTPError, DataProvider, Trans
 from opt_portfolio.factor.data.sec import (
     SecProvider,
     _nearest_quarter_end,
+    build_quarterly,
     download_fsds,
     fsds_quarters,
     sic_sector,
@@ -246,6 +247,29 @@ class TestFundamentals:
         assert q4["fcf"] == q4["ncfo"] + q4["capex"]
         assert q3["dimension"] == "ARQ"
 
+    def test_ytd_difference_uses_one_tag(self, tmp_path: Path) -> None:
+        """Q3 는 세후 매출만, 10-K 는 총매출과 세후 매출을 다 싣는다 — Q4 는 세후끼리 뺀 80 이다."""
+        tax_free = "RevenueFromContractWithCustomerExcludingAssessedTax"
+        sub = pd.DataFrame(
+            [
+                _sub(A_Q3, AAA, "10-Q", "20220930", "Q3", "20221101"),
+                _sub(A_FY, AAA, "10-K", "20221231", "FY", "20230215"),
+            ]
+        )
+        num = pd.DataFrame(
+            [
+                _num(A_Q3, tax_free, "20220930", 3, 240),
+                _num(A_FY, "Revenues", "20221231", 4, 400),
+                _num(A_FY, tax_free, "20221231", 4, 320),
+                _num(A_Q3, "NetIncomeLoss", "20220930", 3, 30),
+                _num(A_FY, "ProfitLoss", "20221231", 4, 50),
+            ]
+        ).astype({"qtrs": float, "value": float})
+        got = build_quarterly(sub, num).set_index("reportperiod")
+        q4 = got.loc[pd.Timestamp("2022-12-31")]
+        assert q4["revenue"] == 80.0
+        assert pd.isna(q4["netinc"])  # 같은 태그가 없으면 결측
+
     def test_gp_is_strict_not_revenue(self, fsds_dir: Path) -> None:
         """매출원가가 없으면 gp 를 revenue 로 채우지 않는다 (§6: GP_A 일치 0.974 → 0.837)."""
         f = _fund(fsds_dir)
@@ -369,7 +393,17 @@ class TestPrices:
         assert list(px["closeunadj"]) == [20.0, 20.0, 10.0, 12.0]
         assert px.loc["2023-06-02", "dividends"] == 0.25
         # 2023-02-15 에 공시된 표지 주식수 110 (2022-10 의 100 이 아니다 — 늦은 공시가 이긴다)
-        assert px.loc["2023-06-06", "mcap"] == 12.0 * 110
+        # 2:1 분할(06-05) 뒤에는 그 주식수가 220 이 된다 — 다음 공시까지 시총이 반토막 나지 않는다
+        assert px.loc["2023-06-02", "mcap"] == 20.0 * 110
+        assert px.loc["2023-06-05", "mcap"] == 10.0 * 220
+        assert px.loc["2023-06-06", "mcap"] == 12.0 * 220
+
+    def test_split_before_the_requested_window_still_counts(self, fsds_dir: Path) -> None:
+        """증분 적재: 분할이 `--since` 보다 앞이고 주식수 기준일보다 뒤면 곱해야 한다."""
+        p = _provider(fsds_dir, {"/chart/AAA": (200, _chart())})
+        px = pd.concat(list(p.prices(since="2023-06-06", tickers=["AAA"])))
+        assert list(px["date"]) == [pd.Timestamp("2023-06-06")]
+        assert list(px["mcap"]) == [12.0 * 220]
 
     def test_missing_prices_warned(self, fsds_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
         p = _provider(fsds_dir, {"/chart/AAA": (200, _chart())})

@@ -57,6 +57,8 @@ SEC_USER_AGENT = "opt-factor-research/0.1 (+https://www.sec.gov/os/accessing-edg
 SEC_REQUEST_INTERVAL_S = 1.0
 #: Yahoo 요청 사이 간격(초).
 YAHOO_REQUEST_INTERVAL_S = 0.5
+#: 가격을 받을 때 시작일보다 앞서 보는 일수 — 최신 공시 주식수의 기준일 뒤 분할을 놓치지 않을 만큼.
+SPLIT_LOOKBACK_DAYS = 400
 #: XBRL 의무화가 소형 보고 기업까지 끝난 시점 — 이보다 이른 분기는 폭이 좁다 (§6.2).
 FUNDAMENTALS_START = "2011-07-01"
 #: 원본 공시 양식. 정정(/A)은 최초 공시 우선 규칙으로 버린다.
@@ -423,7 +425,7 @@ def _shares_sql(tag: str, *, on_period: bool) -> str:
         on_period: True 면 결산일(`ddate == period`) 값만, False 면 공시 안의 모든 날짜(표지).
 
     Returns:
-        cik·period·value 를 내는 SQL.
+        cik·period·value·asof(값의 날짜, YYYYMMDD) 를 내는 SQL.
     """
     date_cond = "AND n.ddate = strftime(s1.period, '%Y%m%d')" if on_period else ""
     return f"""
@@ -436,7 +438,8 @@ def _shares_sql(tag: str, *, on_period: bool) -> str:
             WHERE n.tag = '{tag}' AND n.coreg = '' AND n.uom = 'shares' {date_cond}
             GROUP BY 1, 2, 3
         )
-        SELECT cik, period, arg_max(coalesce(total, by_class), ddate) AS value
+        SELECT cik, period, arg_max(coalesce(total, by_class), ddate) AS value,
+               max(ddate) FILTER (WHERE coalesce(total, by_class) IS NOT NULL) AS asof
         FROM c GROUP BY 1, 2
     """
 
@@ -448,6 +451,8 @@ def build_quarterly(sub: pd.DataFrame, num: pd.DataFrame) -> pd.DataFrame:
     - (cik, period) 마다 가장 이른 원본 공시 하나. 공시일은 `filed`.
     - 그 공시 자신의 기간 값만 쓴다 (`ddate == period`, 연결 총계 — segments·coreg 없음).
     - 플로우: 3개월 값(`qtrs=1`)이 있으면 그것, 없으면 누적(YTD) − 직전 분기 공시의 누적.
+      두 누적은 **같은 태그**여야 한다 — 공시마다 태그를 따로 고르면 총매출에서 세후 매출을
+      빼는 식으로 정의가 섞인다. 양쪽에 다 있는 태그가 없으면 결측으로 둔다.
     - capex 는 Sharadar 부호(음수)로 바꾸고, fcf = ncfo + capex. capex 태그가 없으면 결측 그대로다.
 
     Args:
@@ -492,20 +497,29 @@ def build_quarterly(sub: pd.DataFrame, num: pd.DataFrame) -> pd.DataFrame:
         selects = []
         for field, tags in FLOW_TAGS.items():
             con.execute(f"CREATE TABLE t_{field} AS {_pick_sql('f', tags, 'qtrs BETWEEN 1 AND 4')}")
+            tag_list = ", ".join(f"'{t}'" for t in tags)
+            order = " ".join(f"WHEN '{t}' THEN {i}" for i, t in enumerate(tags))
             # 직전 분기 공시: 같은 cik 의 k-1 분기, 결산일이 75~105일 앞선 것
             con.execute(
                 f"""
                 CREATE TABLE q_{field} AS
-                SELECT b.cik, b.period,
-                  coalesce(d1.value,
-                           yk.value - coalesce(yp.value, CASE WHEN b.k = 1 THEN 0 END)) AS value
+                WITH ytd AS (
+                    SELECT b.cik, b.period, yk.value - yp.value AS value
+                    FROM base b
+                    JOIN f yk ON yk.cik = b.cik AND yk.period = b.period AND yk.qtrs = b.k
+                    JOIN base bp ON bp.cik = b.cik AND bp.k = b.k - 1
+                      AND bp.period BETWEEN b.period - INTERVAL 105 DAY
+                                        AND b.period - INTERVAL 75 DAY
+                    JOIN f yp ON yp.cik = bp.cik AND yp.period = bp.period
+                      AND yp.qtrs = b.k - 1 AND yp.tag = yk.tag
+                    WHERE yk.tag IN ({tag_list})
+                    QUALIFY row_number() OVER (
+                        PARTITION BY b.cik, b.period ORDER BY CASE yk.tag {order} END) = 1
+                )
+                SELECT b.cik, b.period, coalesce(d1.value, ytd.value) AS value
                 FROM base b
                 LEFT JOIN t_{field} d1 ON d1.cik = b.cik AND d1.period = b.period AND d1.qtrs = 1
-                LEFT JOIN t_{field} yk ON yk.cik = b.cik AND yk.period = b.period AND yk.qtrs = b.k
-                LEFT JOIN base bp ON bp.cik = b.cik AND bp.k = b.k - 1
-                  AND bp.period BETWEEN b.period - INTERVAL 105 DAY AND b.period - INTERVAL 75 DAY
-                LEFT JOIN t_{field} yp ON yp.cik = bp.cik AND yp.period = bp.period
-                  AND yp.qtrs = b.k - 1
+                LEFT JOIN ytd ON ytd.cik = b.cik AND ytd.period = b.period
                 """
             )
             selects.append(f"q_{field}.value AS {field}")
@@ -524,7 +538,8 @@ def build_quarterly(sub: pd.DataFrame, num: pd.DataFrame) -> pd.DataFrame:
             f"""
             SELECT base.cik, base.period AS reportperiod, base.filed AS datekey,
                    base.name, base.sic, base.countryba, {", ".join(selects)},
-                   q_cover.value AS shares_cover, q_shares_bs.value AS shares_bs
+                   q_cover.value AS shares_cover, q_shares_bs.value AS shares_bs,
+                   q_cover.asof AS cover_asof
             FROM base {joins} LEFT JOIN q_cover USING (cik, period)
             LEFT JOIN q_shares_bs USING (cik, period)
             """
@@ -577,6 +592,12 @@ def _derive(raw: pd.DataFrame) -> pd.DataFrame:
     out["fcf"] = raw["ncfo"] + out["capex"]
     out["workingcapital"] = raw["assetsc"] - raw["liabilitiesc"]
     out["sharesbas"] = raw["shares_cover"].fillna(raw["shares_bs"])
+    # 주식수가 어느 날의 단위인지 — 그 뒤의 분할은 시총을 낼 때 곱한다(`SecProvider.prices`).
+    # 표지 값은 표지에 적힌 날짜, 대차대조표 값은 공시일이다(결산 뒤 분할은 소급해 적는다).
+    cover_asof = pd.to_datetime(raw["cover_asof"], format="%Y%m%d", errors="coerce")
+    out["shares_asof"] = cover_asof.where(raw["shares_cover"].notna()).fillna(
+        pd.to_datetime(raw["datekey"])
+    )
     return out
 
 
@@ -797,7 +818,9 @@ class SecProvider:
 
         - `close` = Yahoo `adjclose`(분할·배당 수정), `open/high/low/volume` = 분할 수정,
           `closeunadj` = 분할 수정 종가에 그 뒤 분할 비율을 곱해 되돌린 값.
-        - `mcap` = `closeunadj` × 그날까지 **공시된**(datekey ≤ 날짜) 최신 발행주식수.
+        - `mcap` = `closeunadj` × 그날까지 **공시된**(datekey ≤ 날짜) 최신 발행주식수 × 그 주식수의
+          기준일 뒤에 일어난 분할 비율. 가격은 분할일에 바로 바뀌지만 주식수는 다음 공시까지 옛
+          단위라, 곱하지 않으면 10:1 분할 뒤 한 분기 동안 시총이 1/10 이 된다.
         - 가격이 없는 종목(폐지·404)은 건너뛰고 끝에 수를 경고한다 — 생존편향의 원인이다.
 
         Args:
@@ -815,14 +838,20 @@ class SecProvider:
             else pd.Timestamp(FUNDAMENTALS_START) - pd.DateOffset(years=1)
         )
         end = pd.Timestamp.now().normalize() + pd.Timedelta(days=1)
-        shares = frame[["ticker", "datekey", "sharesbas"]].dropna().sort_values("datekey")
+        shares = (
+            frame[["ticker", "datekey", "sharesbas", "shares_asof"]].dropna().sort_values("datekey")
+        )
+        # 주식수 기준일과 start 사이의 분할도 알아야 하므로 앞당겨 받고, 가격은 start 부터만 낸다
+        fetch_from = start - pd.Timedelta(days=SPLIT_LOOKBACK_DAYS)
         missing: list[str] = []
         for i, symbol in enumerate(names):
             if i:
                 self._sleep(YAHOO_REQUEST_INTERVAL_S)
-            chart = self._chart(symbol, start, end)
+            chart = self._chart(symbol, fetch_from, end)
             px = _chart_frame(symbol, chart) if chart else None
-            if px is None or px.empty:
+            if px is not None:
+                px = px[px["date"] >= start].reset_index(drop=True)
+            if chart is None or px is None or px.empty:
                 missing.append(symbol)
                 continue
             sh = shares[shares["ticker"] == symbol]
@@ -831,13 +860,17 @@ class SecProvider:
                 sh = sh.assign(datekey=pd.to_datetime(sh["datekey"]).astype("datetime64[ns]"))
                 px = pd.merge_asof(
                     px.sort_values("date"),
-                    sh[["datekey", "sharesbas"]],
+                    sh[["datekey", "sharesbas", "shares_asof"]],
                     left_on="date",
                     right_on="datekey",
                     direction="backward",
                 )
-                px["mcap"] = px["closeunadj"] * px["sharesbas"]
-                px = px.drop(columns=["datekey", "sharesbas"])
+                splits = _split_ratios(chart)
+                since_asof = _cumulative_split(splits, px["date"]) / _cumulative_split(
+                    splits, px["shares_asof"]
+                )
+                px["mcap"] = px["closeunadj"] * px["sharesbas"] * since_asof
+                px = px.drop(columns=["datekey", "sharesbas", "shares_asof"])
             else:
                 px["mcap"] = np.nan
             yield px
@@ -848,6 +881,28 @@ class SecProvider:
                 len(names),
                 ", ".join(missing[:5]),
             )
+
+
+def _split_ratios(chart: dict[str, Any]) -> pd.Series:
+    """Yahoo chart 의 분할 이벤트 → 날짜순 (분할일 → 비율). 2:1 분할은 2.0 이다."""
+    tz = chart.get("meta", {}).get("exchangeTimezoneName", "America/New_York")
+    ratios: dict[pd.Timestamp, float] = {}
+    for item in chart.get("events", {}).get("splits", {}).values():
+        day = pd.to_datetime(item["date"], unit="s", utc=True).tz_convert(tz).tz_localize(None)
+        ratios[day.normalize()] = float(item["numerator"]) / float(item["denominator"])
+    index = pd.DatetimeIndex(list(ratios))
+    return pd.Series(list(ratios.values()), index=index, dtype=float).sort_index()
+
+
+def _cumulative_split(splits: pd.Series, dates: pd.Series) -> np.ndarray:
+    """날짜마다 그날까지(당일 포함) 일어난 분할 비율의 곱. 날짜가 결측이면 결측이다."""
+    levels = np.concatenate([[1.0], splits.cumprod().to_numpy()])
+    when = pd.to_datetime(dates)
+    pos = splits.index.to_numpy(dtype="datetime64[ns]").searchsorted(
+        when.to_numpy(dtype="datetime64[ns]"), side="right"
+    )
+    out: np.ndarray = np.where(when.isna(), np.nan, levels[pos])
+    return out
 
 
 def _chart_frame(symbol: str, chart: dict[str, Any]) -> pd.DataFrame | None:
@@ -886,10 +941,8 @@ def _chart_frame(symbol: str, chart: dict[str, Any]) -> pd.DataFrame | None:
         px.loc[px["date"] == day.normalize(), "dividends"] = float(item["amount"])
     # 분할 되돌리기: 각 날짜 이후에 일어난 분할 비율의 곱
     factor = pd.Series(1.0, index=px.index)
-    for item in events.get("splits", {}).values():
-        day = pd.to_datetime(item["date"], unit="s", utc=True).tz_convert(tz).tz_localize(None)
-        ratio = float(item["numerator"]) / float(item["denominator"])
-        factor[px["date"] < day.normalize()] *= ratio
+    for day, ratio in _split_ratios(chart).items():
+        factor[px["date"] < day] *= ratio
     px["closeunadj"] = px["close_split"] * factor
     px = px.drop(columns=["close_split"]).dropna(subset=["close"])
     return px.drop_duplicates(["ticker", "date"], keep="last").reset_index(drop=True)

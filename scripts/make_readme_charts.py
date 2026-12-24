@@ -211,12 +211,30 @@ def _spy_daily(index: pd.DatetimeIndex) -> pd.Series:
     return px.pct_change(fill_method=None).reindex(index).fillna(0.0)
 
 
+#: 위험·수익 그림의 팩터 전략 점: (라벨, 수익률 파일, 파란 점인가).
+FACTOR_POINTS: tuple[tuple[str, str, bool], ...] = (
+    ("E안 (시점 기준 편입)", "remeasure-2026-12/oos_eplan_pit_15", True),
+    ("E안 50bps (시점 기준)", "remeasure-2026-12/oos_eplan_pit_50", True),
+    ("E안 (고정 목록 · 선반영, 무효)", "oos_lean_timed_train5", False),
+    ("초소형주 (방어 OFF)", "oos_quantus_train5", False),
+    ("초소형주 (방어 ON)", "oos_cost_guards", False),
+)
+
+
+def cagr_and_drawdown(returns: pd.Series) -> tuple[float, float]:
+    """일별 수익률 → (연복리 수익률 %, 원금 기준 최대낙폭 %). 1년은 252거래일이다."""
+    equity = (1.0 + returns).cumprod()
+    years = len(returns) / 252
+    drawdown = float((equity / equity.cummax().clip(lower=1.0) - 1.0).min())
+    return 100 * (float(equity.iloc[-1]) ** (1 / years) - 1), 100 * drawdown
+
+
 def chart_risk_return(mode: str) -> Path:
     """오늘 잰 전부를 위험·수익 평면에 놓는다.
 
-    점 값(CAGR %, 최대낙폭 %)은 측정치를 코드에 직접 적어 둔 것이다. E안·TAA 는 2026-12-20
-    재측정(#100, #97, 최대낙폭은 원금 기준 — E안 주인공은 시점 기준 편입), 초소형주 두 점은
-    2026-08 측정(퇴역 전략이라 재측정하지 않았다).
+    팩터 전략의 점은 공개한 수익률 파일(`results/`)에서 계산한다(`FACTOR_POINTS`). 값을 적어
+    두었을 때 초소형주(방어 ON) 점이 파일(−12.78% / −99.2%)과 다른 −16.42% / −96.2% 로 남아
+    있었다. SPY·60/40·TAA 는 수익률 파일을 공개하지 않아 2026-12-20 재측정 값(#97)을 적는다.
 
     Args:
         mode: ``"light"`` 또는 ``"dark"``.
@@ -226,11 +244,7 @@ def chart_risk_return(mode: str) -> Path:
     """
     t = THEME[mode]
     pts = [
-        ("E안 (시점 기준 편입)", 8.84, -25.8, True),
-        ("E안 50bps (시점 기준)", 6.27, -28.2, True),
-        ("E안 (고정 목록 · 선반영, 무효)", 19.56, -22.3, False),
-        ("초소형주 (방어 OFF)", 23.74, -23.7, False),
-        ("초소형주 (방어 ON)", -16.42, -96.2, False),
+        *((label, *cagr_and_drawdown(load_daily(f)), blue) for label, f, blue in FACTOR_POINTS),
         ("SPY", 12.38, -41.8, False),
         ("60/40", 8.79, -25.1, False),
         ("VAA-G4", 6.06, -20.9, False),

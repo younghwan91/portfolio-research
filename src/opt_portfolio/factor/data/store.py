@@ -110,6 +110,9 @@ TABLE_KEYS: dict[str, tuple[str, ...]] = {
 #: 0 이라 일관성 검사가 무력하다 — 과거 가격 한 행의 정정이 분할 계수로 오인된다.
 MIN_ADJUSTMENT_OVERLAP = 5
 
+#: 벤더 수정주가의 소수 자릿수 (실측: 2026-08 이후 $20 미만 102,009행 모두 셋째 자리까지).
+PRICE_DECIMALS = 3
+
 #: 경고에 이름을 늘어놓는 최대 티커 수. 나머지는 개수만 적는다.
 _LOG_TICKER_LIMIT = 20
 
@@ -173,6 +176,11 @@ def _expected_columns() -> dict[str, tuple[str, ...]]:
     }
 
 
+def _identifier(values: pd.Series) -> pd.Series:
+    """식별자를 비교할 문자열로 — `199059`·`199059.0`·`"199059"` 를 같게 본다."""
+    return values.astype(str).str.strip().str.removesuffix(".0")
+
+
 def _head(names: Iterable[str]) -> str:
     """경고용 티커 목록 — 앞 `_LOG_TICKER_LIMIT` 개와 나머지 개수.
 
@@ -226,6 +234,10 @@ class PITStore:
         """
         self.path = str(path)
         self.read_only = read_only
+        #: 이 스토어를 연 동안 가격 적재를 보류한 티커와, 이력 첫날부터 다시 받는 중인 티커
+        #: (`reconcile_adjustments`).
+        self._withheld: set[str] = set()
+        self._reloading: set[str] = set()
         if read_only:
             if self.path == ":memory:":
                 raise ValueError("인메모리 스토어는 읽기 전용으로 열 수 없다 — 읽을 내용이 없다")
@@ -678,17 +690,75 @@ class PITStore:
 
         Args:
             incoming: 새로 받은 일별 가격 (ticker·date·close).
-            tol: 비율의 표준편차와 1 로부터의 거리에 쓰는 허용 오차.
+            tol: 계수에 대한 상대 허용 오차. 날짜마다 소수 셋째 자리 반올림 몫을 더한다.
             min_overlap: 계수를 믿기 위한 최소 겹침 일수.
 
         Returns:
             {ticker: factor} — 1 에서 유의하게 벗어난 종목만. 겹침이 없으면 제외.
         """
+        return self._classify_adjustments(incoming, tol, min_overlap)[0]
+
+    def reconcile_adjustments(self, incoming: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+        """저장 이력을 새 수정 기준에 맞추고, 이어 붙이면 안 되는 종목을 덜어 낸다.
+
+        계수를 정하지 못한 종목을 그대로 업서트하면 겹침 구간이 새 값으로 덮여, 경계의 가짜
+        수익률이 영구히 남고 다음 적재는 비율 1 을 보고 조용히 지나간다. 그런 종목은 이번
+        적재에서 뺀다 — 저장된 값이 증거로 남아, 겹침을 늘려 다시 받으면 재조정된다.
+
+        빼는 것은 새 날짜를 이어 붙이는 종목 중 겹침 첫날의 비율이 1 이 아니고 그보다 오래된
+        행이 있을 때뿐이다. 과거 행만 고치는 정정과 이력 전체를 다시 받는 적재는 그대로 넣는다.
+        한 번 뺀 종목은 이 스토어를 연 동안 뒤 청크에서도 뺀다.
+
+        Args:
+            incoming: 새로 받은 일별 가격 청크.
+
+        Returns:
+            (업서트할 행, 재조정한 저장 행 수).
+        """
+        factors, broken, whole = self._classify_adjustments(incoming)
+        # 이력을 처음부터 다시 받는 중이면 앞 청크가 이미 새 기준이다 — 다시 곱하면 안 된다
+        rescaled = self.rescale_prices(
+            {t: f for t, f in factors.items() if t not in self._reloading}
+        )
+        self._withheld |= broken - self._reloading
+        self._reloading |= whole
+        if not self._withheld or incoming.empty:
+            return incoming, rescaled
+        held = incoming["ticker"].astype(str).isin(self._withheld)
+        if held.any():
+            names = sorted(set(incoming.loc[held, "ticker"].astype(str)))
+            logger.warning(
+                "가격 적재 보류 %d종목(%d행): %s — 수정주가 기준이 바뀌었는데 계수를 정할 수 없다. "
+                "더 이른 --since 로 겹침을 %d거래일 이상 늘리거나 전체 이력을 다시 받아라",
+                len(names),
+                int(held.sum()),
+                _head(names),
+                MIN_ADJUSTMENT_OVERLAP,
+            )
+        return incoming.loc[~held], rescaled
+
+    def _classify_adjustments(
+        self,
+        incoming: pd.DataFrame,
+        tol: float = 1e-4,
+        min_overlap: int = MIN_ADJUSTMENT_OVERLAP,
+    ) -> tuple[dict[str, float], set[str], set[str]]:
+        """겹침 비율로 종목을 나눈다 (`detect_adjustment_factors` 의 규칙).
+
+        Args:
+            incoming: 새로 받은 일별 가격 (ticker·date·close).
+            tol: 계수에 대한 상대 허용 오차.
+            min_overlap: 계수를 믿기 위한 최소 겹침 일수.
+
+        Returns:
+            (재조정 계수, 이어 붙이면 경계가 깨지는 종목, 계수 없이 이력의 첫날부터 덮는 종목).
+        """
+        nothing: tuple[dict[str, float], set[str], set[str]] = ({}, set(), set())
         if incoming.empty or "close" not in incoming.columns:
-            return {}
+            return nothing
         new = incoming[["ticker", "date", "close"]].dropna()
         if new.empty:
-            return {}
+            return nothing
         new = new.assign(date=pd.to_datetime(new["date"]))
 
         # 들어온 티커·날짜 범위로 좁힌다 — 전체 스캔은 풀 히스토리에서 감당 안 된다
@@ -701,14 +771,40 @@ class PITStore:
             [*names, new["date"].min().date(), new["date"].max().date()],
         ).fetch_df()
         if stored.empty:
-            return {}
+            return nothing
         stored["date"] = pd.to_datetime(stored["date"])
 
         merged = stored.merge(new, on=["ticker", "date"], suffixes=("_old", "_new"))
         merged = merged[merged["close_old"] > 0]
         if merged.empty:
-            return {}
+            return nothing
         merged["ratio"] = merged["close_new"] / merged["close_old"]
+        # 벤더는 수정주가를 소수 셋째 자리로 반올림한다. $1 짜리 주가에서는 그것만으로 비율이
+        # 0.05% 흔들려, 고정 허용 오차로는 저가주의 분할을 '일관되지 않다' 고 보류했다.
+        rounding = 0.5 * 10.0**-PRICE_DECIMALS
+        merged["slack"] = rounding / merged["close_old"] + (
+            rounding / merged["close_new"].where(merged["close_new"] > 0)
+        ).fillna(0.0)
+        spans = self.conn.execute(
+            f"SELECT ticker, min(date) AS first, max(date) AS last FROM prices "  # noqa: S608
+            f"WHERE close IS NOT NULL AND ticker IN ({placeholders}) GROUP BY ticker",
+            names,
+        ).fetch_df()
+        first_stored = dict(zip(spans["ticker"], pd.to_datetime(spans["first"]), strict=True))
+        last_stored = dict(zip(spans["ticker"], pd.to_datetime(spans["last"]), strict=True))
+        last_new = new.assign(ticker=new["ticker"].astype(str)).groupby("ticker")["date"].max()
+
+        broken: set[str] = set()
+        whole: set[str] = set()
+
+        def undecided(name: str, group: pd.DataFrame) -> None:
+            seam = group.loc[group["date"].idxmin()]
+            if seam["date"] <= first_stored[name]:
+                whole.add(name)
+            elif abs(seam["ratio"] - 1.0) > tol + seam["slack"] and (
+                last_new[name] > last_stored[name]
+            ):
+                broken.add(name)
 
         factors: dict[str, float] = {}
         inconsistent: list[str] = []
@@ -717,17 +813,21 @@ class PITStore:
         for ticker, group in merged.groupby("ticker"):
             ratios = group["ratio"]
             name = str(ticker)
-            if ratios.std(ddof=0) > tol:  # 일관된 배수가 아니면 분할이 아니다
+            factor = float(group["close_new"].sum() / group["close_old"].sum())
+            off = (ratios - factor).abs() > (tol + group["slack"]) * abs(factor)
+            if off.any():  # 일관된 배수가 아니면 분할이 아니다
                 inconsistent.append(f"{name}[{ratios.min():.6g}~{ratios.max():.6g}]")
+                undecided(name, group)
                 continue
-            factor = float(ratios.mean())
             if abs(factor - 1.0) <= tol:
                 continue
             if not (math.isfinite(factor) and factor > 0):
                 invalid.append(f"{name}[{factor:.6g}]")
+                undecided(name, group)
                 continue
             if len(ratios) < min_overlap:
                 thin.append(f"{name}[{len(ratios)}일 ×{factor:.6g}]")
+                undecided(name, group)
                 continue
             factors[name] = factor
 
@@ -753,7 +853,7 @@ class PITStore:
                 len(invalid),
                 _head(invalid),
             )
-        return factors
+        return factors, broken, whole
 
     def rescale_prices(self, factors: dict[str, float]) -> int:
         """저장된 수정주가에 계수를 곱해 재조정 이전 구간을 새 기준에 맞춘다.
@@ -803,12 +903,25 @@ class PITStore:
         메타는 시점 정보가 없는 현재 스냅샷이라, 오래 사는 스토어에서도 섹터 재분류·
         폐지 플래그가 반영돼야 한다. 배치 안 같은 티커는 입력 순서상 첫 행이 남는다.
 
+        `permaticker`(회사 식별자)가 저장된 값과 다르면 티커가 다른 회사에 재사용된 것이다.
+        그 행은 쓰지 않고 경고한다 — 가격·재무가 두 회사를 이어 붙인 상태일 수 있다. 저장된
+        식별자를 덮으면 다음 적재부터는 아무 표시도 남지 않는다.
+
         Args:
             df: 정규화된 티커 메타 프레임.
 
         Returns:
             쓴 행 수 = 삽입 + 기존 행 갱신.
         """
+        reused = self._reused_tickers(df)
+        if reused:
+            logger.warning(
+                "다른 회사에 재사용된 티커 %d개의 메타를 쓰지 않았다: %s — 저장된 가격·재무가 두 "
+                "회사를 이어 붙였을 수 있다. 새 스토어에 다시 적재하라",
+                len(reused),
+                _head(sorted(reused)),
+            )
+            df = df[~df["ticker"].astype(str).isin(reused)]
         return self._upsert(
             "tickers",
             df,
@@ -818,6 +931,21 @@ class PITStore:
             string_fields=True,
             merge_fields=True,
         ).written
+
+    def _reused_tickers(self, df: pd.DataFrame) -> set[str]:
+        """들어온 `permaticker` 가 저장된 값과 다른 티커."""
+        if "permaticker" not in df.columns or "ticker" not in df.columns:
+            return set()
+        stored = self.conn.execute(
+            "SELECT ticker, permaticker FROM tickers WHERE permaticker IS NOT NULL"
+        ).fetch_df()
+        old = dict(zip(stored["ticker"], _identifier(stored["permaticker"]), strict=True))
+        new = df[["ticker", "permaticker"]].dropna()
+        return {
+            str(ticker)
+            for ticker, perma in zip(new["ticker"], _identifier(new["permaticker"]), strict=True)
+            if old.get(str(ticker), perma) != perma
+        }
 
     def _upsert(
         self,

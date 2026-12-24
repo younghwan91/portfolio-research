@@ -29,6 +29,9 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+#: 편입 이력이 평가 끝보다 이만큼 오래되면 경고한다 — 스냅샷이 분기마다 하나라 한 분기 + 여유.
+MEMBERSHIP_MAX_AGE_DAYS = 100
+
 #: 시점 기준 편입 — 그날의 구성종목만.
 POINT_IN_TIME_MEMBERSHIPS = frozenset({"sp500"})
 
@@ -114,6 +117,14 @@ def reconstruct_membership(
 
     snap_dates = sorted(snaps)
     first = snap_dates[0]
+    latest = max([snap_dates[-1], *event_dates])
+    if len(calendar) and (calendar[-1] - latest).days > MEMBERSHIP_MAX_AGE_DAYS:
+        logger.warning(
+            "지수 편입 이력이 %s 에서 끝났는데 평가일은 %s 까지다 — 그 뒤의 편입·편출이 빠진 옛 "
+            "구성을 계속 쓴다. `ingest --tables sp500` 으로 갱신하라",
+            latest.date(),
+            calendar[-1].date(),
+        )
     # 체크포인트: (발효일, 그날부터 유효한 구성). 마지막에 거래일 캘린더로 앞으로 채운다.
     checkpoints: list[tuple[pd.Timestamp, frozenset[str]]] = []
 
