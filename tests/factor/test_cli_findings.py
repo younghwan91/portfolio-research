@@ -272,6 +272,73 @@ class TestConfigAndPipeline:
 # ------------------------------------------------------------------ holdings
 
 
+class TestCommandWiring:
+    """CLI 가 받은 옵션을 계산에 실제로 넘기는지 — 2026-12-24 변이 검사에서 살아남은 자리."""
+
+    @pytest.mark.parametrize("command", ["validate", "report"])
+    def test_factor_ic_uses_the_strategy_universe(
+        self, file_store: Path, tmp_path: Path, monkeypatch, command: str
+    ) -> None:
+        from opt_portfolio.factor.pipeline import FactorPipeline
+
+        scopes: list = []
+        original = FactorPipeline.factor_panel
+
+        def spy(self, spec, dates, config=None):
+            scopes.append(config)
+            return original(self, spec, dates, config)
+
+        monkeypatch.setattr(FactorPipeline, "factor_panel", spy)
+        argv = [command, "--store", str(file_store), "--config", str(_write_config(tmp_path))]
+        assert cli.main([*argv, "--out", str(tmp_path / "out")]) == 0
+        assert scopes and all(c is not None for c in scopes)
+
+    def test_holdings_selects_factors_as_of_the_signal_date(
+        self, file_store: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        from opt_portfolio.factor.pipeline import FactorPipeline
+
+        ends: list = []
+        original = FactorPipeline.selected_scores
+
+        def spy(self, config, train_end, **kw):
+            ends.append(pd.Timestamp(train_end))
+            return original(self, config, train_end, **kw)
+
+        monkeypatch.setattr(FactorPipeline, "selected_scores", spy)
+        config = _write_config(tmp_path, select_top_k=1)
+        argv = ["holdings", "--store", str(file_store), "--config", str(config)]
+        assert cli.main([*argv, "--as-of", "2021-06-30"]) == 0
+        assert ends and all(e <= pd.Timestamp("2021-06-30") for e in ends)
+
+    def test_optimize_passes_its_options(
+        self, file_store: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        import opt_portfolio.factor.optimize.walkforward as walkforward
+
+        seen: dict = {}
+
+        def fake(evaluate, space, calendar, **kwargs):
+            seen.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(walkforward, "run_walk_forward", fake)
+        argv = ["optimize", "--store", str(file_store), "--config", str(_write_config(tmp_path))]
+        argv += ["--space", _space(tmp_path, 1), "--embargo", "37", "--trials", "7"]
+        argv += ["--train-window", "4", "--ensemble", "2", "--min-train-years", "3"]
+        with pytest.raises(SystemExit):
+            cli.main([*argv, "--method", "random", "--objective", "calmar"])
+        assert seen == {
+            "objective": OBJECTIVES["calmar"],
+            "method": "random",
+            "n_trials_per_fold": 7,
+            "min_train_years": 3.0,
+            "embargo_days": 37,
+            "train_window_years": 4.0,
+            "ensemble_k": 2,
+        }
+
+
 class TestHoldingsCommand:
     def test_end_to_end_with_timing_and_current(
         self, file_store: Path, tmp_path: Path, capsys

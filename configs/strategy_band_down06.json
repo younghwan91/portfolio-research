@@ -1,4 +1,5 @@
 {
+  "_note": "방어 장치를 끈 값이다. docs/factor-system/07-experiment-log.md 의 초소형 밴드 실험을 잰 그대로 다시 돌리기 위한 설정이고, 이 조건의 성과는 실현되지 않는다 (CLAUDE.md §1-b).",
   "factors": [
     "PER",
     "PSR",
