@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (2026-12-24 리뷰)
+
+- `opt-portfolio` 와 README 가 아직 등록되지 않은 PyPI 이름(`portfolio-research[vaa]`) 대신 저장소에서 설치하게
+  안내한다. 첫 릴리스(#99) 전에 누가 그 이름을 선점하면 안내를 따른 사용자가 남의 코드를 실행한다.
+- 릴리스 워크플로는 `main` 에 있는 커밋의 태그만 올린다. twine 버전을 고정했다.
+- dependabot PR 은 `develop` 으로 오고, 나온 지 7일 지난 버전만 받는다.
+- 커밋 신원 검사가 범위 오류를 삼키고 0개를 본 채 통과하던 것을 고쳤다.
+- 응답 헤더가 깨졌을 때 `urllib3` 경고에 API 키가 남던 것을 가린다.
+
 ### Added — 절대 규칙을 고정하는 테스트 (2026-12-24 변이 검사)
 
 - 폴드 팩터 선택의 학습 끝, 레짐 IC 지연, 공식 경로의 비용·타이밍·유니버스, CLI 가 넘기는 옵션을 망가뜨려도

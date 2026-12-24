@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import ParamSpec, TypeVar
 
@@ -62,8 +63,9 @@ def _default_get_json(url: str, params: dict) -> dict | list:
     체인을 끊는다. `resp.url` 도 키를 담으므로 쓰지 않는다.
 
     키는 여전히 쿼리스트링으로 간다 (헤더 인증을 벤더가 받는지 실측 기록이 없다, CLAUDE.md §4).
-    루트 로깅을 DEBUG 로 내리면 `urllib3` 가 요청 경로(키 포함)를 DEBUG 로 남기므로, 요청 전에
-    `urllib3` 로거를 INFO 이상으로 묶는다 (`_cap_urllib3_logging`, 리뷰 SH-12).
+    `urllib3` 는 요청 경로(키 포함)를 DEBUG 로, 응답 헤더가 깨지면 전체 URL 을 WARNING 으로 남긴다.
+    요청 전에 `urllib3` 로거를 INFO 이상으로 묶고 남는 기록의 키를 가린다 (`_cap_urllib3_logging`,
+    리뷰 SH-12).
 
     잘못된 URL·스킴처럼 다시 보내도 같은 결과인 요청 오류는 재시도하지 않는다
     (`APIRequestError`). 예전에는 `RequestException` 전부를 일시 오류로 보고 5회 재시도했다.
@@ -108,12 +110,25 @@ def _default_get_json(url: str, params: dict) -> dict | list:
 
 
 def _cap_urllib3_logging() -> None:
-    """`urllib3` 로거의 실효 레벨이 INFO 보다 낮으면 INFO 로 올린다.
+    """`urllib3` 로거의 실효 레벨을 INFO 이상으로 올리고, 남는 기록에서 키를 가린다.
 
     `urllib3.connectionpool` 은 요청마다 쿼리스트링이 붙은 경로를 DEBUG 로 남긴다. 키가
     쿼리스트링에 있으므로, 사용자가 루트 로깅을 DEBUG 로 내리면 키가 로그 파일·Airflow
-    로그로 샌다. 그 레코드만 막고 INFO 이상(경고·오류)은 그대로 둔다.
+    로그로 샌다. INFO 이상(경고·오류)은 남기되 `api_key=` 값을 가린다 — `urllib3.connection` 은
+    응답 헤더를 못 읽으면 전체 URL 을 WARNING 으로 남긴다. 필터는 하위 로거로 이어지지 않으므로
+    URL 을 남기는 두 로거에 직접 건다.
     """
     urllib3_logger = logging.getLogger("urllib3")
     if urllib3_logger.getEffectiveLevel() < logging.INFO:
         urllib3_logger.setLevel(logging.INFO)
+    for name in ("urllib3.connection", "urllib3.connectionpool"):
+        logging.getLogger(name).addFilter(_redact_api_key)  # 같은 필터는 한 번만 걸린다
+
+
+def _redact_api_key(record: logging.LogRecord) -> bool:
+    """로그 레코드의 `api_key=` 값을 `***` 로 바꾼다. 레코드는 항상 남긴다."""
+    message = record.getMessage()
+    if "api_key=" in message:
+        record.msg = re.sub(r"api_key=[^&\s)'\"]*", "api_key=***", message)
+        record.args = ()
+    return True

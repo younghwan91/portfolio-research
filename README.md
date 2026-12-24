@@ -53,7 +53,7 @@ uv run python scripts/strategy_search_cost.py        # reproduce DSR/PBO from re
 
 Once the first PyPI release is out (tracked in [#99](https://github.com/younghwan91/portfolio-research/issues/99) — not published yet), the CLI installs without a clone: `uv tool install portfolio-research`, or one-off `uvx --from portfolio-research opt-factor --help`. Until then, install from the repo: `uv tool install git+https://github.com/younghwan91/portfolio-research`.
 
-The original VAA interactive menu (`opt-portfolio`, free yfinance data) needs the optional `vaa` extra, which a plain install leaves out to stay light: `uv tool install "portfolio-research[vaa]"`, or `make run` in a clone. Full-history Sharadar `ingest`, `optimize` (5–12 GB RAM, run one at a time), and `holdings` commands — plus JSON fields and environment variables — are in [Usage](docs/guide.md#usage) and [Configuration](docs/guide.md#configuration).
+The original VAA interactive menu (`opt-portfolio`, free yfinance data) needs the optional `vaa` extra, which a plain install leaves out to stay light: `uv tool install "portfolio-research[vaa] @ git+https://github.com/younghwan91/portfolio-research"`, or `make run` in a clone. Full-history Sharadar `ingest`, `optimize` (5–12 GB RAM, run one at a time), and `holdings` commands — plus JSON fields and environment variables — are in [Usage](docs/guide.md#usage) and [Configuration](docs/guide.md#configuration).
 
 ## Results
 

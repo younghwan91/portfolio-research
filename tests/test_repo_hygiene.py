@@ -8,7 +8,11 @@ Makefile. These tests read the files as text, so they run without network or git
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -79,6 +83,59 @@ def test_dependabot_auto_merge_gates_on_pr_author() -> None:
     code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
     assert "github.actor" not in code
     assert "github.event.pull_request.user.login == 'dependabot[bot]'" in code
+
+
+def _identity_script(sha: str, before: str) -> str:
+    """commit-identity.yml 의 셸 블록에 push 이벤트 값을 채운 것."""
+    text = (ROOT / ".github" / "workflows" / "commit-identity.yml").read_text(encoding="utf-8")
+    body = textwrap.dedent(text.split("        run: |\n", 1)[1])
+    values = {"github.event_name": "push", "github.ref_type": "branch", "github.sha": sha}
+    values["github.event.before"] = before
+    return re.sub(r"\$\{\{ (.+?) \}\}", lambda m: values.get(m.group(1), ""), body)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash 가 없다")
+@pytest.mark.parametrize(("email", "code"), [("me@example.com", 0), ("work@corp.test", 1)])
+def test_identity_guard_sees_every_commit_of_a_new_repo(
+    tmp_path: Path, email: str, code: int
+) -> None:
+    """새 브랜치의 가장 오래된 커밋이 루트면 옛 구현은 0개를 보고 통과했다."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    env |= {"ALLOWED_EMAILS": "me@example.com", "LC_ALL": "C.UTF-8"}
+    who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "x"),)}
+    who |= {"GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=tmp_path, env=env | who, check=True, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    git("init", "-q")
+    for message in ("one", "two"):
+        git("commit", "-q", "--allow-empty", "-m", message)
+    script = _identity_script(git("rev-parse", "HEAD"), "0" * 40)
+    done = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True)
+    assert done.returncode == code, done.stdout.decode() + done.stderr.decode()
+    assert done.stdout.decode().count("::error::") == (4 if code else 0)  # 커밋 2개 × 작성자·커미터
+
+
+def test_identity_guard_does_not_swallow_git_errors() -> None:
+    text = (ROOT / ".github" / "workflows" / "commit-identity.yml").read_text(encoding="utf-8")
+    assert not re.search(r"git log[^\n]*(\|\| true|2>/dev/null)", text)
+
+
+def test_release_only_publishes_commits_on_main() -> None:
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in text
+    assert "fetch-depth: 0" in text
+
+
+def test_dependabot_targets_develop_and_waits() -> None:
+    text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    entries = text.count("- package-ecosystem:")
+    assert entries == text.count('target-branch: "develop"') == text.count("default-days: 7")
 
 
 # --- 3-C: docs/factor-system/00-overview.md §9 ---------------------------------------------

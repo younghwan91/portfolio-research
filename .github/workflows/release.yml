@@ -26,6 +26,17 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # main 은 PR 로만 바뀌고 필수 검사를 통과한 커밋만 받는다. 다른 커밋에 태그를 달면 검사하지
+      # 않은 코드가 PyPI 로 나가고, 올라간 버전 번호는 다시 쓸 수 없다.
+      - name: Check the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on main" >&2
+            exit 1
+          fi
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -46,7 +57,7 @@ jobs:
         run: uv build
 
       - name: Check package metadata (twine)
-        run: uvx twine check --strict dist/*.whl dist/*.tar.gz
+        run: uvx twine@7.0.0 check --strict dist/*.whl dist/*.tar.gz
 
       - name: Install wheel in a clean venv and start console scripts
         run: sh scripts/check_wheel.sh dist

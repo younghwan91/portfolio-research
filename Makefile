@@ -43,7 +43,7 @@ typecheck:
 build:
 	rm -rf dist/
 	uv build
-	uvx twine check --strict dist/*.whl dist/*.tar.gz
+	uvx twine@7.0.0 check --strict dist/*.whl dist/*.tar.gz
 	sh scripts/check_wheel.sh dist
 
 # README Quick start 블록 그대로(저장소 URL 만 이 체크아웃으로) — CI first-user 잡과 같다
