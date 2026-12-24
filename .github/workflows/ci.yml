@@ -22,6 +22,7 @@ concurrency:
 # 다시 잠그지 않고 실패한다. CI 가 잠금 파일에 없는 버전으로 통과하는 일을 막는다.
 #
 # `make ci` 가 이 잡들을 로컬에서 같은 순서로 돈다. 여기를 고치면 Makefile 도 고친다.
+# 여기는 모두 uv.lock 버전으로 돈다 — 허용 범위의 양 끝은 dependency-range.yml 이 본다.
 jobs:
   # 로컬 pre-commit 훅은 `git clone` 한 순간 사라진다 — 실제로 이 저장소가
   # 그렇게 잃었고, 비공개 전략 설정 차단 룰이 몇 달간 꺼진 채로 있었다.

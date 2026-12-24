@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
+import numpy as np
 import pandas as pd
 
 logger = logging.getLogger(__name__)
@@ -167,9 +168,8 @@ def reconstruct_membership(
     )
     checkpoints.sort(key=lambda c: c[0])
     idx = pd.DatetimeIndex([max(d, calendar[0]) if len(calendar) else d for d, _ in checkpoints])
-    rows = pd.DataFrame(False, index=range(len(checkpoints)), columns=columns)
     col_pos = {t: i for i, t in enumerate(columns)}
-    values = rows.to_numpy()
+    values = np.zeros((len(checkpoints), len(columns)), dtype=bool)
     for i, (_, members) in enumerate(checkpoints):
         hits = [col_pos[t] for t in members if t in col_pos]
         values[i, hits] = True

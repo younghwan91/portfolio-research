@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 백테스트의 리밸런싱마다 그날까지의 수익률 이력 전체를 복사하던 것과 팩터 중립화가 날짜마다 pandas 프레임을
   만들던 것을 없앴다. 백테스트 결과는 일곱 비중 방식 모두에서 바이트 단위로 같다.
 
+### Packaging (2026-12-25 리뷰)
+
+- **pandas 3 에서 기본 유니버스(시점 기준 S&P 500)를 만들 때 죽던 것**을 고쳤다(`assignment destination is
+  read-only`). 새로 설치하면 pandas 3 이 깔리는데 CI 는 잠긴 2.3 으로만 돌아 드러나지 않았다.
+- `pandas` 하한을 2.2.0 으로 올렸다. 2.0·2.1 은 설치되지만 `opt-factor demo` 부터 `Invalid frequency: QE` 로 죽었다.
+  CI 가 PR 마다 하한 버전으로, 머지 뒤와 매주 최신 버전으로 전체 테스트를 돈다.
+- wheel 에 `py.typed` 를 넣어 패키지를 import 하는 쪽에서도 타입 힌트가 쓰인다. sdist 에서 단독으로 돌지 않는 테스트와
+  내부 문서를 뺐다.
+
 ### Docs (2026-12-24 리뷰)
 
 - 적재 안내대로 하면 생존편향 스토어가 만들어지고 `optimize` 가 SPY·`sp500` 이 없어 멈추던 것을 고쳤다

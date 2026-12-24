@@ -44,6 +44,11 @@ bin=$tmp/venv/bin
 cd "$tmp"
 "$bin/opt-factor" --help >/dev/null
 "$bin/opt-factor-tui" --help >/dev/null
+# 타입 힌트 표시 파일이 빠지면 패키지를 import 하는 쪽의 mypy 가 타입을 전부 무시한다.
+if ! "$bin/python" -c "import importlib.resources as r, sys; sys.exit(not (r.files('opt_portfolio') / 'py.typed').is_file())"; then
+    echo "wheel 에 py.typed 가 없다" >&2
+    exit 1
+fi
 for mod in yfinance matplotlib; do
     if "$bin/python" -c "import $mod" 2>/dev/null; then
         echo "기본 설치에 $mod 가 들어 있다 — vaa extra 로만 와야 한다" >&2
