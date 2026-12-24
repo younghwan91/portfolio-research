@@ -47,21 +47,21 @@ class TestCurrentHoldings:
     def test_picks_top_n_by_score(self, scores_and_prices) -> None:
         scores, close = scores_and_prices
 
-        held = current_holdings(scores, close, n_stocks=3)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=3))
 
         assert list(held.index) == ["T09", "T08", "T07"], "스코어 상위가 아니다"
 
     def test_weights_sum_to_one(self, scores_and_prices) -> None:
         scores, close = scores_and_prices
 
-        held = current_holdings(scores, close, n_stocks=5)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=5))
 
         assert held["weight"].sum() == pytest.approx(1.0)
 
     def test_equal_weighting_is_equal(self, scores_and_prices) -> None:
         scores, close = scores_and_prices
 
-        held = current_holdings(scores, close, n_stocks=4, weighting="equal")
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=4, weighting="equal"))
 
         assert held["weight"].std() == pytest.approx(0.0, abs=1e-12)
 
@@ -71,7 +71,7 @@ class TestCurrentHoldings:
         mask = pd.DataFrame(True, index=scores.index, columns=scores.columns)
         mask.loc[:, "T09"] = False
 
-        held = current_holdings(scores, close, n_stocks=3, universe=mask)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=3), universe=mask)
 
         assert "T09" not in held.index
 
@@ -131,7 +131,7 @@ class TestSignalDate:
         scores, close = scores_and_prices
 
         with pytest.raises(ValueError, match="이르다"):
-            current_holdings(scores, close, n_stocks=3, as_of="1990-01-01")
+            current_holdings(scores, close, config=BacktestConfig(n_stocks=3), as_of="1990-01-01")
 
     def test_resolve_picks_latest_signal_on_or_before(self) -> None:
         dates = pd.DatetimeIndex(["2024-01-31", "2024-02-29", "2024-03-29"])
@@ -150,7 +150,9 @@ class TestSignalDate:
         mask = pd.DataFrame(True, index=close.index, columns=close.columns)
         mask.loc[mask.index > pd.Timestamp("2024-04-30"), "T09"] = False
 
-        held = current_holdings(scores, close, n_stocks=3, universe=mask, as_of="2024-05-15")
+        held = current_holdings(
+            scores, close, config=BacktestConfig(n_stocks=3), universe=mask, as_of="2024-05-15"
+        )
 
         assert list(held.index) == ["T09", "T08", "T07"]
 
@@ -162,20 +164,22 @@ class TestGuards:
         late = pd.DataFrame(True, index=[pd.Timestamp("2030-01-01")], columns=scores.columns)
 
         with pytest.raises(ValueError, match="HD-3"):
-            current_holdings(scores, close, n_stocks=3, universe=late)
+            current_holdings(scores, close, config=BacktestConfig(n_stocks=3), universe=late)
 
     def test_empty_universe_raises(self, scores_and_prices) -> None:
         scores, close = scores_and_prices
 
         with pytest.raises(ValueError, match="HD-3"):
-            current_holdings(scores, close, n_stocks=3, universe=pd.DataFrame())
+            current_holdings(
+                scores, close, config=BacktestConfig(n_stocks=3), universe=pd.DataFrame()
+            )
 
     def test_price_is_unadjusted_close_when_given(self, scores_and_prices) -> None:
         """HD-4: 주문 수량에 쓰는 price 는 수정 전 종가다."""
         scores, close = scores_and_prices
         unadj = close * 3.0
 
-        held = current_holdings(scores, close, n_stocks=3, close_unadj=unadj)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=3), close_unadj=unadj)
 
         assert (held["price"] == 300.0).all()
 

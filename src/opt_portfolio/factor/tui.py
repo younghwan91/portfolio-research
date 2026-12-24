@@ -221,14 +221,11 @@ def show_store(session: Session) -> None:
     Args:
         session: 스토어 경로를 담은 세션. 스토어가 없으면 `_open_existing` 이 종료를 요청한다.
     """
-    # CLI 와 같은 가드(_open_existing)를 쓴다 — 없는 경로에 빈 스토어를 만들어
-    # "데이터가 없다"를 "데이터가 비었다"로 보여주지 않고, 읽기 전용으로 열어
-    # 쓰기 권한이 없는 정본 스토어도 읽는다 (리뷰 TUI-2).
-    from opt_portfolio.factor.cli import _open_existing
+    # `status` 를 그대로 부른다 — 따로 구현했을 때 생존편향 경고가 이 화면에서만 빠졌다.
+    from opt_portfolio.factor import cli
 
-    with _open_existing(session.store) as store:
-        print()
-        print(store.coverage().to_string(index=False))
+    print()
+    cli.cmd_status(argparse.Namespace(store=session.store))
 
 
 MENU = """

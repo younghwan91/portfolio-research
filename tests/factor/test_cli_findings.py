@@ -128,6 +128,11 @@ class TestIngest:
         """CLI-10: 공백·대소문자·중복을 정리한다."""
         assert cli._parse_tables(" SF1, sep ,sf1") == ["sf1", "sep"]
 
+    def test_empty_tables_never_means_everything(self) -> None:
+        """빈 셸 변수가 `--tables ""` 로 들어왔을 때 sec 만 전부 적재했다."""
+        with pytest.raises(SystemExit, match="비었습니다"):
+            cli._parse_tables("", cli._SEC_TABLES, cli._SEC_TABLES)
+
     def test_unknown_table_fails_before_any_load(self, tmp_path: Path, monkeypatch) -> None:
         """CLI-10: 모르는 이름은 적재 전에 거부한다 — sf1 을 적재한 뒤 죽지 않는다."""
         import opt_portfolio.factor.data.sharadar as sharadar

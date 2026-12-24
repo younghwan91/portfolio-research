@@ -23,7 +23,7 @@ def test_demo_runs_end_to_end_and_writes_report(
     assert out.count(SYNTHETIC_BANNER) >= 2
     html = report.read_text(encoding="utf-8")
     assert f"<title>{SYNTHETIC_BANNER}" in html
-    assert (tmp_path / "oos_returns.csv").exists()
+    assert (tmp_path / "oos_returns.json").exists()
     assert "Deflated Sharpe" in out
 
 

@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import replace
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -105,21 +103,6 @@ def exposure_at(exposure: pd.Series | None, date: pd.Timestamp) -> float:
     return float(upto.iloc[-1])
 
 
-def _backtest_config(config: BacktestConfig | None, **overrides: Any) -> BacktestConfig:
-    """기준 설정에 None 이 아닌 키워드만 덮어쓴다.
-
-    Args:
-        config: 기준 설정. None 이면 `BacktestConfig()` 기본값.
-        **overrides: 덮어쓸 필드 (None 은 무시).
-
-    Returns:
-        조립된 `BacktestConfig`.
-    """
-    base = config if config is not None else BacktestConfig()
-    changes = {k: v for k, v in overrides.items() if v is not None}
-    return replace(base, **changes) if changes else base
-
-
 def validate_target_weights(weights: pd.Series) -> None:
     """목표 비중이 유한하고 합이 1 인지 확인한다 (HD-6).
 
@@ -146,11 +129,7 @@ def current_holdings(
     scores: pd.DataFrame,
     close: pd.DataFrame,
     *,
-    config: BacktestConfig | None = None,
-    n_stocks: int | None = None,
-    weighting: str | None = None,
-    max_weight: float | None = None,
-    cov_window: int | None = None,
+    config: BacktestConfig,
     universe: pd.DataFrame | None = None,
     market_caps: pd.DataFrame | None = None,
     sectors: pd.Series | None = None,
@@ -168,11 +147,7 @@ def current_holdings(
         scores: (신호일 × ticker) 합성 스코어 패널. 클수록 좋음.
         close: (date × ticker) 일별 수정 종가 — 선정(거래 가능)·공분산에 쓴다.
         config: 백테스트 설정 (종목 수·비중 스킴·상한·밴드·MVO/BL 파라미터).
-            None 이면 `BacktestConfig()`.
-        n_stocks: `config.n_stocks` 덮어쓰기 (None 이면 그대로).
-        weighting: `config.weighting` 덮어쓰기.
-        max_weight: `config.max_weight` 덮어쓰기.
-        cov_window: `config.cov_window` 덮어쓰기.
+            기본값이 없다 — 빠뜨리면 백테스트와 다른 규칙의 매수 목록이 나온다.
         universe: (date × ticker) 불리언 편입 마스크. None 이면 필터 없음.
         market_caps: (date × ticker) 시총 패널. 엔진처럼 신호일 행을 쓴다 — 마지막
             행을 쓰면 과거 `as_of` 에 미래 시총이 들어간다 (A 1-7(e)).
@@ -193,13 +168,6 @@ def current_holdings(
             비었거나 신호일 이전 행이 없을 때 (HD-3 — 필터 없이 고르지 않는다),
             목표 비중이 유한하지 않거나 합이 1 이 아닐 때 (HD-6).
     """
-    bt = _backtest_config(
-        config,
-        n_stocks=n_stocks,
-        weighting=weighting,
-        max_weight=max_weight,
-        cov_window=cov_window,
-    )
     signal_date = resolve_signal_date(pd.DatetimeIndex(scores.index), as_of)
     t_pos = int(close.index.searchsorted(signal_date, side="right")) - 1
     if t_pos < 0:
@@ -227,12 +195,12 @@ def current_holdings(
     # 엔진(`run_backtest`)과 같은 후보 풀 — n 만 뽑으면 밴드 안 보유 종목이 잘린다.
     # 풀 크기와 밴드 폭은 같은 반올림 규칙(`band_rank`)이다 (EN-9: `int()` 내림이면
     # n=9, ×1.5 에서 풀 13·밴드 14 라 밴드 안 14위 보유 종목이 풀에서 잘렸다).
-    pool_size = max(bt.n_stocks, band_rank(bt.n_stocks, bt.hold_multiple))
+    pool_size = max(config.n_stocks, band_rank(config.n_stocks, config.hold_multiple))
     pool = _select(latest, close, mask, trade_date, pool_size)
     if pool.empty:
         return pd.DataFrame(columns=list(HOLDINGS_COLUMNS))
     incumbents = pd.Index([] if held is None else [str(t) for t in held])
-    selected = select_with_band(pool, incumbents, bt.n_stocks, bt.hold_multiple)
+    selected = select_with_band(pool, incumbents, config.n_stocks, config.hold_multiple)
     names = selected.index
 
     # 엔진은 전 구간 `close_to_close_returns(close)` 에서 신호일까지 꼬리 cov_window
@@ -241,7 +209,7 @@ def current_holdings(
     # 공분산 퇴화(DegenerateCovarianceError)·짧은 창의 동일가중 폴백은 `_weights_for`
     # 안에서 엔진과 같이 일어난다.
     rets = close_to_close_returns(close.loc[:trade_date, names])
-    weights = _weights_for(selected, rets, market_caps, trade_date, bt, sectors).reindex(names)
+    weights = _weights_for(selected, rets, market_caps, trade_date, config, sectors).reindex(names)
     validate_target_weights(weights)
 
     prices = close if close_unadj is None else close_unadj

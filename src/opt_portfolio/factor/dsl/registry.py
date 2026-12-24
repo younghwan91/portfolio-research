@@ -283,30 +283,6 @@ class FactorRegistry:
         """
         return [s for s in self._specs.values() if s.category == category]
 
-    def available(self, subscribed: Iterable[str]) -> list[FactorSpec]:
-        """구독 중인 데이터셋만으로 계산 가능한 팩터.
-
-        빠지는 팩터가 있으면 개수와 앞 10개 이름을 경고 로그로 남긴다.
-
-        Args:
-            subscribed: 구독 중인 데이터셋 이름들.
-
-        Returns:
-            `requires` 가 subscribed 의 부분집합인 FactorSpec 리스트(등록 순서).
-        """
-        have = frozenset(subscribed)
-        usable: list[FactorSpec] = []
-        skipped: list[FactorSpec] = []
-        for spec in self._specs.values():
-            (usable if spec.requires <= have else skipped).append(spec)
-        if skipped:
-            logger.warning(
-                "미구독 데이터셋 의존으로 %d개 팩터를 비활성화합니다: %s",
-                len(skipped),
-                ", ".join(sorted(s.name for s in skipped)[:10]),
-            )
-        return usable
-
     def __len__(self) -> int:
         """등록된 팩터 수.
 

@@ -59,7 +59,6 @@ VAA 원본 대화형 메뉴(`opt-portfolio`, 무료 yfinance 데이터)는 선�
 
 > **지금 관문을 통과하는 전략은 없습니다.** 2026년 12월 재측정([#100](https://github.com/younghwan91/portfolio-research/issues/100))에서 운용 후보의 유니버스가 미래 정보를 쓰고 있었다는 사실을 확인했습니다. 고정 목록 `universe_sp500_ever.txt`에는 S&P 500에 **한 번이라도** 편입된 종목이 모두 들어 있어서, 종목이 지수에 편입되기 몇 년 전부터 후보가 되었습니다. 날짜마다 그 시점의 편입 여부로 다시 재면 대형주 E안은 SPY에 뒤지고 두 관문을 모두 통과하지 못합니다. 이 결과를 보고 튜닝하지 않았으며, 설정은 기록으로 그대로 남깁니다.
 
-<!-- PERFORMANCE:START -->
 
 *walk-forward 검증 구간 · 2002-12-31 – 2026-08-14 (23.6년) · 감사 수정을 반영해 2026-12-20 재측정*
 
@@ -82,7 +81,6 @@ VAA 원본 대화형 메뉴(`opt-portfolio`, 무료 yfinance 데이터)는 선�
 
 PBO는 판정할 수 없습니다. 35개 구성 가운데 이번 재측정 실행은 하나뿐이고, 나머지 34개는 감사 전 산출물입니다. 그중 29개에는 #86에서 고친 '폴드가 현금으로 시작하는' 결함이 남아 있습니다. 게다가 값이 순위 기준, 블록 수, 주기에 따라 0.115에서 0.66까지 움직입니다. `uv run python scripts/strategy_search_cost.py`를 실행하면 `results/oos/`만으로 모든 변형을 출력합니다.
 
-<!-- PERFORMANCE:END -->
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) `results/oos/`만 읽어 누적수익·낙폭·DSR/PBO를 브라우저에서 그립니다: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (설치·키 불필요). 전략 탐색 산출물 35개를 읽으므로 노트북의 E안은 무효가 된 고정 목록 실행입니다.
 
