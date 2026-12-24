@@ -180,17 +180,10 @@ class TestInverseVol:
         out = inverse_vol(self._rets(a=1.0, b=2.0, c=0.0))
         assert out.tolist() == pytest.approx([1 / 2.25, 0.5 / 2.25, 0.75 / 2.25])
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "factor/portfolio/weights.py:109 — when every asset has zero volatility the "
-            "fill value is NaN too and the scheme returns all-NaN weights"
-        ),
-    )
-    def test_all_zero_vol_gives_valid_weights(self) -> None:
-        out = inverse_vol(self._rets(a=0.0, b=0.0))
-        assert not out.isna().any()
-        assert out.sum() == pytest.approx(1.0)
+    def test_all_zero_vol_is_left_undefined(self) -> None:
+        # 전 종목 σ=0 은 데이터 이상이다. 그럴듯한 비중으로 바꾸지 않고 NaN 으로 두면
+        # compute_weights 가 예외로 알린다 (WT-7, test_all_zero_vol_inverse_vol_is_not_silent_cash).
+        assert inverse_vol(self._rets(a=0.0, b=0.0)).isna().all()
 
 
 class TestComputeWeights:

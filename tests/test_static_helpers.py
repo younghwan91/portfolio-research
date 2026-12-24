@@ -51,7 +51,7 @@ class TestValidateTickerEdges:
         assert validate_ticker("  abcde\t") is True
 
     @pytest.mark.xfail(
-        strict=False,
+        strict=True,
         reason="utils/helpers.py:38 — str.isalpha() accepts non-ASCII letters such as '삼성'",
     )
     def test_non_ascii_letters_rejected(self) -> None:
@@ -77,7 +77,7 @@ class TestAnnualizeReturnEdges:
         assert annualize_return(0.0, 7.0) == 0.0
 
     @pytest.mark.xfail(
-        strict=False,
+        strict=True,
         reason=(
             "utils/helpers.py:70 — a total return below -100% makes the base negative, "
             "(base)**(1/years) is complex and float() fails with an opaque TypeError"

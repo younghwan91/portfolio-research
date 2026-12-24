@@ -1273,17 +1273,23 @@ class PITStore:
             index="calendardate", columns="ticker", values="datekey", aggfunc="min"
         )
         # 분기 연산(ttm·yoy)은 "현재 행의 공시일 = 창 안의 가장 늦은 공시일" 을 전제로 한다
-        # (`dsl.expr.Panel`). 앞 분기가 뒤늦게 공시되면 전제가 깨져 공시 전 값이 TTM 에 들어간다.
-        # 뒤 분기의 가용일을 앞 분기 공시일까지 미뤄 전제를 여기서 보장한다(보수적인 쪽).
-        ordered = avail.cummax()
-        late = int((ordered > avail).to_numpy().sum())
-        if late:
+        # (`dsl.expr.Panel`). 앞 분기가 뒤 분기보다 늦게 공시되면 공시 전 값이 TTM 에 들어가고,
+        # 최신값 승격은 옛 분기로 되돌아간다. 그런 분기는 빼서 전제를 보장한다 — 그 분기가 든
+        # TTM 은 NaN 이 되고 나머지 분기의 가용일은 그대로다.
+        late = avail > avail[::-1].cummin()[::-1]
+        n_late = int(late.to_numpy().sum())
+        if n_late:
             logger.warning(
-                "%s: 앞 분기보다 먼저 공시된 분기 %d칸 — 가용일을 앞 분기 공시일로 미룬다",
+                "%s: 뒤 분기보다 늦게 공시된 분기 %d칸을 뺀다 — 공시 순서가 뒤바뀌면 PIT 가 깨진다",
                 table,
-                late,
+                n_late,
             )
-        return frames, ordered.where(avail.notna())
+            avail = avail.mask(late)
+            frames = {
+                f: p.mask(late.reindex(index=p.index, columns=p.columns, fill_value=False))
+                for f, p in frames.items()
+            }
+        return frames, avail
 
     def _load_prices(
         self,

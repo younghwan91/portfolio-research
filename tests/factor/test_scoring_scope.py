@@ -82,10 +82,14 @@ class TestIneligibleNamesDoNotMoveScores:
         pd.testing.assert_frame_equal(wide[MEMBERS], narrow[MEMBERS])
         assert wide[FUTURE].isna().all().all()
 
-    def test_universes_do_not_share_cached_scores(self) -> None:
+    @pytest.mark.parametrize("path", ["scores", "regime_scores", "selected_scores"])
+    def test_universes_do_not_share_cached_scores(self, path: str) -> None:
         pipe = FactorPipeline(_ctx(MEMBERS + FUTURE))
-        members_only = pipe.scores(_config("sp500"))
-        everyone = pipe.scores(_config(None))
+        extra = {"train_end": DAYS[-1]} if path == "selected_scores" else {}
+        members_only = getattr(pipe, path)(_config("sp500", select_top_k=1), **extra)
+        everyone = getattr(pipe, path)(_config(None, select_top_k=1), **extra)
+        if path == "selected_scores":  # 고른 팩터가 우연히 같아도 선택은 따로 해야 한다
+            assert len(pipe._selection_cache) == 2
 
         assert members_only[FUTURE].isna().all().all()
         assert everyone[FUTURE].notna().any().all()
@@ -136,24 +140,25 @@ class TestEvidenceCountsValidMonths:
         pd.testing.assert_frame_equal(conditional[MEMBERS], equal[MEMBERS])
 
 
-def test_late_quarter_delays_the_quarters_after_it(caplog: pytest.LogCaptureFixture) -> None:
-    """3분기가 4분기보다 늦게 공시되면, 그때까지 3분기를 포함한 TTM 은 존재할 수 없다."""
-    quarters = pd.to_datetime(["2019-03-31", "2019-06-30", "2019-09-30", "2019-12-31"])
+def test_quarter_filed_after_a_later_one_is_dropped(caplog: pytest.LogCaptureFixture) -> None:
+    """3분기가 4분기보다 늦게 공시되면 뺀다 — TTM 에 공시 전 값이 들어가지 않고, 뒤 분기는 그대로 쓴다."""
+    quarters = pd.to_datetime(["2019-06-30", "2019-09-30", "2019-12-31", "2020-03-31"])
+    filed = pd.to_datetime(["2019-08-01", "2020-06-15", "2020-03-01", "2020-05-01"])
     rows = pd.DataFrame(
         {
             "ticker": "AAA",
             "calendardate": quarters,
-            "datekey": pd.to_datetime(["2019-05-01", "2019-08-01", "2020-06-15", "2020-03-01"]),
-            "revenue": [100.0, 110.0, 120.0, 130.0],
+            "datekey": filed,
+            "revenue": [110.0, 120.0, 130.0, 140.0],
         }
     )
     with PITStore(":memory:") as store:
         store.upsert_fundamentals(rows)
         with caplog.at_level(logging.WARNING):
-            frames, avail = store._load_quarterly("fundamentals", ("revenue",), None, None)
+            frames, avail = store._load_quarterly("fundamentals", ["revenue"], None)
 
     assert avail is not None
-    assert avail["AAA"].tolist() == list(
-        pd.to_datetime(["2019-05-01", "2019-08-01", "2020-06-15", "2020-06-15"])
-    )
-    assert "앞 분기보다 먼저 공시된" in caplog.text
+    assert avail["AAA"].isna().tolist() == [False, True, False, False]
+    assert frames["revenue"]["AAA"].isna().tolist() == [False, True, False, False]
+    assert avail["AAA"].dropna().tolist() == [filed[0], filed[2], filed[3]]
+    assert "늦게 공시된 분기 1칸" in caplog.text
