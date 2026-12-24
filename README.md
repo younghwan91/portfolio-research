@@ -127,7 +127,8 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 - **Assumed transaction costs** — 15bps and 50bps are both reported, but realized spreads of actual holdings were never measured. Taxes are not modelled.
 - **Index membership must be point-in-time.** A fixed list of every name that was ever an S&P 500 member is look-ahead. Point-in-time S&P 500 membership is now the default universe, and candidates come from the store instead of a fixed file ([#145](https://github.com/younghwan91/portfolio-research/issues/145)). The old list is only available as the warned `"sp500_ever"` option. The other configs have not been re-measured on it yet.
 - **Factor set screening is uncharged** — 124 factors were screened to reach the 5 in use. The outer search over 35 strategies is charged, but its PBO mixes pre- and post-audit outputs and is not decidable.
-- **Optimistic details still open:** the 200-day overlay trades on the close it decides on (one more day of lag costs Sharpe 0.02 point-in-time), and the return on the delisting day is dropped.
+- **Timing numbers predate a fix.** The engine now trades the 200-day overlay at the next close, like stock signals. The published figures were measured when it still traded on the close it decided on, which is optimistic (one more day of lag cost Sharpe 0.02 point-in-time).
+- **No separate delisting return.** A delisted holding exits at its last recorded price; no extra loss is added.
 - **Data stops at 2026-08-14** — the Sharadar feed was discontinued on 2026-09-14, so live `ingest` no longer rebuilds the local store; checked-in `results/` remain reproducible.
 - **No adopted TAA config** — `strategies/` (original VAA) is in-sample on yfinance; use `taa/` for fair comparison.
 
