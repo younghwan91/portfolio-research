@@ -36,7 +36,7 @@ classifiers = [
 # 기본 설치는 팩터 엔진(`opt-factor`)·TAA 만큼만. 구 VAA(`opt-portfolio`)만 쓰는 의존성은 `vaa` extra.
 dependencies = [
     "numpy>=1.24.0",
-    "pandas>=2.0.0",
+    "pandas>=2.2.0",  # "ME"·"QE" 주기 이름이 2.2 부터다
     "duckdb>=1.5.5",
     "scipy>=1.10.0",
     "tenacity>=9.1.4",
@@ -85,10 +85,10 @@ build-backend = "hatchling.build"
 packages = ["src/opt_portfolio"]
 
 [tool.hatch.build.targets.sdist]
+# 테스트는 넣지 않는다 — scripts/·configs/·results/ 를 읽어서 sdist 만으로는 돌지 않는다.
 include = [
     "/src",
-    "/tests",
-    "/docs",
+    "/CHANGELOG.md",
 ]
 
 [tool.ruff]

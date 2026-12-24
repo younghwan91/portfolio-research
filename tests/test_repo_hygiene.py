@@ -204,3 +204,10 @@ def test_guide_typecheck_scope_matches_makefile(guide: str) -> None:
     assert lines, f"{guide} no longer documents `make typecheck`"
     missing = [t for t in targets if t not in lines[0]]
     assert not missing, f"{guide}: `make typecheck` line leaves out {missing} (Makefile has them)"
+
+
+def test_ruff_hooks_use_the_locked_version() -> None:
+    """pre-commit 과 `make lint` 가 다른 ruff 를 쓰면 서로 반대 결과를 요구할 수 있다."""
+    config = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "ruff-pre-commit" not in config
+    assert config.count("entry: uv run --locked --extra dev ruff ") == 2

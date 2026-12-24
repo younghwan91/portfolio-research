@@ -1,0 +1,58 @@
+name: Dependency range
+
+# ci.yml 은 uv.lock 의 버전으로만 돈다. 사용자는 pyproject.toml 이 허용하는 아무 버전이나 받는다.
+#   lowest — 하한이 사실인가. `pandas>=2.0.0` 은 데모조차 안 도는 거짓이었다(2026-12-25). PR 마다 돈다.
+#   newest — 새로 설치하면 받는 버전. 여기 변경과 무관하게 깨질 수 있어 PR 에서는 빼고
+#            머지 뒤와 매주 돈다.
+#            실패하면 코드를 고치거나 pyproject.toml 에 상한을 둔다.
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lowest:
+    name: Test (lowest dependencies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: Install
+        run: |
+          uv venv --python 3.10 .venv-range
+          uv pip install --python .venv-range --resolution lowest-direct -e ".[dev,vaa]"
+
+      - name: Run tests
+        run: .venv-range/bin/python -m pytest tests/ -q --no-cov
+
+  newest:
+    name: Test (newest dependencies)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: Install
+        run: |
+          uv venv --python 3.13 .venv-range
+          uv pip install --python .venv-range --resolution highest -e ".[dev,vaa]"
+
+      - name: Run tests
+        run: .venv-range/bin/python -m pytest tests/ -q --no-cov

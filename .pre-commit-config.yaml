@@ -19,12 +19,22 @@ repos:
       - id: detect-private-key
       - id: debug-statements
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.9
+  # ruff 는 uv.lock 의 버전을 쓴다 — `make lint`·CI Lint 와 같은 버전이어야 한다. 여기서 rev 를 따로
+  # 고정하면 dependabot 이 uv.lock 만 올려, 두 관문이 서로 반대 결과를 요구하게 될 수 있다.
+  - repo: local
     hooks:
       - id: ruff
-        args: ["--fix"]
+        name: ruff check
+        entry: uv run --locked --extra dev ruff check --force-exclude --fix
+        language: system
+        types_or: [python, pyi, jupyter]
+        require_serial: true
       - id: ruff-format
+        name: ruff format
+        entry: uv run --locked --extra dev ruff format --force-exclude
+        language: system
+        types_or: [python, pyi, jupyter, markdown]
+        require_serial: true
 
   # 워크플로·dependabot 설정의 스키마 검사. 잘못된 키는 GitHub 에서 "워크플로가 안 뜸" 으로만
   # 드러나고, dependabot 설정 오류는 업데이트 PR 이 조용히 끊기는 것으로만 드러난다.
