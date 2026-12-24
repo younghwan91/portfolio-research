@@ -10,7 +10,6 @@
 | `fundamentals` | (ticker, calendardate, dimension) | SF1 분기 재무 | `datekey` (실제 공시일) |
 | `institutions` | (ticker, calendardate) | 13F 티커 집계 | 분기말 + 45일 |
 | `insiders` | (ticker, calendardate) | Form 4 분기 집계 | 분기말 + 3일 |
-| `estimates` | (ticker, calendardate) | 애널리스트 추정치 | 수집 시점 스냅샷 |
 | `prices` | (ticker, date) | 일별 가격·거래량·시총 (SEP + DAILY 병합) | 해당일 |
 | `tickers` | (ticker) | 섹터·소재지·유형·이름 | — |
 | `actions` | (ticker, date, action) | 분할·배당·상장·폐지·분사 | 해당일 |
@@ -28,13 +27,11 @@
 | `tickers` | 43,919 | 44,938 |
 | `institutions` | **669,593** | 0 |
 | `insiders` | 312,911 | 0 |
-| `estimates` | 0 | 0 |
 
 `institutions` 는 벌크 CSV 리더가 실제 헤더(`date`)가 아니라 `calendardate` 를
 기대해 한 번도 동작한 적이 없었다 (2026-08-15 발견·수정, 이제 66.9만행).
-`estimates` 는 Sharadar 에 애널리스트 추정치가 없어 **비어 있는 것이 정상**이다
-(`00-overview.md` §2). "쓸 수 있다고 적혀 있는데 비어 있는 것"과 "설계상 없는
-것"은 구분해서 적는다.
+애널리스트 추정치(`estimates`) 테이블은 없다 — Sharadar 가 주지 않아 지웠다
+(`00-overview.md` §2).
 
 **`prices` 가 줄어든 것은 절단이 아니다.** 벤더가 SEP 벌크에서 워런트를 뺐다.
 
@@ -60,7 +57,7 @@
 > 자른 것"을 구분할 수 없다. 판정은 항상 **원본 벌크와의 대조**로 한다.
 
 빈 테이블이 조용한 오류로 번지지는 않는다 — 전략 설정의 `subscribed` 가
-`["SF1","SEP"]` 이면 SF2/SF3 를 요구하는 팩터(`flow_proxy` 5종)는 `requires`
+`["SF1","SEP"]` 이면 SF2/SF3 를 요구하는 팩터(`flow_proxy` 3종)는 `requires`
 메타로 자동 제외되고 경고가 남는다. **다만 "쓸 수 있다고 문서에 적혀 있는데
 실제로는 비어 있는 것"과 "설계상 없는 것"은 구분해서 적어야 한다.**
 
@@ -239,7 +236,9 @@ opt-factor ingest --store us.duckdb --provider csv --kind tickers --csv tickers.
 # ③ 본 적재 — 유니버스를 스토어에서 가져온다 (자동 탐색은 폐지 종목을 놓친다).
 #    풀 히스토리는 티커당 행수가 5년의 5~6배라 청크를 줄인다.
 opt-factor ingest --store us.duckdb --provider sharadar --universe store \
-  --tables sf1,sep,daily,sf3,sf2 --chunk 1
+  --tables sf1,sep,daily,sf3,sf2,sp500 --chunk 1
+#    sp500 은 기본 유니버스(`universe.index_membership: "sp500"`)가 쓴다. SPY 는 SEP 에 없으니
+#    `scripts/ensure_benchmark.py` 로 넣는다.
 
 # ④ 수치 검증 — 아래 SQL 로 절단 여부를 확인한다 (status 만으로는 부족)
 opt-factor status --store us.duckdb
@@ -263,10 +262,11 @@ export SHARADAR_API_KEY=...        # 직판 (기본)
 # 또는 NASDAQ_DATA_LINK_API_KEY + --api ndl 로 폴백 (직판 키가 비었을 때만 쓴다)
 # 키는 `settings.Settings.from_env()` 만 읽고, repr·예외 메시지에는 `**********` 로 가려진다
 
-# 전체 적재 — 유니버스는 자동 탐색(accessible_tickers)되고 청크로 순회한다.
-# tickers 는 마지막에 둔다 (적재된 종목 기준으로 메타를 청크 조회하므로).
-opt-factor ingest --store us.duckdb --provider sharadar \
-  --tables sf1,sep,daily,sf3,sf2,tickers
+# 전체 적재 — TICKERS 벌크를 먼저 넣고 그 목록으로 받는다. `--universe store` 가 없으면 자동
+# 탐색(accessible_tickers)이 살아 있는 종목만 찾아 생존편향 스토어가 된다.
+opt-factor ingest --store us.duckdb --provider csv --kind tickers --csv tickers.csv
+opt-factor ingest --store us.duckdb --provider sharadar --universe store \
+  --tables sf1,sep,daily,sf3,sf2,sp500
 
 # 키 없는 무료 경로 — SEC 재무 + Yahoo 가격, 생존편향 스토어 (§6.4)
 opt-factor ingest --store sec.duckdb --provider sec --fsds-dir ~/data/sec_fsds --download
@@ -294,7 +294,7 @@ opt-factor optimize --store us.duckdb --config strategy.json --space space.json 
 ```sql
 -- 종목당 거래일 수가 기대치(연 252일 × 년수)에 맞는가
 SELECT COUNT(*)/COUNT(DISTINCT ticker) FROM prices;
--- 시총 결측이 0 인가 (DAILY 병합 확인)
+-- 시총 결측이 아래 정상값 근처인가 (DAILY 병합 확인. 0 은 정상이 아니다)
 SELECT COUNT(*) FROM prices WHERE mcap IS NULL;
 -- 종목당 분기 수가 기대치(4 × 년수)에 맞는가
 SELECT COUNT(*)/COUNT(DISTINCT ticker) FROM fundamentals;
@@ -305,7 +305,7 @@ SELECT COUNT(*)/COUNT(DISTINCT ticker) FROM fundamentals;
 | 검사 | 값 |
 |---|---|
 | `prices` 종목 수 | 20,931 |
-| `prices` 행 수 | 46,308,506 |
+| `prices` 행 수 | 46,308,506 (재구축 직전. 재구축 뒤는 §1 의 45,663,897) |
 | 날짜 범위 | 1997-12-31 ~ 최근 거래일 |
 | `fundamentals` 종목 수 | 17,040 (종목당 38.4분기) |
 | `prices.mcap` 결측 — 전체 | 13.5% |
@@ -478,6 +478,6 @@ uv run opt-factor status --store ~/data/sec.duckdb  # survivorship_biased=true �
 - 섹터는 SIC 근사다: Sharadar 보통주 17,007종목 중 섹터 일치 80.0%, **금융(Financial Services·Real Estate)
   여부 일치 98.5%**(SPAC SIC 6770 은 Sharadar 처럼 Industrials, REIT 6798 은 Real Estate).
 - 가격 파일럿(무작위 120종목 + SPY, 2011~): 458,311행, 가격 없는 종목 1개. E안 설정(10종목)으로 `report`
-  가 끝까지 돌고 HTML 에 경고가 들어간다. `ebit` 을 주지 않아 Altman Z 부실 필터는 경고와 함께 생략된다
+  가 끝까지 돌고(SEC 스토어에는 `sp500` 테이블이 없다 — 지금은 `index_membership: null` 이 필요하다) HTML 에 경고가 들어간다. `ebit` 을 주지 않아 Altman Z 부실 필터는 경고와 함께 생략된다
   (Sharadar 의 ebit 정의를 SEC 태그로 재현하는 실측을 아직 안 했다 — 추측해서 채우지 않는다, §4).
 - Yahoo chart API 는 비공식이다 — 형식이 예고 없이 바뀔 수 있고, 개인 연구 용도로만 쓴다.

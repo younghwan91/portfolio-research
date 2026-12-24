@@ -240,10 +240,9 @@ scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures
    `factor/optimize/walkforward.py` and `analysis/metrics.py` import it from there, and
    `config.RISK_FREE_RATE` re-exports the same value for the VAA modules and old
    callers. The factor engine no longer imports `opt_portfolio.config`.
-2. Load-time coupling: `opt_portfolio/__init__.py` eagerly imports the VAA stack
-   (`analysis.backtest`, `core.cache` → `yfinance`, `duckdb`). Every
-   `import opt_portfolio.factor…` or `opt_portfolio.taa…` runs that first. No factor
-   or taa source imports VAA code, but the VAA modules are always loaded.
+2. No load-time coupling: `opt_portfolio/__init__.py` imports the VAA stack lazily, so
+   `import opt_portfolio.factor…` or `opt_portfolio.taa…` loads neither VAA code nor
+   `yfinance`. No factor or taa source imports VAA code.
 3. `taa/evaluate.py:24` → `factor.research.overfitting` is the sanctioned exception.
    No other `taa → factor`, `factor → taa`, or `factor/taa → strategies/analysis/core/ui`
    import exists.
@@ -317,8 +316,9 @@ The VAA cache (`core/cache.py`) is a separate DuckDB file with tables `price_dat
 
 ### 4.4 Environment variables
 
-These are the only environment variables read anywhere in `src/`, `scripts/` or `run.py`,
-and only one function reads them: `settings.Settings.from_env()`. It returns the keys
+Besides `OPT_FACTOR_CONFIG_DIR` (the folder `opt-factor-tui` searches for configs), these are
+the only environment variables read anywhere in `src/`, `scripts/` or `run.py`, and only one
+function reads them: `settings.Settings.from_env()`. It returns the keys
 wrapped in `settings.Secret`, whose `repr`/`str`/f-string show `**********` instead of the
 value, so a `Settings` object or a key can end up in a log or an exception message
 without leaking. `settings.redact(text, secret)` scrubs a key out of foreign strings
@@ -336,7 +336,7 @@ explicit `api_key=` argument to a provider still wins over the environment.
 |---|---|---|
 | `opt-factor factors [--category]` | `factor/cli.py: cmd_factors` | List the registered factor catalogue |
 | `opt-factor status --store` | `cmd_status` | Rows, tickers and date range per table (`PITStore.coverage`) |
-| `opt-factor ingest --store --provider {sharadar,csv}` | `cmd_ingest` | Load API tables (`--tables sf1,sep,daily,sf2,sf3,tickers,actions,sp500`, `--api`, `--since`, `--tickers[-file]`, `--universe`, `--chunk`) or a bulk CSV (`--csv --kind`) |
+| `opt-factor ingest --store --provider {sharadar,csv,sec}` | `cmd_ingest` | Load API tables (`--tables sf1,sep,daily,sf2,sf3,tickers,actions,sp500`, `--api`, `--since`, `--tickers[-file]`, `--universe`, `--chunk`) or a bulk CSV (`--csv --kind`), or SEC filings plus Yahoo prices without a key (`--provider sec --fsds-dir [--download] [--benchmark]`, survivorship-biased) |
 | `opt-factor validate --store --config` | `cmd_validate` | Per-factor rank IC, IC-IR, t-stat, quintile spread, monotonicity, turnover |
 | `opt-factor backtest --store --config` | `cmd_backtest` | Single backtest, reference only |
 | `opt-factor report --store --config` | `cmd_report` | HTML tearsheet |
@@ -397,8 +397,9 @@ rows.
 
 | Key | Default | Note |
 |---|---|---|
-| `min_price_usd` | **5.0** | On `closeunadj` (falls back to `close`). `0` disables it |
+| `min_price_usd` | **5.0** | On `closeunadj`. Raises when the store has no `closeunadj`: adjusted prices would let look-ahead in. `0` disables it |
 | `min_adv_usd` | **1,000,000** | 20-day mean of `volume × close` (`min_periods=5`). `0` disables it |
+| `index_membership` | **`"sp500"`** | Names in the index on that date, from the `sp500` table (raises when it is empty). `null` opens the whole store. `"sp500_ever"` reproduces the old look-ahead list and warns |
 | `min_mcap_usd` / `max_mcap_usd` | `null` / `null` | Absolute market-cap band. `min > max` raises |
 | `smallcap_bottom_pct` | `null` | Relative bottom-percentile filter |
 | `exclude_financials`, `exclude_distressed`, `exclude_china`, `exclude_ptp` | `true` | Distressed = Altman Z below the distress line |

@@ -79,7 +79,7 @@ def close_to_close_returns(close: pd.DataFrame) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class BacktestConfig:
-    """전략 정의 — 이 객체의 필드들이 곧 PO 의 탐색 공간이다.
+    """전략 정의 — PO 가 탐색할 수 있는 필드는 `pipeline.BACKTEST_PARAM_KEYS` 다.
 
     Attributes:
         n_stocks: 리밸런싱마다 담을 종목 수 (상위 N).

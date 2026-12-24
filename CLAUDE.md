@@ -76,9 +76,8 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 - **스토어 `~/data/us_micro.duckdb` 는 2026-09-10 에서 멈췄다.** Sharadar 구독을 2026-09-14 해지했고
   quant-airflow 의 `daily_sharadar` DAG 가 꺼졌다(quant-airflow 86885b8). `opt-factor ingest` 로 새 데이터가
   온다고 가정하지 않는다. 게시 수치(README·`07-experiment-log` §5.8)는 2026-12-20 에 감사 수정을 반영해 2026-08-14 까지로 재측정했다(#100).
-- **그 파일은 uid 50000(airflow) 소유 644 라 이 계정이 쓸 수 없고, `PITStore` 는 쓰기 모드로 연다** →
-  `opt-factor status --store ~/data/us_micro.duckdb` 도 Permission denied. 복사본
-  `~/data/us_micro.local.duckdb` 를 쓴다(SPY 적재됨). 복사본을 새로 만들면 SPY 가 없으니
+- **그 파일은 uid 50000(airflow) 소유 644 라 이 계정이 쓸 수 없다.** 읽기 명령(`status` 등)은 읽기 전용으로
+  열지만 SPY 가 없어 타이밍 설정이 돌지 않는다. 복사본 `~/data/us_micro.local.duckdb` 를 쓴다(SPY 적재됨). 복사본을 새로 만들면 SPY 가 없으니
   `uv run python scripts/ensure_benchmark.py --store <복사본> --funds-zip ~/data/sharadar/raw/funds.csv.zip`
   (확인만은 `--check-only`). `scripts/run_backtests.sh` 는 기본 `STORE` 가 원본이라 `STORE=` 를 넘긴다.
 - 벌크 원본 `~/data/sharadar/raw/*.zip` 과 스토어는 커밋하지 않는다(벤더 라이선스, `.gitignore`). 우리가 계산한

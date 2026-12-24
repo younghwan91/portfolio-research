@@ -125,11 +125,12 @@ same as sitting the same exam.
 
 ### Everything is published
 
-The engine, all 158 factor definitions, and **the adopted parameters** are in
+The engine, all 152 factor definitions, and **the parameters adopted at the time** are in
 `configs/`. They were withheld for a day and then opened: the withheld recipe
 (micro-cap) collapses once the guards are on, so it was never something that could
-be run, and the large-cap strategy that can be run has no capacity limit and
-therefore nothing to protect. Reasoning in
+be run, and the large-cap strategy has no capacity limit and
+therefore nothing to protect. That one failed the gates in December 2026 as well, so nothing
+is adopted now. Reasoning in
 [`configs/README.md`](../../configs/README.md) (Korean).
 
 ### Before you believe that curve
@@ -144,7 +145,7 @@ switched on.
 | | |
 |---|---|
 | **Window** | 23.6 years from 2002-12, 24 walk-forward folds. It contains three large drawdowns: 2008, 2020, 2022 |
-| **Measurement window** | Everything reported here was measured on data through 2026-08-14. The store has since been rebuilt from vendor bulk (latest row 2026-08-24) and **the numbers have not been re-measured on it** |
+| **Measurement window** | Everything reported here was measured on data through 2026-08-14. The vendor subscription has ended and the store is frozen at 2026-09-10 |
 | **Taxes** | Not modelled |
 | **Costs** | Reported at both 15bps and 50bps. Realised spreads were never measured against the actual holdings |
 

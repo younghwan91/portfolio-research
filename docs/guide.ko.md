@@ -110,10 +110,14 @@ docs/       # 가이드·팩터 라이브러리·설계 문서·저널
 > 격리돼 있어 소스 교체는 파일 하나를 다시 쓰는 일이다.
 
 ```bash
-# 데이터 적재 (Sharadar 구독 필요)
+# 데이터 적재 (Sharadar 구독 필요). TICKERS 벌크 CSV 를 먼저 넣는다 — --universe store 로 받아야
+# 폐지 종목이 들어온다. 이 옵션이 없으면 지금 살아 있는 종목만 찾는다.
 export SHARADAR_API_KEY=...
-uv run opt-factor ingest --store us.duckdb --provider sharadar \
-  --tables sf1,sep,daily,actions,sp500,tickers
+uv run opt-factor ingest --store us.duckdb --provider csv --kind tickers --csv tickers.csv
+uv run opt-factor ingest --store us.duckdb --provider sharadar --universe store \
+  --tables sf1,sep,daily,actions,sp500
+# SPY 는 펀드라 SEP 에 없다. 타이밍에 필요하므로 펀드 벌크 파일에서 넣는다.
+uv run python scripts/ensure_benchmark.py --store us.duckdb --funds-zip funds.csv.zip
 
 # 팩터 예측력 검증 — 10분할 · IC · 회전율
 uv run python scripts/factor_lab.py --store us.duckdb --factors GP_A,PER,SIZE
@@ -140,6 +144,7 @@ uv run python scripts/run_taa.py
 |---|---|---|
 | `factors` / `factor_weights` | — / 동일 가중 | `opt-factor factors` 에 나오는 팩터 이름 |
 | `timing_ma_days` | `null` | 예: `200` — 벤치마크가 이동평균 아래면 현금 보유 |
+| `universe.index_membership` | **`"sp500"`** | 그 날짜에 지수에 든 종목만(`sp500` 테이블 필요). `null` 이면 스토어 전체 — 시총 밴드 연구에는 `null` 이 필요하다 |
 | `universe.min_price_usd` | **5.0** | 방어 장치 — 최소 주가(수정 전) |
 | `universe.min_adv_usd` | **1,000,000** | 방어 장치 — 20일 평균 거래대금 하한 |
 | `universe.min_mcap_usd` / `max_mcap_usd` | `null` | 시총 밴드 |
@@ -153,7 +158,7 @@ uv run python scripts/run_taa.py
 |---|---|
 | `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (없으면 `NASDAQ_DATA_LINK_API_KEY` 를 씀) |
 
-다른 환경 변수는 읽지 않는다. 테스트와 읽기 전용 명령은 키 없이 돈다.
+`OPT_FACTOR_CONFIG_DIR` 은 `opt-factor-tui` 가 설정을 찾는 폴더를 바꾼다. 다른 환경 변수는 읽지 않는다. 테스트와 읽기 전용 명령은 키 없이 돈다.
 
 ## 개발
 
