@@ -531,7 +531,11 @@ def _resolve_universe(store: PITStore, args: argparse.Namespace) -> list[str] | 
     return None
 
 
-def _parse_tables(raw: str | None) -> list[str]:
+def _parse_tables(
+    raw: str | None,
+    supported: Iterable[str] = _SHARADAR_TABLES,
+    default: Iterable[str] = _DEFAULT_SHARADAR_TABLES,
+) -> list[str]:
     """`--tables` 를 정규화하고 적재 전에 모두 검증한다 (리뷰 CLI-10).
 
     공백을 떼고 소문자로 바꾸고 중복을 뺀다. 모르는 이름이 하나라도 있으면 아무것도
@@ -539,7 +543,9 @@ def _parse_tables(raw: str | None) -> list[str]:
     죽어 부분 적재를 남겼다.
 
     Args:
-        raw: 쉼표 구분 테이블 목록. None 이면 기본 순서.
+        raw: 쉼표 구분 테이블 목록. None 이면 `default`.
+        supported: 프로바이더가 아는 테이블 이름.
+        default: 옵션을 주지 않았을 때 적재할 테이블과 순서.
 
     Returns:
         적재할 테이블 이름 목록 (입력 순서).
@@ -548,12 +554,12 @@ def _parse_tables(raw: str | None) -> list[str]:
         SystemExit: 모르는 테이블 이름이 있거나 목록이 비었을 때.
     """
     if raw is None:
-        return list(_DEFAULT_SHARADAR_TABLES)
+        return list(default)
     tables = list(dict.fromkeys(t.strip().lower() for t in raw.split(",") if t.strip()))
-    unknown = [t for t in tables if t not in _SHARADAR_TABLES]
+    unknown = [t for t in tables if t not in supported]
     if unknown:
         raise SystemExit(
-            f"알 수 없는 테이블: {unknown} (지원: {', '.join(_SHARADAR_TABLES)}) — "
+            f"알 수 없는 테이블: {unknown} (지원: {', '.join(supported)}) — "
             "아무것도 적재하지 않았습니다"
         )
     if not tables:
@@ -703,11 +709,7 @@ def _ingest_sec(store: PITStore, args: argparse.Namespace) -> int:
         )
     if not args.fsds_dir:
         raise SystemExit("sec 프로바이더에는 --fsds-dir DIR 이 필요합니다 (FSDS 분기 zip 위치)")
-    raw = args.tables or ",".join(_SEC_TABLES)
-    tables = list(dict.fromkeys(t.strip().lower() for t in raw.split(",") if t.strip()))
-    unknown = [t for t in tables if t not in _SEC_TABLES]
-    if unknown or not tables:
-        raise SystemExit(f"sec 프로바이더 테이블은 {', '.join(_SEC_TABLES)} 입니다: {unknown}")
+    tables = _parse_tables(args.tables, _SEC_TABLES, _SEC_TABLES)
     meta = store.store_meta()
     has_rows = any(
         int(r.rows) for r in store.coverage().itertuples() if r.table in ("fundamentals", "prices")

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from opt_portfolio.factor import cli
+from opt_portfolio.factor import cli, tui
 from opt_portfolio.factor.data.store import (
     META_SURVIVORSHIP_BIASED,
     SURVIVORSHIP_WARNING,
@@ -142,6 +142,12 @@ class TestWarningsInOutput:
         out = capsys.readouterr().out
         assert out.count("SURVIVORSHIP-BIASED DATA") == 2  # 시작과 결과 아래
         assert out.rindex("SURVIVORSHIP-BIASED DATA") > out.index("Deflated Sharpe")
+
+    def test_tui_store_screen_shows_the_warning(
+        self, biased_store: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tui.show_store(tui.Session(store=str(biased_store), config="unused.json"))
+        assert "SURVIVORSHIP-BIASED DATA" in capsys.readouterr().out
 
     def test_status_shows_meta_and_warning(
         self, biased_store: Path, capsys: pytest.CaptureFixture[str]

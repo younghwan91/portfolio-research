@@ -59,7 +59,6 @@ The original VAA interactive menu (`opt-portfolio`, free yfinance data) needs th
 
 > **No strategy currently clears the gates.** The December 2026 re-measurement ([#100](https://github.com/younghwan91/portfolio-research/issues/100)) found that the operating candidate's universe looked ahead. The fixed list `universe_sp500_ever.txt` holds every name that was *ever* an S&P 500 member, so a stock was eligible years before it joined the index. With membership taken as of each date, the large-cap E-plan trails SPY and fails both gates. Nothing was tuned in response. The config is unchanged and is kept as the record.
 
-<!-- PERFORMANCE:START -->
 
 *Walk-forward validation window · 2002-12-31 – 2026-08-14 (23.6y) · re-measured 2026-12-20 with the audit fixes*
 
@@ -82,7 +81,6 @@ Raising slippage from 15 to 50bps costs 2.6pp of return a year.
 
 The PBO row is not decidable. The 35 configs mix this re-measured run with 34 outputs from before the audit, 29 of which carry the folds-start-in-cash artefact fixed in #86. The value also moves from 0.115 to 0.66 depending on ranking, block count and frequency. `uv run python scripts/strategy_search_cost.py` prints every variant from `results/oos/` alone.
 
-<!-- PERFORMANCE:END -->
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/younghwan91/portfolio-research/blob/main/notebooks/explore_results.ipynb) Plot growth, drawdown and DSR/PBO from `results/oos/` in the browser: [`notebooks/explore_results.ipynb`](notebooks/explore_results.ipynb) (no install, no key). It reads the 35 search outputs, so its E-plan is the void fixed-list run.
 

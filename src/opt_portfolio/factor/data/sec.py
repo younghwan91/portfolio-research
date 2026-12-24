@@ -606,12 +606,10 @@ class SecProvider:
 
     Attributes:
         name: 벤더 이름 (`"sec"`).
-        survivorship_biased: 이 어댑터의 가격이 폐지 종목을 빠뜨리는지 — 항상 True (§6.2).
         fundamentals_start: 쓸 만한 재무 히스토리의 시작 (`FUNDAMENTALS_START`).
     """
 
     name = "sec"
-    survivorship_biased = True
     fundamentals_start = FUNDAMENTALS_START
 
     def __init__(

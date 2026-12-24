@@ -538,7 +538,7 @@ class TestCLI:
                 ["ingest", "--store", str(tmp_path / "s"), "--provider", "csv"]
                 + ["--fsds-dir", "x"]
             )
-        with pytest.raises(SystemExit, match="테이블은"):
+        with pytest.raises(SystemExit, match="알 수 없는 테이블"):
             cli.main(
                 ["ingest", "--store", str(tmp_path / "s"), "--provider", "sec"]
                 + ["--fsds-dir", "x", "--tables", "daily"]

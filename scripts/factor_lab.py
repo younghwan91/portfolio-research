@@ -38,6 +38,7 @@ warnings.filterwarnings("ignore", category=PerformanceWarning)
 
 import opt_portfolio.factor.library  # noqa: F401,E402  (레지스트리 등록)
 from opt_portfolio.constants import TRADING_DAYS_PER_MONTH  # noqa: E402
+from opt_portfolio.factor.cli import _read_ticker_file  # noqa: E402
 from opt_portfolio.factor.data.store import PITStore  # noqa: E402
 from opt_portfolio.factor.dsl.context import PanelContext  # noqa: E402
 from opt_portfolio.factor.dsl.registry import REGISTRY, FactorSpec, context_fields  # noqa: E402
@@ -48,7 +49,7 @@ from opt_portfolio.factor.research.ic import (  # noqa: E402
 )
 from opt_portfolio.factor.research.quantiles import analyze_quantiles  # noqa: E402
 
-PROMOTION = {"spread_t": 2.0, "monotonicity": 0.6, "turnover": 0.15}
+PROMOTION = {"spread_t": 2.0, "monotonicity": 0.6, "rank_change": 0.15}
 
 
 def evaluate(
@@ -76,17 +77,18 @@ def evaluate(
 
     Returns:
         결과 한 행. ``factor``·``category``·``ic``·``ic_ir``·``spread``(%)·``spread_t``·
-        ``mono``·``turnover``·``coverage``(0~1)와 승격 기준을 모두 넘으면 ``"✓"`` 인 ``pass``.
+        ``mono``·``rank_change``(순위 백분위의 월평균 변화)·``coverage``(0~1)와
+        승격 기준을 모두 넘으면 ``"✓"`` 인 ``pass``.
     """
     panel = spec.score_panel(ctx, dates)
     overlap = max(1, math.ceil(horizon / TRADING_DAYS_PER_MONTH))
     ic = summarize_ic(rank_ic(panel, fwd), horizon=overlap)
     q = analyze_quantiles(panel, fwd, n_quantiles=n_quantiles, horizon=horizon)
-    turnover = float(panel.rank(axis=1, pct=True).diff().abs().mean().mean())
+    rank_change = float(panel.rank(axis=1, pct=True).diff().abs().mean().mean())
     passed = (
         abs(q.spread_t) >= PROMOTION["spread_t"]
         and q.monotonicity >= PROMOTION["monotonicity"]
-        and turnover <= PROMOTION["turnover"]
+        and rank_change <= PROMOTION["rank_change"]
     )
     return {
         "factor": spec.name,
@@ -96,7 +98,7 @@ def evaluate(
         "spread": round(float(q.spread) * 100, 3),
         "spread_t": round(float(q.spread_t), 2),
         "mono": round(float(q.monotonicity), 2),
-        "turnover": round(turnover, 3),
+        "rank_change": round(rank_change, 3),
         "coverage": round(float(panel.notna().mean().mean()), 3),
         "pass": "✓" if passed else "",
     }
@@ -124,8 +126,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tickers = None
     if args.tickers_file:
-        text = Path(args.tickers_file).read_text(encoding="utf-8").split()
-        tickers = sorted({t.strip().upper() for t in text if t.strip()})
+        tickers = _read_ticker_file(Path(args.tickers_file))
         print(f"후보 유니버스: {len(tickers)}종목")
 
     if args.factors:
@@ -161,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n평가 {len(df)} / 건너뜀 {len(skipped)}")
     for name, reason in skipped:
         print(f"  건너뜀: {name} — {reason}")
-    print("승격 기준: |spread_t| ≥ 2 · 단조성 ≥ 0.6 · 회전율 ≤ 0.15\n")
+    print("승격 기준: |spread_t| ≥ 2 · 단조성 ≥ 0.6 · 순위 변화 ≤ 0.15\n")
     print(df.head(30).to_string(index=False))
     promoted = df[df["pass"] == "✓"]
     print(f"\n승격 후보 {len(promoted)}개: {', '.join(promoted['factor']) or '없음'}")

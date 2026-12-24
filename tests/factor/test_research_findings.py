@@ -26,7 +26,6 @@ from opt_portfolio.factor.research.regime import (
     MIN_REGIME_IC_OBS,
     factor_ic_by_regime,
     ic_proportional_weights,
-    weights_for_regime,
 )
 from opt_portfolio.factor.research.selection import (
     MIN_CROSS_SECTION_FOR_REGRESSION,
@@ -382,16 +381,10 @@ class TestRegimeWeights:
         # 파이프라인 후퇴: dict.fromkeys(panels, 1/len(panels))
         assert ic_proportional_weights(nothing) == {"A": 0.5, "B": 0.5}
 
-    @pytest.mark.parametrize("call", ["series", "table"])
-    def test_negative_floor_is_rejected(self, call: str) -> None:
+    def test_negative_floor_is_rejected(self) -> None:
         """RG-2: floor < 0 이면 음의 IC 가 섞여 가중치가 부호를 바꾸거나 폭발한다."""
-        table = pd.DataFrame({"bull_calm": {"A": 0.02, "B": -0.01}})
-        weigh = {
-            "series": lambda: ic_proportional_weights(table["bull_calm"], floor=-0.05),
-            "table": lambda: weights_for_regime(table, "bull_calm", floor=-0.05),
-        }[call]
         with pytest.raises(ValueError, match="floor"):
-            weigh()
+            ic_proportional_weights(pd.Series({"A": 0.02, "B": -0.01}), floor=-0.05)
 
 
 class TestFactorICByRegime:

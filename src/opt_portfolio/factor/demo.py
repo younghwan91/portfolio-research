@@ -186,7 +186,7 @@ def run_demo(out_dir: str | Path, *, trials: int = 4) -> Path:
     strategy_path = out / "strategy.json"
     space_path = out / "space.json"
     report_path = out / "tearsheet.html"
-    oos_path = out / "oos_returns.csv"
+    oos_path = out / "oos_returns.json"
 
     started = time.perf_counter()
     _banner()

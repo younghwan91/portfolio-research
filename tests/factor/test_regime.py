@@ -16,7 +16,7 @@ from opt_portfolio.factor.research.regime import (
     MIN_HISTORY,
     Regime,
     classify,
-    weights_for_regime,
+    ic_proportional_weights,
 )
 
 
@@ -75,7 +75,7 @@ class TestRegimeWeights:
         )
 
     def test_positive_ic_factors_get_weight_in_proportion(self) -> None:
-        w = weights_for_regime(self._table(), "bull_calm")
+        w = ic_proportional_weights(self._table()["bull_calm"])
 
         assert set(w) == {"MOM", "QUALITY"}, "IC 가 음수인 팩터가 섞였다"
         assert w["MOM"] > w["QUALITY"]
@@ -85,23 +85,20 @@ class TestRegimeWeights:
         """이 기능의 존재 이유 — 레짐이 바뀌면 쓰는 팩터가 바뀐다."""
         table = self._table()
 
-        assert set(weights_for_regime(table, "bull_calm")) != set(
-            weights_for_regime(table, "bear_turbulent")
+        assert set(ic_proportional_weights(table["bull_calm"])) != set(
+            ic_proportional_weights(table["bear_turbulent"])
         )
 
     def test_falls_back_to_equal_when_nothing_works(self) -> None:
         """양의 IC 가 하나도 없으면 1/N 으로 돌아간다."""
         table = pd.DataFrame({"bear_calm": {"A": -0.02, "B": -0.01}})
 
-        w = weights_for_regime(table, "bear_calm")
+        w = ic_proportional_weights(table["bear_calm"])
 
         assert set(w) == {"A", "B"}
         assert w["A"] == w["B"]
         # D-3: 운용 경로(pipeline.regime_scores)와 같은 1/N — 예전에는 1.0 × N 이었다
         assert sum(w.values()) == pytest.approx(1.0)
-
-    def test_unknown_regime_yields_no_weights(self) -> None:
-        assert weights_for_regime(self._table(), "unknown") == {}
 
 
 class TestRegimeScoresNoLookAhead:

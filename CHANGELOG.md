@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 백테스트의 리밸런싱마다 그날까지의 수익률 이력 전체를 복사하던 것과 팩터 중립화가 날짜마다 pandas 프레임을
   만들던 것을 없앴다. 백테스트 결과는 일곱 비중 방식 모두에서 바이트 단위로 같다.
 
+### Removed·Changed (2026-12-25 리뷰 — 중복·죽은 코드)
+
+- `scripts/factor_lab.py --tickers-file` 이 쉼표로 나눈 파일에서 종목 대부분을 조용히 버리던 것을 고쳤다(CLI 와 같은
+  읽기). 열 `turnover` 는 `rank_change` 로 이름을 바꿨다 — `validate` 의 회전율과 다른 값이다.
+- `scripts/run_backtests.sh` 가 저장소의 `configs/` 를 기본으로 쓴다(예전: `~/data/configs` 사본).
+- TUI "데이터 상태" 가 생존편향 경고를 보여 준다. `ingest --provider sec --tables ""` 는 전부 적재하지 않고 멈춘다.
+- 데모의 `oos_returns.csv` 는 내용이 JSON 이라 `oos_returns.json` 으로 바꿨다.
+- 쓰는 곳이 없는 `weights_for_regime`·`FactorRegistry.available`·`scripts/update_readme_performance.py` 를 지웠다.
+  `current_holdings` 는 `config` 를 반드시 받는다.
+
 ### Packaging (2026-12-25 리뷰)
 
 - **pandas 3 에서 기본 유니버스(시점 기준 S&P 500)를 만들 때 죽던 것**을 고쳤다(`assignment destination is

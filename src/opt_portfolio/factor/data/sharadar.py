@@ -494,10 +494,7 @@ class SharadarProvider:
         if not frames:
             return pd.DataFrame()
         raw = pd.concat(frames, ignore_index=True)
-        out = normalize_columns(raw, "sharadar")
-        if "isdelisted" in out.columns and "is_delisted" not in out.columns:
-            out = out.rename(columns={"isdelisted": "is_delisted"})
-        return out
+        return normalize_columns(raw, "sharadar")
 
     def accessible_tickers(self) -> list[str]:
         """이 API 키로 실제 재무 데이터가 조회되는 티커 목록.
@@ -557,14 +554,15 @@ class SharadarProvider:
             ValueError: 알 수 없는 `kind` 일 때, fundamentals 의 PIT 위반이 파일 누적 1% 를
                 넘을 때.
         """
+        if kind == "insiders":  # 청크별로 집계하면 부분합이 된다 — 파일 전체를 한 번에
+            yield from _load_insiders_csv(path)
+            return
         # PIT 위반 1% 판정은 청크가 아니라 파일 누적으로 한다 (리뷰 SH-11)
         tally = PitViolationTally()
         readers: dict[str, Callable[[pd.DataFrame], Iterator[pd.DataFrame]]] = {
             "fundamentals": lambda df: iter([_csv_fundamentals(df, tally=tally)]),
             "prices": lambda df: iter([normalize_columns(_drop_raw_close(df), "sharadar")]),
             "institutions": lambda df: iter([_csv_institutions(df)]),
-            # insiders 는 청크별로 내보내면 안 된다 — 아래 `_load_insiders_csv` 가 맡는다
-            "insiders": lambda df: iter([_aggregate_insiders(df)]),
             # 이벤트 테이블은 벤더 컬럼명이 이미 표준형이라 그대로 통과시킨다
             "actions": lambda df: iter([df]),
             "sp500": lambda df: iter([df]),
@@ -572,10 +570,9 @@ class SharadarProvider:
             "daily": lambda df: iter([_csv_daily(df)]),
         }
         if kind not in readers:
-            raise ValueError(f"알 수 없는 CSV 종류 '{kind}'. 지원: {sorted(readers)}")
-        if kind == "insiders":
-            yield from _load_insiders_csv(path)
-            return
+            raise ValueError(
+                f"알 수 없는 CSV 종류 '{kind}'. 지원: {sorted([*readers, 'insiders'])}"
+            )
         for chunk in _read_csv_chunks(path):
             yield from readers[kind](_restore_pit_column(chunk, kind))
 
@@ -917,9 +914,8 @@ def _millions_to_dollars(frame: pd.DataFrame) -> pd.DataFrame:
 def _csv_tickers(df: pd.DataFrame) -> pd.DataFrame:
     """TICKERS 벌크 CSV → 정규화 메타.
 
-    CSV 는 `isdelisted`, 스토어는 `is_delisted` 를 쓴다. API 경로만 리네임하고
-    있어서 벌크로 적재하면 폐지 여부가 통째로 NULL 이 된다 — 폐지 종목을 사놓고
-    어느 것이 폐지됐는지 모르게 되므로, 생존편향 제거가 여기서 무산된다.
+    CSV 의 `isdelisted` 는 필드 카탈로그(`schema.py`)를 거쳐 `is_delisted` 가 된다. 이 이름이
+    빠지면 폐지 여부가 통째로 NULL 이 되어 생존편향 제거가 무산된다.
 
     Args:
         df: TICKERS 벌크 CSV 청크 (벤더 컬럼명).
@@ -927,10 +923,7 @@ def _csv_tickers(df: pd.DataFrame) -> pd.DataFrame:
     Returns:
         정규화된 티커 메타 프레임 (`is_delisted` 포함).
     """
-    out = normalize_columns(df, "sharadar")
-    if "isdelisted" in out.columns and "is_delisted" not in out.columns:
-        out = out.rename(columns={"isdelisted": "is_delisted"})
-    return out
+    return normalize_columns(df, "sharadar")
 
 
 def _csv_institutions(df: pd.DataFrame) -> pd.DataFrame:

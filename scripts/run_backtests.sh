@@ -26,11 +26,9 @@ UNIVERSE=${UNIVERSE:-$HOME/data/universe_quantus.txt}
 RESULTS=${RESULTS:-$HOME/data/results}
 LOGS=${LOGS:-$HOME/data/logs}
 mkdir -p "$RESULTS" "$LOGS"
-# 전략 설정은 저장소 밖에도 한 벌 있다. 지금은 40개 중 33개가 저장소의
-# `configs/` 와 바이트 단위로 같다 — 감출 이유가 없어진 뒤로도(전부 공개,
-# `configs/README.md`) 사본이 남은 것이다. 저장소 쪽을 쓰려면
-# CONFIGS=$REPO/configs 로 넘긴다.
-CONFIGS=${CONFIGS:-$HOME/data/configs}
+# 전략 설정은 저장소의 것을 쓴다. 예전 기본값이던 밖의 사본(`~/data/configs`)은 `index_membership` 이
+# 생기기 전 것이면 초소형 작업이 S&P 500 편입 종목만으로 돈다 — 사실상 빈 유니버스다.
+CONFIGS=${CONFIGS:-$REPO/configs}
 # 대형주 E안(역대 S&P500) 유니버스. 위 UNIVERSE 는 초소형 계열 기본값이다.
 UNIVERSE_SP500=${UNIVERSE_SP500:-$HOME/data/universe_sp500_ever.txt}
 # 고를 작업 이름(공백 구분). 비우면 아래 목록 전부를 순서대로 돈다.
@@ -140,7 +138,6 @@ run v2_band20_guards "$CONFIGS/strategy_v2_band20_guards.json"
 #
 # 두 구간을 따로 잰다. `_0814` 는 게시 수치와 **같은 구간**(데이터 2026-08-14 까지)
 # 이라 차이를 수정 탓으로 돌릴 수 있고, `_full` 은 스토어 끝(2026-09-10)까지다.
-# 설정은 저장소 `configs/` 의 것을 쓴다(CONFIGS=$REPO/configs 로 넘긴다).
 # `--tickers-file` 을 한 번 더 넘기면 argparse 는 마지막 값을 쓴다 — 위 기본
 # 유니버스를 E안의 역대 S&P500 으로 바꾸는 방법이다.
 run eplan15_0814 "$CONFIGS/strategy_lean_timed.json" \

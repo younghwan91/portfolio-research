@@ -230,7 +230,7 @@ factor/                   → constants, settings                  ← see note 
 scripts/run_taa.py        → taa.data, taa.evaluate, taa.registry, factor.research.overfitting
 scripts/strategy_search_cost.py → constants, factor.io_schema, factor.research.overfitting
 scripts/make_readme_charts.py   → factor.io_schema
-scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures}.py
+scripts/{factor_lab,regime_ic,record_sharadar_fixtures}.py
                                 → constants / settings, factor.*
 ```
 
@@ -306,7 +306,7 @@ The VAA cache (`core/cache.py`) is a separate DuckDB file with tables `price_dat
 | Sharadar bulk `*.csv.zip` (SF1, SEP, DAILY, TICKERS, ACTIONS, SP500, SFP funds) | in | `SharadarProvider.load_csv`, `taa/data.py` (`DEFAULT_ZIP`, a fixed path under the home directory; override with `zip_path`), `scripts/ensure_benchmark.py --funds-zip`. Gitignored and not redistributable |
 | `--tickers-file` (`results/universes/universe_*.txt` or a TICKERS CSV) | in | `cli._read_ticker_file`, which narrows the candidate universe and so the memory the panels need |
 | `--current <csv>` (`ticker,weight`) | in | `opt-factor holdings` via `io_schema.read_current_weights` (sum > 1.5 is read as percent) |
-| `results/oos/oos_*.json` | out | `opt-factor optimize --out`: OOS daily returns as `{unix seconds: return}`, written by `io_schema.write_oos_returns` and read by `io_schema.read_oos_returns` (`scripts/strategy_search_cost.py`, `make_readme_charts.py`, `update_readme_performance.py`) |
+| `results/oos/oos_*.json` | out | `opt-factor optimize --out`: OOS daily returns as `{unix seconds: return}`, written by `io_schema.write_oos_returns` and read by `io_schema.read_oos_returns` (`scripts/strategy_search_cost.py`, `make_readme_charts.py`) |
 | `results/analysis/holdings_*.csv`, `holdings --out` | out | `io_schema.write_holdings_csv`: header `io_schema.HOLDINGS_CSV_HEADER` = `ticker,weight,score,price,name,sector` |
 | `results/analysis/*.csv` | out | IC, correlation, decile and regime tables (`validate --out`, `factor_lab.py`, `regime_ic.py`) |
 | `reports/*.html`, `--out tearsheet.html` | out | `render_tearsheet` (`opt-factor report`) |
@@ -351,7 +351,7 @@ explicit `api_key=` argument to a provider still wins over the environment.
 | `scripts/regime_ic.py` | | Factor IC split by market regime |
 | `scripts/strategy_search_cost.py` | | DSR/PBO cost of the outer strategy search, computed from `results/oos/` only (no store needed) |
 | `scripts/ensure_benchmark.py --store [--check-only]` | | Insert or check the SPY benchmark from the funds bulk |
-| `scripts/update_readme_performance.py`, `scripts/make_readme_charts.py` | | README tables and charts from OOS JSON |
+| `scripts/make_readme_charts.py` | | README charts from OOS JSON (`tests/factor/test_published_numbers.py` checks the README table) |
 | `scripts/record_sharadar_fixtures.py` | | Record real API responses as test fixtures |
 | `scripts/run_backtests.sh` | | Run walk-forward jobs one after another (never in parallel; `STORE=` overrides the store) |
 

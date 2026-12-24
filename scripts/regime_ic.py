@@ -3,6 +3,7 @@
 연구 전용 표다 — `factor_ic_by_regime` 은 전체 표본 평균이라 look-ahead 다.
 """
 
+import argparse
 import pathlib
 import warnings
 
@@ -47,7 +48,12 @@ FACTORS = [
     "NOA",
 ]
 
-store = PITStore("/home/young/data/us.duckdb")
+ap = argparse.ArgumentParser(description=__doc__)
+ap.add_argument("--store", required=True)
+ap.add_argument("--out", required=True, help="IC 표를 쓸 CSV 경로")
+args = ap.parse_args()
+
+store = PITStore(args.store, read_only=True)
 # 표의 팩터가 읽는 분기 필드만 싣는다 (감사 B-9). 모르는 이름은 아래 루프가 알린다.
 ctx = store.build_context(
     quarterly_fields=context_fields(REGISTRY.get(n) for n in FACTORS if n in REGISTRY)
@@ -75,5 +81,5 @@ for name in FACTORS:
 table = factor_ic_by_regime(panels, fwd, regimes)
 cols = [c for c in ["bull_calm", "bull_turbulent", "bear_calm", "bear_turbulent"] if c in table]
 table = table[cols]
-pathlib.Path("/home/young/data/regime_ic.csv").write_text(table.to_csv(), encoding="utf-8")
+pathlib.Path(args.out).write_text(table.to_csv(), encoding="utf-8")
 print((table * 100).round(2).to_string())
