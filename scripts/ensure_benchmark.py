@@ -54,6 +54,9 @@ COLUMNS = {
 #: 잘렸거나 다른 파일을 보고 있는 것이므로 조용히 넘기지 않는다.
 MIN_ROWS = 7_000
 
+#: 종목 가격보다 늦어도 되는 거래일 수 (`factor.pipeline.BENCHMARK_MAX_LAG_DAYS` 와 같다).
+BENCHMARK_MAX_LAG_DAYS = 5
+
 
 def read_from_bulk(zip_path: Path, ticker: str) -> list[tuple[object, ...]]:
     """펀드 벌크(zip)에서 해당 티커 행만 뽑는다.
@@ -124,8 +127,9 @@ def main() -> int:
     """벤치마크 행 수를 검사하고, 모자라면 펀드 벌크에서 다시 적재한다.
 
     Returns:
-        종료 코드. 0 은 정상(이미 있거나 복구 완료), 1 은 행 수 부족(검사 전용 모드
-        이거나 벌크·적재 결과가 ``MIN_ROWS`` 미만), 2 는 스토어나 펀드 벌크 파일이 없음.
+        종료 코드. 0 은 정상(이미 있거나 복구 완료), 1 은 행 수 부족이나 종목보다 일찍 끝남
+        (검사 전용 모드이거나 벌크·적재 결과가 ``MIN_ROWS`` 미만), 2 는 스토어나
+        펀드 벌크 파일이 없음.
     """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--store", required=True, type=Path)
@@ -146,7 +150,21 @@ def main() -> int:
     con = duckdb.connect(str(args.store), read_only=args.check_only)
     n, lo, hi = current_state(con, args.benchmark)
 
-    if n >= MIN_ROWS:
+    # 행 수가 충분해도 종목보다 일찍 끝나면 정상이 아니다 — 타이밍이 옛 판정을 잇는다
+    last_row = con.execute(
+        "select max(date), count(distinct date) filter (where date > ?) from prices", [hi]
+    ).fetchone()
+    assert last_row is not None
+    lag = int(last_row[1])
+    if n >= MIN_ROWS and lag > BENCHMARK_MAX_LAG_DAYS:
+        print(
+            f"!!! 벤치마크 {args.benchmark} 가 {hi} 에서 끝났다 — 종목 가격은 {last_row[0]} 까지 "
+            f"{lag}거래일 더 있다.",
+            file=sys.stderr,
+        )
+        if args.check_only:
+            return 1
+    elif n >= MIN_ROWS:
         print(f"벤치마크 {args.benchmark}: {n:,}행 {lo} ~ {hi} — 정상")
         return 0
 
@@ -182,6 +200,9 @@ def main() -> int:
 
     # 넣었다고 말하기 전에 세어본다.
     n2, lo2, hi2 = current_state(con, args.benchmark)
+    if hi2 == hi and lag > BENCHMARK_MAX_LAG_DAYS:
+        print(f"!!! 펀드 벌크도 {hi2} 에서 끝난다 — 새 벌크가 필요하다", file=sys.stderr)
+        return 1
     if n2 < MIN_ROWS:
         print(f"!!! 적재 후에도 {n2:,}행뿐이다", file=sys.stderr)
         return 1

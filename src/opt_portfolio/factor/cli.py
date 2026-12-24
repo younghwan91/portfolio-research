@@ -35,10 +35,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import re
 import sys
-import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -58,6 +56,7 @@ from opt_portfolio.factor.io_schema import (
     read_current_weights,
     write_holdings_csv,
     write_oos_returns,
+    write_text_atomic,
 )
 from opt_portfolio.factor.library._composites import altman_z_expr
 from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
@@ -182,12 +181,14 @@ def load_strategy(path: str | Path) -> StrategyConfig:
         조립된 전략 설정.
 
     Raises:
-        SystemExit: 설정이 스키마에 맞지 않을 때.
+        SystemExit: 파일을 읽을 수 없거나 설정이 스키마에 맞지 않을 때.
     """
     try:
         config = load_strategy_file(path)
     except ConfigError as exc:
         raise SystemExit(str(exc)) from exc
+    except OSError as exc:
+        raise SystemExit(f"설정 파일을 읽을 수 없습니다: {path} ({exc.strerror})") from exc
     _warn_disabled_guards(config, path)
     return config
 
@@ -203,36 +204,15 @@ def load_space(path: str | Path) -> ParamSpace:
         (예: `("int", 10, 50)`).
 
     Raises:
-        SystemExit: 탐색 공간이 스키마에 맞지 않을 때 (`config_schema.parse_space`).
+        SystemExit: 파일을 읽을 수 없거나 탐색 공간이 스키마에 맞지 않을 때
+            (`config_schema.parse_space`).
     """
     try:
         return load_space_file(path)
     except ConfigError as exc:
         raise SystemExit(str(exc)) from exc
-
-
-def _write_text_atomic(path: Path, text: str) -> None:
-    """텍스트 파일을 임시 파일에 쓴 뒤 교체한다 — 중간에 죽어도 옛 파일이 남는다.
-
-    같은 디렉터리의 임시 파일에 UTF-8 로 쓰고 `os.replace` 로 바꾼다. 권한은
-    `mkstemp` 의 0600 이 아니라 umask 를 따른 일반 파일 권한으로 맞춘다 (리뷰 RP-11).
-
-    Args:
-        path: 쓸 파일 경로.
-        text: 내용.
-    """
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        umask = os.umask(0)
-        os.umask(umask)
-        os.chmod(tmp, 0o666 & ~umask)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    except OSError as exc:
+        raise SystemExit(f"탐색 공간 파일을 읽을 수 없습니다: {path} ({exc.strerror})") from exc
 
 
 # ------------------------------------------------------------------ 서브커맨드
@@ -340,6 +320,12 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         raise SystemExit(
             f"--fsds-dir·--download 는 sec 프로바이더 전용입니다 (지금: {args.provider})"
         )
+    # 스토어를 쓰기 모드로 열면 파일이 생긴다. 오타 난 경로로 빈 스토어를 만들지 않게 먼저 본다
+    for flag, given in (("--csv", args.csv), ("--tickers-file", args.tickers_file)):
+        if given and not Path(given).exists():
+            raise SystemExit(f"{flag} 파일이 없습니다: {given}")
+    if args.tickers is not None and not args.tickers.strip(", "):
+        raise SystemExit("--tickers 가 비었습니다 — 전 종목을 적재하려면 옵션을 빼세요")
     with PITStore(args.store) as store:
         if args.provider == "csv":
             return _ingest_csv(store, args)
@@ -348,6 +334,36 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if args.provider == "sec":
             return _ingest_sec(store, args)
         raise SystemExit(f"알 수 없는 프로바이더: {args.provider}")
+
+
+class _TickerTally:
+    """요청한 티커 중 행이 하나도 오지 않은 것을 센다 (CLAUDE.md §1).
+
+    적재 행 수만 보면 오타나 벤더 커버리지 밖 종목이 "성공" 로그에 묻힌다.
+    """
+
+    def __init__(self, requested: Iterable[str] | None) -> None:
+        """요청 목록으로 만든다. None 이면(전 종목) 아무것도 세지 않는다."""
+        self.requested = None if requested is None else set(requested)
+        self.seen: set[str] = set()
+
+    def add(self, chunk: pd.DataFrame) -> pd.DataFrame:
+        """청크에 나온 티커를 기록하고 청크를 그대로 돌려준다."""
+        if self.requested is not None and "ticker" in chunk.columns:
+            self.seen.update(chunk["ticker"].dropna().astype(str).str.upper().unique())
+        return chunk
+
+    def report(self, table: str, since: str | None = None) -> None:
+        """행이 없는 티커가 있으면 수와 예시를 찍는다."""
+        if self.requested is None:
+            return
+        missing = sorted(self.requested - self.seen)
+        if missing:
+            window = f" ({since} 이후)" if since else ""
+            print(
+                f"  ⚠️ {table}: 요청한 {len(self.requested)}종목 중 {len(missing)}종목은 받은 행이 "
+                f"없습니다{window} — 예: {', '.join(missing[:5])}"
+            )
 
 
 def _assert_unique_keys(store: PITStore, tables: Iterable[str]) -> None:
@@ -382,9 +398,9 @@ def _ingest_csv(store: PITStore, args: argparse.Namespace) -> int:
         종료 코드 0.
 
     Raises:
-        SystemExit: `--csv` 나 `--kind` 가 빠졌을 때, API 전용 옵션
-            (`--since`·`--tables`·`--api`·`--chunk`)을 줬을 때 — 조용히 무시하면 사용자는
-            그 조건으로 적재됐다고 믿는다 (리뷰 CLI-15).
+        SystemExit: `--csv` 나 `--kind` 가 빠졌을 때, 요청한 종목이 파일에 하나도 없을 때,
+            API 전용 옵션 (`--since`·`--tables`·`--api`·`--chunk`)을 줬을 때 — 조용히 무시하면
+            사용자는 그 조건으로 적재됐다고 믿는다 (리뷰 CLI-15).
     """
     from opt_portfolio.factor.data.sharadar import SharadarProvider
 
@@ -419,12 +435,14 @@ def _ingest_csv(store: PITStore, args: argparse.Namespace) -> int:
     # 단계에서 걸러 스토어와 적재 시간을 필요한 만큼만 쓴다.
     wanted = _resolve_universe(store, args)
     keep = set(wanted) if wanted else None
+    tally = _TickerTally(keep)
     total = skipped = rescaled = 0
     for chunk in provider.load_csv(args.csv, args.kind):
         if keep is not None and "ticker" in chunk.columns:
             before = len(chunk)
             chunk = chunk[chunk["ticker"].astype(str).str.upper().isin(keep)]
             skipped += before - len(chunk)
+            tally.add(chunk)
         if args.kind == "prices":
             # 벌크 SEP 를 다시 받으면 벤더가 분할·배당으로 과거 수정주가를 다시
             # 계산했을 수 있다 — 겹침 구간에서 확인하고 저장된 히스토리를 먼저 맞춘다.
@@ -433,6 +451,10 @@ def _ingest_csv(store: PITStore, args: argparse.Namespace) -> int:
     if skipped:
         print(f"  ↳ 유니버스 밖 {skipped}행 제외")
     print(f"{args.kind}: {total}행 적재")
+    if args.kind != "sp500":
+        if keep and not tally.seen:
+            raise SystemExit(f"요청한 {len(keep)}종목이 {args.csv} 에 하나도 없습니다")
+        tally.report(args.kind)
     if rescaled:
         print(f"  ↳ 수정주가 소급 재조정으로 기존 {rescaled}행을 함께 맞췄습니다")
     _assert_unique_keys(store, [_CSV_KIND_TABLES[args.kind]])
@@ -591,25 +613,26 @@ def _ingest_sharadar(store: PITStore, args: argparse.Namespace) -> int:
     for table in tables:
         total = 0
         rescaled = 0
+        tally = _TickerTally(tickers)
         if table == "sf1":
             for chunk in provider.fundamentals(since=args.since, tickers=tickers):
-                total += store.upsert_fundamentals(chunk)
+                total += store.upsert_fundamentals(tally.add(chunk))
         elif table == "sep":
             for chunk in provider.prices(since=args.since, tickers=tickers):
                 # 벤더가 분할·배당으로 과거 수정주가를 다시 계산했는지 겹침
                 # 구간에서 확인하고, 그랬다면 저장된 히스토리를 먼저 맞춘다.
                 # 이걸 건너뛰면 경계에 분할 배수만큼 가짜 수익률이 남는다.
                 rescaled += store.rescale_prices(store.detect_adjustment_factors(chunk))
-                total += store.upsert_prices(chunk)
+                total += store.upsert_prices(tally.add(chunk))
         elif table == "daily":
             for chunk in provider.daily_metrics(since=args.since, tickers=tickers):
-                total += store.upsert_prices(chunk)
+                total += store.upsert_prices(tally.add(chunk))
         elif table == "sf3":
             for chunk in provider.institutions(since=args.since, tickers=tickers):
-                total += store.upsert_institutions(chunk)
+                total += store.upsert_institutions(tally.add(chunk))
         elif table == "sf2":
             for chunk in provider.insiders(since=args.since, tickers=tickers):
-                total += store.upsert_insiders(chunk)
+                total += store.upsert_insiders(tally.add(chunk))
         elif table == "actions":
             for chunk in provider.actions(since=args.since):
                 total += store.upsert_actions(chunk)
@@ -622,10 +645,13 @@ def _ingest_sharadar(store: PITStore, args: argparse.Namespace) -> int:
             wanted = tickers or store.known_tickers()
             if wanted:
                 for i in range(0, len(wanted), 200):
-                    total += store.upsert_tickers(provider.tickers(tickers=wanted[i : i + 200]))
+                    meta = tally.add(provider.tickers(tickers=wanted[i : i + 200]))
+                    total += store.upsert_tickers(meta)
             else:
                 total += store.upsert_tickers(provider.tickers())
         print(f"{table}: {total}행 적재")
+        if table not in ("actions", "sp500"):  # 이 둘은 티커로 거르지 않고 받는다
+            tally.report(table, args.since)
         if rescaled:
             print(f"  ↳ 수정주가 소급 재조정으로 기존 {rescaled}행을 함께 맞췄습니다")
     _assert_unique_keys(store, [_SHARADAR_TABLES[t] for t in tables])
@@ -696,13 +722,21 @@ def _ingest_sec(store: PITStore, args: argparse.Namespace) -> int:
         print(f"FSDS: {len(got)}개 분기 zip ({fsds_dir})")
     provider = SecProvider(fsds_dir)
     tickers = _resolve_universe(store, args)
+    # 출처·생존편향은 **첫 행보다 먼저** 남긴다. 적재가 중간에 죽으면 표시 없는 편향 스토어가
+    # 남고, 다시 돌리면 위의 "다른 출처" 검사에 걸려 이어서 적재할 수도 없었다.
+    # FSDS 가 없으면 여기서 멈춘다 — 빈 스토어에 표시만 남기지 않는다.
+    provider.tickers(tickers=tickers)
+    store.set_store_meta("data_source", "sec")
+    store.set_store_meta(META_SURVIVORSHIP_BIASED, "true")
+    store.set_store_meta("fundamentals_start", provider.fundamentals_start)
     for table in tables:
         total = rescaled = 0
+        tally = _TickerTally(tickers)
         if table == "sf1":
             for chunk in provider.fundamentals(since=args.since, tickers=tickers):
-                total += store.upsert_fundamentals(chunk)
+                total += store.upsert_fundamentals(tally.add(chunk))
         elif table == "tickers":
-            total += store.upsert_tickers(provider.tickers(tickers=tickers))
+            total += store.upsert_tickers(tally.add(provider.tickers(tickers=tickers)))
         else:
             names = tickers or sorted(provider.tickers()["ticker"])
             if args.benchmark and args.benchmark.upper() not in names:
@@ -711,11 +745,10 @@ def _ingest_sec(store: PITStore, args: argparse.Namespace) -> int:
                 rescaled += store.rescale_prices(store.detect_adjustment_factors(chunk))
                 total += store.upsert_prices(chunk)
         print(f"{_SEC_TABLES[table]}: {total}행 적재")
+        if table != "sep":  # 가격은 어댑터가 빠진 종목을 이미 경고한다
+            tally.report(_SEC_TABLES[table], args.since)
         if rescaled:
             print(f"  ↳ 수정주가 소급 재조정으로 기존 {rescaled}행을 함께 맞췄습니다")
-    store.set_store_meta("data_source", "sec")
-    store.set_store_meta(META_SURVIVORSHIP_BIASED, "true")
-    store.set_store_meta("fundamentals_start", provider.fundamentals_start)
     _print_data_warnings(store.data_warnings())
     _assert_unique_keys(store, [_SEC_TABLES[t] for t in tables])
     return 0
@@ -916,7 +949,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     report = pd.DataFrame(rows).sort_values("t", ascending=False)
     print(report.to_string(index=False))
     if args.out:
-        report.to_json(args.out, orient="records", indent=2)
+        write_text_atomic(Path(args.out), report.to_json(orient="records", indent=2))
         print(f"\n저장: {args.out}")
     return 0
 
@@ -925,7 +958,7 @@ def cmd_backtest(args: argparse.Namespace, *, cache: PipelineCache | None = None
     """`backtest` — 단일 백테스트 통계를 출력한다 (참고용, 공식 성과 아님).
 
     Args:
-        args: 파싱된 인자. `_pipeline` 의 인자를 읽는다.
+        args: 파싱된 인자. `_pipeline` 의 인자와 `out`(통계 JSON 경로)을 읽는다.
         cache: `_pipeline` 캐시 (TUI 세션). None 이면 매번 새로 만든다.
 
     Returns:
@@ -933,8 +966,11 @@ def cmd_backtest(args: argparse.Namespace, *, cache: PipelineCache | None = None
     """
     pipeline, config = _pipeline(args, cache)
     result = pipeline.run(config, start=args.start, end=args.end)
-    stats = result.stats()
-    print(pd.Series(stats).to_string())
+    stats = pd.Series(result.stats())
+    print(stats.to_string())
+    if getattr(args, "out", None):
+        write_text_atomic(Path(args.out), stats.to_json(indent=2))
+        print(f"\n저장: {args.out}")
     print(
         "\n⚠️  단일 백테스트는 공식 성과가 아닙니다. "
         "전략 승인은 `opt-factor optimize` (walk-forward + DSR) 로 하세요."
@@ -1031,7 +1067,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         data_warnings=data_warnings,
     )
     out = Path(args.out)
-    _write_text_atomic(out, html)
+    write_text_atomic(out, html)
     print(f"티어시트 저장: {out}  ({out.stat().st_size / 1024:.0f} KB)")
     return 0
 
@@ -1160,6 +1196,14 @@ def cmd_holdings(args: argparse.Namespace, *, cache: PipelineCache | None = None
             current = read_current_weights(args.current)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
+        except OSError as exc:
+            raise SystemExit(f"--current 를 읽을 수 없습니다: {args.current}") from exc
+        unknown = sorted(set(current.index) - set(pipeline.close.columns))
+        if unknown:
+            print(
+                f"⚠️  현재 보유 {len(unknown)}종목은 이 전략의 후보에 없습니다 "
+                f"({', '.join(unknown[:5])}) — 전량 매도로 계산합니다. 티커 오타인지 확인하세요"
+            )
 
     meta = pipeline.ctx.meta
     held = current_holdings(
@@ -1297,7 +1341,7 @@ def cmd_pbo(args: argparse.Namespace) -> int:
             "end": str(end.date()),
             "select_train_end": None if train_end is None else str(train_end.date()),
         }
-        _write_text_atomic(Path(args.out), json.dumps(payload, ensure_ascii=False, indent=2))
+        write_text_atomic(Path(args.out), json.dumps(payload, ensure_ascii=False, indent=2))
         print(f"저장: {args.out}  (`opt-factor report --pbo` 로 티어시트 관문 ④ 에 넣는다)")
     return 0
 
@@ -1464,7 +1508,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["direct", "ndl"],
         help="sharadar 직판(기본 direct) 또는 Nasdaq Data Link 폴백",
     )
-    p.add_argument("--since", default=None)
+    p.add_argument("--since", type=_date_arg, default=None)
     p.add_argument("--tickers", default=None, help="쉼표 구분 종목 제한 (파일럿용)")
     p.add_argument(
         "--tickers-file",
@@ -1507,8 +1551,8 @@ def _build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_)
         p.add_argument("--store", required=True)
         p.add_argument("--config", required=True)
-        p.add_argument("--start", default=None)
-        p.add_argument("--end", default=None)
+        p.add_argument("--start", type=_date_arg, default=None)
+        p.add_argument("--end", type=_date_arg, default=None)
         p.add_argument("--out", default=None)
         p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
         p.set_defaults(fn=fn)
@@ -1517,10 +1561,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--store", required=True)
     p.add_argument("--config", required=True)
     p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
-    p.add_argument("--as-of", default=None, help="기준일 (기본: 최신 신호일)")
+    p.add_argument("--as-of", type=_date_arg, default=None, help="기준일 (기본: 최신 신호일)")
     p.add_argument("--current", default=None, help="현재 보유 CSV (ticker,weight) → 매매 계획")
-    p.add_argument("--start", default=None)
-    p.add_argument("--end", default=None)
+    p.add_argument("--start", type=_date_arg, default=None)
+    p.add_argument("--end", type=_date_arg, default=None)
     p.add_argument("--out", default=None)
     p.set_defaults(fn=cmd_holdings)
 
@@ -1529,8 +1573,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", required=True)
     # _pipeline 이 args.tickers_file 을 읽는다 — 빠지면 report 가 항상 AttributeError
     p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
-    p.add_argument("--start", default=None)
-    p.add_argument("--end", default=None)
+    p.add_argument("--start", type=_date_arg, default=None)
+    p.add_argument("--end", type=_date_arg, default=None)
     p.add_argument("--out", default="tearsheet.html")
     p.add_argument("--title", default="Factor Strategy Tearsheet")
     p.add_argument("--pbo", default=None, help="`opt-factor pbo --out` JSON → 관문 ④")
@@ -1541,8 +1585,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", required=True)
     p.add_argument("--space", required=True)
     p.add_argument("--tickers-file", default=None, help="후보 유니버스 — 패널 크기를 줄인다")
-    p.add_argument("--start", default=None)
-    p.add_argument("--end", default=None)
+    p.add_argument("--start", type=_date_arg, default=None)
+    p.add_argument("--end", type=_date_arg, default=None)
     p.add_argument("--grid-steps", type=int, default=4, help="연속 축을 몇 단계로 이산화하는가")
     p.add_argument("--blocks", type=int, default=10, help="CSCV 블록 수 (짝수)")
     p.add_argument(
@@ -1576,8 +1620,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=1,
         help="상위 k개 파라미터의 검증 수익률을 평균 (1 = 최적값 하나)",
     )
-    p.add_argument("--start", default=None)
-    p.add_argument("--end", default=None)
+    p.add_argument("--start", type=_date_arg, default=None)
+    p.add_argument("--end", type=_date_arg, default=None)
     p.add_argument("--out", default=None)
     p.set_defaults(fn=cmd_optimize)
 
@@ -1585,6 +1629,49 @@ def _build_parser() -> argparse.ArgumentParser:
     for action in sub._choices_actions:
         sub.choices[action.dest].description = action.help
     return parser
+
+
+def _date_arg(value: str) -> str:
+    """날짜 인자를 파싱 단계에서 확인한다. 형식은 바꾸지 않고 그대로 돌려준다.
+
+    Args:
+        value: 사용자가 준 문자열.
+
+    Returns:
+        value 그대로.
+
+    Raises:
+        argparse.ArgumentTypeError: 날짜로 읽을 수 없을 때.
+    """
+    try:
+        parsed = pd.Timestamp(value)
+    except ValueError:
+        parsed = pd.NaT
+    if pd.isna(parsed):
+        raise argparse.ArgumentTypeError(f"날짜가 아닙니다: {value!r} (예: 2020-01-31)")
+    return value
+
+
+def _check_output_dir(args: argparse.Namespace) -> None:
+    """`--out` 의 디렉터리가 없으면 계산 전에 멈춘다.
+
+    결과는 맨 끝에 쓴다 — walk-forward 몇 시간을 돈 뒤 경로 오타로 결과를 잃지 않는다.
+    `demo` 의 `--out` 은 만들 디렉터리라 제외한다.
+
+    Args:
+        args: 파싱된 인자. `fn`·`out` 을 읽는다.
+
+    Raises:
+        SystemExit: 디렉터리가 없거나 `--out` 이 디렉터리일 때.
+    """
+    out = getattr(args, "out", None)
+    if not out or args.fn is cmd_demo:
+        return
+    path = Path(out)
+    if not path.parent.is_dir():
+        raise SystemExit(f"--out 디렉터리가 없습니다: {path.parent}")
+    if path.is_dir():
+        raise SystemExit(f"--out 은 파일 경로여야 합니다 (디렉터리입니다): {path}")
 
 
 def _utf8_stdio() -> None:
@@ -1613,6 +1700,7 @@ def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
+    _check_output_dir(args)
     return int(args.fn(args))
 
 

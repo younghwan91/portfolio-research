@@ -52,8 +52,11 @@ if ! uv run --project "$REPO" python "$REPO/scripts/ensure_benchmark.py" \
     exit 1
 fi
 
+FAILED=""
+KNOWN=""
 run() {
     name=$1
+    KNOWN="$KNOWN $name"
     config=$2
     shift 2
     if [ -n "$JOBS" ]; then
@@ -86,6 +89,7 @@ run() {
     # "돌고 있다" 는 인상만 남고 결과 파일이 없다는 사실은 몇 시간 뒤에 안다.
     if [ "$status" -ne 0 ]; then
         echo "!!! $name 실패 (종료코드 $status) — $LOGS/opt_$name.log 확인"
+        FAILED="$FAILED $name"
     else
         grep -E "Deflated|OOS Sharpe|Maximum resident" "$LOGS/opt_$name.log"
     fi
@@ -145,4 +149,15 @@ run eplan50_0814 "$CONFIGS/strategy_lean_timed_slip50.json" \
     --tickers-file "$UNIVERSE_SP500" --end 2026-08-14
 run eplan15_full "$CONFIGS/strategy_lean_timed.json" --tickers-file "$UNIVERSE_SP500"
 run eplan50_full "$CONFIGS/strategy_lean_timed_slip50.json" --tickers-file "$UNIVERSE_SP500"
+# 오타 난 JOBS 이름은 아무것도 돌리지 않고 "완료" 로 끝났다.
+for job in $JOBS; do
+    case " $KNOWN " in
+        *" $job "*) ;;
+        *) echo "!!! 모르는 작업 이름: $job"; FAILED="$FAILED $job" ;;
+    esac
+done
+if [ -n "$FAILED" ]; then
+    echo "!!! 실패:$FAILED ($(date +%H:%M:%S))"
+    exit 1
+fi
 echo "전체 완료 $(date +%H:%M:%S)"
