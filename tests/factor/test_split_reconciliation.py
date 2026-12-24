@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -237,3 +238,78 @@ class TestNullKeyRows:
 
         assert n == 1, "정상 행은 들어가야 한다"
         assert "키 결측" in caplog.text, "조용히 버리면 안 된다"
+
+
+class TestReconcileAdjustments:
+    """이어 붙이면 경계가 깨지는 종목은 넣지 않는다 (2026-12-24 리뷰)."""
+
+    def test_short_overlap_is_withheld_until_it_can_be_decided(self, store, caplog) -> None:
+        store.upsert_prices(_history("AAPL"))
+        store.upsert_prices(_history("MSFT"))
+        split = pd.concat([_incremental("AAPL", 0.5).tail(3), _incremental("MSFT", 1.0)])
+
+        for _ in range(2):  # 옛 구현은 첫 적재가 증거를 덮어 두 번째부터 조용했다
+            caplog.clear()
+            with caplog.at_level("WARNING"):
+                kept, _n = store.reconcile_adjustments(split)
+            store.upsert_prices(kept)
+            assert set(kept["ticker"]) == {"MSFT"}
+            assert "가격 적재 보류 1종목" in caplog.text
+
+    def test_wider_overlap_repairs_a_withheld_ticker(self, tmp_path) -> None:
+        path = tmp_path / "s.duckdb"
+        with PITStore(path) as store:
+            store.upsert_prices(_history("AAPL"))
+            kept, _n = store.reconcile_adjustments(_incremental("AAPL", 0.5).tail(2))
+            assert kept.empty
+        with PITStore(path) as store:
+            kept, n = store.reconcile_adjustments(_incremental("AAPL", 0.5))
+            store.upsert_prices(kept)
+            assert n > 0
+            closes = pd.Series(_closes(store, "AAPL"))
+        assert closes.pct_change().abs().max() < 0.05
+
+    def test_correction_of_old_rows_still_goes_in(self, store) -> None:
+        store.upsert_prices(_history("AAPL"))
+        kept, n = store.reconcile_adjustments(_prices("AAPL", [DAYS[2]], [104.0 * 1.05]))
+        assert (len(kept), n) == (1, 0)
+
+    @pytest.mark.parametrize("price", [0.8, 3.0, 8.0])
+    def test_rounding_of_a_cheap_stock_is_not_inconsistency(self, store, price) -> None:
+        """소수 셋째 자리 반올림 때문에 1:10 병합이 보류되고 +900% 수익률이 남았다."""
+        days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2024-01-01", periods=30)]
+        walk = price * np.exp(np.cumsum(np.random.default_rng(0).normal(0, 0.02, 30)))
+        store.upsert_prices(_prices("REV", days[:20], list(np.round(walk[:20], 3))))
+        kept, _n = store.reconcile_adjustments(
+            _prices("REV", days[10:], list(np.round(walk[10:] * 10, 3)))
+        )
+        store.upsert_prices(kept)
+        closes = pd.Series(_closes(store, "REV"))
+        assert len(closes) == 30
+        assert closes.pct_change().abs().max() < 0.1
+
+    def test_full_reload_split_across_chunks_is_not_scaled_twice(self, store) -> None:
+        days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2024-01-01", periods=20)]
+        store.upsert_prices(_prices("AAPL", days, [100.0] * 20))
+        reload = _prices("AAPL", days, [50.0] * 20)
+        for chunk in (reload.iloc[:3], reload.iloc[3:]):  # 청크 경계가 이력 앞쪽을 자른다
+            kept, _n = store.reconcile_adjustments(chunk)
+            store.upsert_prices(kept)
+        assert _closes(store, "AAPL") == pytest.approx([50.0] * 20)
+
+
+def test_reused_ticker_is_not_merged_into_the_old_company(store, caplog) -> None:
+    meta = pd.DataFrame(
+        {"ticker": ["ABC", "XYZ"], "permaticker": ["111", "5"], "name": ["Old", "X"]}
+    )
+    store.upsert_tickers(meta)
+    fresh = pd.DataFrame(
+        {"ticker": ["ABC", "XYZ"], "permaticker": ["999", "5"], "name": ["New", "Y"]}
+    )
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            store.upsert_tickers(fresh)
+        assert "재사용된 티커 1개" in caplog.text
+    names = dict(store.conn.execute("SELECT ticker, name FROM tickers").fetchall())
+    assert names == {"ABC": "Old", "XYZ": "Y"}

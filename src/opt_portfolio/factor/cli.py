@@ -446,7 +446,8 @@ def _ingest_csv(store: PITStore, args: argparse.Namespace) -> int:
         if args.kind == "prices":
             # 벌크 SEP 를 다시 받으면 벤더가 분할·배당으로 과거 수정주가를 다시
             # 계산했을 수 있다 — 겹침 구간에서 확인하고 저장된 히스토리를 먼저 맞춘다.
-            rescaled += store.rescale_prices(store.detect_adjustment_factors(chunk))
+            chunk, n_rescaled = store.reconcile_adjustments(chunk)
+            rescaled += n_rescaled
         total += upsert(chunk)
     if skipped:
         print(f"  ↳ 유니버스 밖 {skipped}행 제외")
@@ -622,8 +623,9 @@ def _ingest_sharadar(store: PITStore, args: argparse.Namespace) -> int:
                 # 벤더가 분할·배당으로 과거 수정주가를 다시 계산했는지 겹침
                 # 구간에서 확인하고, 그랬다면 저장된 히스토리를 먼저 맞춘다.
                 # 이걸 건너뛰면 경계에 분할 배수만큼 가짜 수익률이 남는다.
-                rescaled += store.rescale_prices(store.detect_adjustment_factors(chunk))
-                total += store.upsert_prices(tally.add(chunk))
+                chunk, n_rescaled = store.reconcile_adjustments(tally.add(chunk))
+                rescaled += n_rescaled
+                total += store.upsert_prices(chunk)
         elif table == "daily":
             for chunk in provider.daily_metrics(since=args.since, tickers=tickers):
                 total += store.upsert_prices(tally.add(chunk))
@@ -742,7 +744,8 @@ def _ingest_sec(store: PITStore, args: argparse.Namespace) -> int:
             if args.benchmark and args.benchmark.upper() not in names:
                 names = [*names, args.benchmark.upper()]
             for chunk in provider.prices(since=args.since, tickers=names):
-                rescaled += store.rescale_prices(store.detect_adjustment_factors(chunk))
+                chunk, n_rescaled = store.reconcile_adjustments(chunk)
+                rescaled += n_rescaled
                 total += store.upsert_prices(chunk)
         print(f"{_SEC_TABLES[table]}: {total}행 적재")
         if table != "sep":  # 가격은 어댑터가 빠진 종목을 이미 경고한다

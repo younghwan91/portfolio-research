@@ -365,10 +365,7 @@ class SharadarProvider:
             params["lastupdated.gte"] = since
         for chunk in self._paginate("DAILY", params, tickers):
             frame = normalize_columns(chunk, "sharadar")
-            for col in ("mcap", "ev"):
-                if col in frame.columns:
-                    frame[col] = pd.to_numeric(frame[col], errors="coerce") * 1e6
-            yield frame
+            yield _millions_to_dollars(frame)
 
     def institutions(
         self, since: str | None = None, tickers: list[str] | None = None
@@ -885,9 +882,35 @@ def _csv_daily(df: pd.DataFrame) -> pd.DataFrame:
         정규화된 프레임. `mcap`·`ev` 는 달러 단위.
     """
     frame = normalize_columns(df, "sharadar")
+    return _millions_to_dollars(frame)
+
+
+def _millions_to_dollars(frame: pd.DataFrame) -> pd.DataFrame:
+    """DAILY 의 `mcap`·`ev` 를 백만 달러에서 달러로 바꾼다.
+
+    숫자로 읽지 못한 값은 결측이 되므로 수를 세어 경고한다 — 여기서 이미 결측으로 바뀌면
+    스토어의 변환 실패 집계(ST-12)에 잡히지 않고, 시총 필터가 그 종목을 조용히 뺀다.
+
+    Args:
+        frame: 정규화된 DAILY 프레임. 제자리에서 고친다.
+
+    Returns:
+        같은 프레임.
+    """
     for col in ("mcap", "ev"):
-        if col in frame.columns:
-            frame[col] = pd.to_numeric(frame[col], errors="coerce") * 1e6
+        if col not in frame.columns:
+            continue
+        values = pd.to_numeric(frame[col], errors="coerce")
+        given = frame[col].notna() & (frame[col].astype(str).str.strip() != "")
+        bad = given & values.isna()
+        if bad.any():
+            logger.warning(
+                "DAILY %s: 숫자로 읽지 못한 값 %d개를 결측으로 둔다 (예: %s)",
+                col,
+                int(bad.sum()),
+                ", ".join(repr(v) for v in frame.loc[bad, col].head(3)),
+            )
+        frame[col] = values * 1e6
     return frame
 
 

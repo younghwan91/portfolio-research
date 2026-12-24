@@ -276,8 +276,8 @@ opt-factor ingest --store us.duckdb --provider sharadar --tables sf1,sep \
   --tickers AAPL,MSFT,NVDA
 
 # 일간 증분 (cron)
-opt-factor ingest --store us.duckdb --provider sharadar --tables sf1,sep,daily \
-  --since $(date -d '-3 day' +%F)
+opt-factor ingest --store us.duckdb --provider sharadar --tables sf1,sep,daily,sp500 \
+  --since $(date -d '-14 day' +%F)   # 분할 판정에 겹침 5거래일이 필요하다
 
 # 상태 · 검증 · 백테스트 · 리포트 · 공식 성과
 opt-factor status   --store us.duckdb
@@ -473,7 +473,7 @@ uv run opt-factor status --store ~/data/sec.duckdb  # survivorship_biased=true �
   아니라 **유니버스 자체**에 있다.
 - 원본 대조(2023~2024, AAPL·MSFT·NKE·JNJ 20분기): revenue·gp·intangibles·fcf·datekey 가 Sharadar 와
   같다. 예외 하나 — JNJ 2023Q4 매출 21.4B vs Sharadar 13.5B(Kenvue 분리로 FY 값이 재분류돼 FY − YTD9 가
-  어긋난다). 시총(`closeunadj` × 공시된 최신 발행주식수)은 AAPL·NKE 2024-03 첫 주에 Sharadar 와 0.1~0.2% 안.
+  어긋난다). 시총(`closeunadj` × 공시된 최신 발행주식수 × 그 기준일 뒤의 분할 비율)은 AAPL·NKE 2024-03 첫 주에 Sharadar 와 0.1~0.2% 안.
   NKE 처럼 주식 클래스가 여럿이면 발행주식수가 클래스별로만 실려 클래스 합을 쓴다.
 - 섹터는 SIC 근사다: Sharadar 보통주 17,007종목 중 섹터 일치 80.0%, **금융(Financial Services·Real Estate)
   여부 일치 98.5%**(SPAC SIC 6770 은 Sharadar 처럼 Industrials, REIT 6798 은 Real Estate).

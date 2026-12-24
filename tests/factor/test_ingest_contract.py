@@ -343,6 +343,17 @@ class TestInsiderPageMerge:
         assert out["insider_net_shares"].tolist() == [-100.0]
 
 
+def test_unreadable_daily_values_are_counted(caplog: pytest.LogCaptureFixture) -> None:
+    """백만 달러 환산이 먼저 결측으로 바꿔 스토어의 변환 실패 집계(ST-12)를 비켜 갔다."""
+    raw = pd.DataFrame({"mcap": ["1234.5", "1,234.5", "", None], "ev": [1.0, 2.0, 3.0, 4.0]})
+    with caplog.at_level(logging.WARNING):
+        out = sharadar._millions_to_dollars(raw)
+    assert out["mcap"].iloc[0] == 1234.5e6
+    assert out["mcap"].isna().tolist() == [False, True, True, True]
+    assert "DAILY mcap: 숫자로 읽지 못한 값 1개" in caplog.text
+    assert "DAILY ev" not in caplog.text
+
+
 # ----------------------------------------------------------------- SH-12 · SH-15
 
 

@@ -217,3 +217,14 @@ class TestStoreCandidates:
         members = ctx.index_membership["sp500"]
         assert members["BIG"].all()
         assert not members["SMALL"].any()
+
+
+@pytest.mark.parametrize(("end", "warned"), [("2020-06-15", False), ("2020-09-30", True)])
+def test_outdated_history_is_reported(caplog, end: str, warned: bool) -> None:
+    """이력 갱신이 멈추면 옛 구성을 영원히 쓴다 — 조용히 지나가지 않는다."""
+    events = pd.DataFrame(
+        {"date": ["2020-03-31"] * 2, "action": ["historical"] * 2, "ticker": ["A", "B"]}
+    )
+    with caplog.at_level("WARNING"):
+        reconstruct_membership(events, pd.bdate_range("2020-03-31", end), None)
+    assert ("지수 편입 이력이 2020-03-31 에서 끝났는데" in caplog.text) is warned
