@@ -166,7 +166,12 @@ class FactorSpec:
         """
         return self.scoring_expr().required_fields()
 
-    def score_panel(self, ctx: PanelContext, dates: pd.DatetimeIndex) -> pd.DataFrame:
+    def score_panel(
+        self,
+        ctx: PanelContext,
+        dates: pd.DatetimeIndex,
+        universe: pd.DataFrame | None = None,
+    ) -> pd.DataFrame:
         """주어진 날짜들에서의 스코어 패널 — 파이프라인·CLI·연구 스크립트의 공통 진입점.
 
         `ctx.eval_daily(self.scoring_expr()).reindex(dates, method="ffill")` 과 값이 같다.
@@ -185,9 +190,13 @@ class FactorSpec:
         Args:
             ctx: 평가 컨텍스트.
             dates: 스코어를 낼 날짜들 (보통 신호일).
+            universe: (거래일 × ticker) 편입 마스크. 주면 그날 유니버스 밖 종목을 윈저·중립화
+                **전에** NaN 으로 지운다 — 횡단면 통계에 살 수 없는 종목(나중에 편입될 종목
+                포함)이 섞이지 않는다. 마스크에 없는 날짜·종목은 밖으로 본다. None 이면 패널
+                전 종목이 횡단면이다(연구 스크립트).
 
         Returns:
-            (dates × ticker) 스코어 프레임.
+            (dates × ticker) 스코어 프레임. universe 를 주면 유니버스 밖은 NaN.
         """
         base = self._scoring_base().eval(ctx)
         if base.grid == "daily":
@@ -195,12 +204,23 @@ class FactorSpec:
                 base = base.with_data(base.data.reindex(dates))
         elif bool(dates.isin(ctx.trading_calendar).all()):
             base = Panel(ctx.promote_at(base.data, base.avail, dates), "daily")
+        if universe is not None:
+            if base.grid != "daily":
+                base = Panel(ctx.to_daily(base.data, base.avail), "daily")
+            base = base.with_data(base.data.where(_mask_like(universe, base.data)))
         # 기본 표현식은 한 번만 평가하고, 나머지 꼬리는 Given 리프 위에 같은 정의로 건다.
         scoring = self._with_tail(Given(base))
         del base
         out = ctx.eval_daily(scoring)
         del scoring
-        return out.reindex(dates, method="ffill")
+        out = out.reindex(dates, method="ffill")
+        # ffill 로 앞 날짜의 행을 가져온 경우에도 그날의 유니버스를 지킨다
+        return out if universe is None else out.where(_mask_like(universe, out))
+
+
+def _mask_like(mask: pd.DataFrame, frame: pd.DataFrame) -> pd.DataFrame:
+    """불리언 마스크를 frame 의 행·열에 맞춘다. 마스크에 없는 칸은 False."""
+    return mask.reindex(index=frame.index, columns=frame.columns, fill_value=False)
 
 
 class FactorRegistry:

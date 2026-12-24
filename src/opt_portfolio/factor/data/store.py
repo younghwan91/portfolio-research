@@ -1272,7 +1272,18 @@ class PITStore:
         avail = raw.pivot_table(
             index="calendardate", columns="ticker", values="datekey", aggfunc="min"
         )
-        return frames, avail
+        # 분기 연산(ttm·yoy)은 "현재 행의 공시일 = 창 안의 가장 늦은 공시일" 을 전제로 한다
+        # (`dsl.expr.Panel`). 앞 분기가 뒤늦게 공시되면 전제가 깨져 공시 전 값이 TTM 에 들어간다.
+        # 뒤 분기의 가용일을 앞 분기 공시일까지 미뤄 전제를 여기서 보장한다(보수적인 쪽).
+        ordered = avail.cummax()
+        late = int((ordered > avail).to_numpy().sum())
+        if late:
+            logger.warning(
+                "%s: 앞 분기보다 먼저 공시된 분기 %d칸 — 가용일을 앞 분기 공시일로 미룬다",
+                table,
+                late,
+            )
+        return frames, ordered.where(avail.notna())
 
     def _load_prices(
         self,

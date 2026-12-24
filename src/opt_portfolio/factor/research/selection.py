@@ -61,6 +61,22 @@ def _usable_dates(forward_returns: pd.DataFrame, end: pd.Timestamp, lag: int) ->
     return usable
 
 
+def _mean_with_enough_obs(ic: pd.Series, min_obs: int) -> float:
+    """유효(NaN 아닌) IC 가 `min_obs` 개 이상일 때만 평균을 낸다.
+
+    `.mean()` 은 NaN 을 건너뛰므로 그리드 행 수만 확인하면 한 달짜리 우연한 IC 가 수십 달의
+    평균을 이긴다 (`regime.factor_ic_by_regime` 의 RG-4 와 같은 문제).
+
+    Args:
+        ic: 날짜별 IC. 횡단면이 얇은 날은 NaN.
+        min_obs: 필요한 최소 유효 관측 수.
+
+    Returns:
+        평균 IC. 관측이 모자라면 NaN.
+    """
+    return float(ic.mean()) if ic.notna().sum() >= min_obs else float("nan")
+
+
 def select_factors(
     panels: dict[str, pd.DataFrame],
     forward_returns: pd.DataFrame,
@@ -79,7 +95,8 @@ def select_factors(
         end: 학습 구간의 끝 — 이 이후 데이터는 보지 않는다
         k: 고를 팩터 수
         min_ic: 이 값 이하의 평균 IC 는 담지 않는다 (기본 0 = 양수만)
-        min_months: 이보다 관측(그리드 행)이 적으면 선택하지 않고 전체를 쓴다
+        min_months: 그리드 행이 이보다 적으면 선택하지 않고 전체를 쓴다. 팩터별로도 유효
+            (NaN 아닌) IC 가 이보다 적으면 근거 없음으로 보고 고르지 않는다.
         lag: IC 확정 지연(그리드 행 = 월간 그리드에서 개월). 순방향 수익을 쓰므로
             최근 구간의 IC 는 아직 알 수 없다 — 그만큼 잘라낸다.
 
@@ -110,7 +127,7 @@ def select_factors(
     scores: dict[str, float] = {}
     for name, panel in panels.items():
         ic = rank_ic(panel.reindex(usable), fwd)
-        mean_ic = float(ic.mean())
+        mean_ic = _mean_with_enough_obs(ic, min_months)
         if pd.notna(mean_ic):
             scores[name] = mean_ic
 
@@ -200,7 +217,8 @@ def select_factors_residual(
         end: 학습 구간의 끝 — 이 이후 데이터는 보지 않는다.
         k: 고를 팩터 수 상한.
         min_ic: 기여도(잔차 IC 평균)가 이 값 이하면 선택을 멈춘다.
-        min_months: 이보다 관측(그리드 행)이 적으면 선택하지 않고 전체를 쓴다.
+        min_months: 그리드 행이 이보다 적으면 선택하지 않고 전체를 쓴다. 후보별로도 유효
+            (NaN 아닌) IC 가 이보다 적으면 근거 없음으로 보고 고르지 않는다.
         lag: IC 확정 지연(그리드 행). 최근 lag 개 날짜를 잘라낸다.
 
     Returns:
@@ -247,7 +265,7 @@ def select_factors_residual(
         contribution: dict[str, float] = {}
         if not chosen:
             for n in remaining:
-                contribution[n] = float(rank_ic(normalized[n], fwd).mean())
+                contribution[n] = _mean_with_enough_obs(rank_ic(normalized[n], fwd), min_months)
         else:
             resid = np.full((len(remaining), len(usable), len(tickers)), np.nan)
             for i in range(len(usable)):
@@ -256,7 +274,7 @@ def select_factors_residual(
                 resid[:, i, :] = _residualize(cand, sel).T
             for j, n in enumerate(remaining):
                 frame = pd.DataFrame(resid[j], index=usable, columns=tickers)
-                contribution[n] = float(rank_ic(frame, fwd).mean())
+                contribution[n] = _mean_with_enough_obs(rank_ic(frame, fwd), min_months)
 
         valid = {n: v for n, v in contribution.items() if pd.notna(v)}
         if not valid:

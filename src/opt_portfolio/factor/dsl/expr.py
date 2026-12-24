@@ -66,8 +66,8 @@ class Panel:
 
     트랜스폼(TTM/Growth/Shift)은 avail 을 그대로 보존한다. 과거 분기를
     참조하지만 datekey 는 종목 내에서 단조증가하므로 현재 행의 공시일이
-    곧 전체 윈도의 최댓값이다 (정정공시 재정렬은 어댑터에서 최초 공시
-    기준으로 dedup 하는 것을 전제로 한다 — store.py 참조).
+    곧 전체 윈도의 최댓값이다 (`PITStore._load_quarterly` 가 최초 공시로
+    dedup 하고, 뒤 분기의 가용일을 앞 분기 공시일 이상으로 맞춰 보장한다).
 
     Attributes:
         data: (date × ticker) 값 프레임. 분기 그리드면 date 는 calendardate.
