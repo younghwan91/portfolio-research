@@ -263,8 +263,8 @@ def rebalance_plan(target: pd.Series, current: pd.Series) -> pd.DataFrame:
 
     Returns:
         ticker 인덱스, 컬럼 = target / current / diff / action. 목표·현재가 모두 0 인
-        종목은 뺀다. action 은 목표가 0 이면 '매도', 현재가 0 이면 '매수', 나머지는
-        '유지'. diff 내림차순.
+        종목은 뺀다. action 은 목표가 0 이면 '매도', 현재가 0 이면 '매수', 둘 다
+        있으면 비중에 따라 '확대'·'축소'·'유지'(같을 때만). diff 내림차순.
 
     Raises:
         ValueError: 어느 입력이든 유한하지 않거나 음수인 비중이 있거나 합이 1 을
@@ -281,6 +281,9 @@ def rebalance_plan(target: pd.Series, current: pd.Series) -> pd.DataFrame:
     diff = tgt - cur
 
     action = pd.Series("유지", index=tgt.index, dtype=object)
+    same = np.isclose(tgt, cur, rtol=0.0, atol=WEIGHT_SUM_TOL)
+    action[(diff > 0) & ~same] = "확대"
+    action[(diff < 0) & ~same] = "축소"
     action[cur == 0] = "매수"
     action[tgt == 0] = "매도"
 

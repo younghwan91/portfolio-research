@@ -127,7 +127,7 @@ Quant backtests fail in well-known ways. Each is blocked structurally under one 
 - **Factor set screening is uncharged** — 124 factors were screened to reach the 5 in use. The outer search over 35 strategies is charged, but its PBO mixes pre- and post-audit outputs and is not decidable.
 - **Published figures predate two engine fixes** and have not been re-measured. Factor ranks are now computed only among stocks eligible that day; before, stocks that joined the index later also moved the ranks. And the engine now trades the 200-day overlay at the next close, like stock signals. Trading on the close it decided on was optimistic (one more day of lag cost Sharpe 0.02 point-in-time).
 - **No separate delisting return.** A delisted holding exits at its last recorded price; no extra loss is added.
-- **Data stops at 2026-08-14** — the Sharadar feed was discontinued on 2026-09-14, so live `ingest` no longer rebuilds the local store; checked-in `results/` remain reproducible.
+- **Data stops at 2026-08-14** — the Sharadar feed was discontinued on 2026-09-14, so the author's store is no longer updated. `ingest` works with your own Sharadar subscription; checked-in `results/` remain reproducible.
 - **No adopted TAA config** — `strategies/` (original VAA) is in-sample on yfinance; use `taa/` for fair comparison.
 
 > ⚠️ All backtests are historical and do not guarantee future returns.

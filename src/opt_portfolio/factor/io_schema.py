@@ -83,7 +83,7 @@ COL_TARGET = "target"
 COL_CURRENT = "current"
 #: 목표 − 현재.
 COL_DIFF = "diff"
-#: '매수'·'매도'·'유지'.
+#: '매수'·'매도'·'확대'·'축소'·'유지'.
 COL_ACTION = "action"
 
 #: `holdings.rebalance_plan` 이 돌려주는 컬럼 (순서 고정).

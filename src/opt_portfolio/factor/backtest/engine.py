@@ -37,6 +37,7 @@ from opt_portfolio.factor.backtest.costs import CostModel
 from opt_portfolio.factor.portfolio.covariance import DegenerateCovarianceError
 from opt_portfolio.factor.portfolio.weights import (
     DEFAULT_IR_SCALE,
+    SCHEMES,
     cap_sector_weights,
     compute_weights,
 )
@@ -120,9 +121,18 @@ class BacktestConfig:
         """필드 값을 검증한다.
 
         Raises:
-            ValueError: hold_multiple 이 1.0 미만일 때 (청산 문턱이 진입보다 좁다),
+            ValueError: 모르는 비중 스킴·리밸런싱 주기일 때,
+                hold_multiple 이 1.0 미만일 때 (청산 문턱이 진입보다 좁다),
                 또는 공분산 스킴인데 cov_window 가 MIN_COV_OBS 미만일 때.
         """
+        if self.weighting not in SCHEMES:
+            raise ValueError(f"알 수 없는 비중 스킴 '{self.weighting}'. 지원: {sorted(SCHEMES)}")
+        try:
+            pd.tseries.frequencies.to_offset(self.rebalance)
+        except ValueError as exc:
+            raise ValueError(
+                f"알 수 없는 리밸런싱 주기 '{self.rebalance}' (예: ME 월말, QE 분기말, W-FRI 매주)"
+            ) from exc
         if self.hold_multiple < 1.0:
             raise ValueError(
                 f"hold_multiple 은 1.0 이상이어야 합니다 (받은 값 {self.hold_multiple}). "
