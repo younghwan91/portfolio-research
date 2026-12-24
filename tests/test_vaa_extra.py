@@ -105,7 +105,10 @@ def test_missing_extra_prints_install_hint(
         entry.main()
     assert exc.value.code == 1
     err = capsys.readouterr().err
-    assert "portfolio-research[vaa]" in err
+    # 배포 전 PyPI 이름을 그대로 안내하면 그 이름을 선점한 남의 패키지를 깔게 된다
+    installs = [line for line in err.splitlines() if " install " in line]
+    assert len(installs) == 2
+    assert all("portfolio-research[vaa] @ git+https://github.com/" in line for line in installs)
     assert "yfinance" in err
 
 

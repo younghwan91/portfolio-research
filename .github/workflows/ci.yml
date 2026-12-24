@@ -168,7 +168,7 @@ jobs:
         run: uv build
 
       - name: Check package metadata (twine)
-        run: uvx twine check --strict dist/*.whl dist/*.tar.gz
+        run: uvx twine@7.0.0 check --strict dist/*.whl dist/*.tar.gz
 
       - name: Install wheel in a clean venv and start console scripts
         run: sh scripts/check_wheel.sh dist

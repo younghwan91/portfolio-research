@@ -16,11 +16,15 @@ import sys
 #: `vaa` extra 가 설치하는 최상위 모듈(pyproject `[project.optional-dependencies].vaa` 와 짝).
 VAA_EXTRA_MODULES: tuple[str, ...] = ("yfinance", "matplotlib", "dateutil")
 
+#: 첫 PyPI 릴리스 전까지는 저장소에서 설치한다. 아직 아무도 등록하지 않은 PyPI 이름을 안내하면
+#: 그 이름을 먼저 등록한 사람의 코드를 사용자가 실행하게 된다. 릴리스 뒤(#99) 짧은 이름으로 바꾼다.
+_REQUIREMENT = "portfolio-research[vaa] @ git+https://github.com/younghwan91/portfolio-research"
+
 INSTALL_HINT = (
     "opt-portfolio (legacy VAA menu) needs the optional 'vaa' extra, which is not installed "
     "(missing: {missing}).\n"
-    '  install it with:  uv tool install "portfolio-research[vaa]"\n'
-    '              or:  pip install "portfolio-research[vaa]"\n'
+    f'  install it with:  uv tool install "{_REQUIREMENT}"\n'
+    f'              or:  pip install "{_REQUIREMENT}"\n'
     "  from a clone:      uv sync --extra vaa"
 )
 

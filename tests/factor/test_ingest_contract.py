@@ -380,6 +380,30 @@ class TestHttpPolicy:
         sharadar._default_get_json("https://api.example.test/x", {"api_key": "SECRET"})
         assert logging.getLogger("urllib3").getEffectiveLevel() >= logging.INFO
 
+    def test_malformed_response_headers_do_not_log_the_key(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """응답 헤더가 깨지면 urllib3 가 전체 URL 을 WARNING 으로 남긴다 (2026-12-24 리뷰)."""
+        import socket
+        import threading
+
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def answer() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nbroken header\r\nContent-Length: 2\r\n\r\n{}")
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        with server, caplog.at_level(logging.DEBUG):
+            port = server.getsockname()[1]
+            sharadar._default_get_json(f"http://127.0.0.1:{port}/x", {"api_key": "SECRET"})
+            thread.join(5)
+        assert "Failed to parse headers" in caplog.text
+        assert "SECRET" not in caplog.text
+
     def test_retry_is_logged(self, no_backoff: None, caplog: pytest.LogCaptureFixture) -> None:
         # SH-15: before_sleep 로그가 없어 재시도가 일어났는지 알 수 없었다
         prov, calls = _provider([TransientAPIError("HTTP 503: https://x"), _EMPTY])

@@ -6,10 +6,16 @@ updates:
   #
   # 2026-10-08: 매주·패키지별 PR 이 석 달 동안 42개 — 메일 소음이었다. 매달, 생태계마다
   # 묶음 PR 하나로 받는다. 묶음 PR 이 minor/patch 만이면 dependabot-auto-merge 가 머지한다.
+  #
+  # 작업 PR 이므로 develop 으로 받는다(main 은 release/·hotfix/ 만). 사람이 보지 않고 머지하므로
+  # 나온 지 7일이 안 된 버전은 건너뛴다 — 탈취된 배포는 보통 며칠 안에 내려간다.
   - package-ecosystem: "uv"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       python-deps:
         patterns: ["*"]
@@ -20,8 +26,11 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]

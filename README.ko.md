@@ -53,7 +53,7 @@ uv run python scripts/strategy_search_cost.py        # results/oos/ 기준 DSR/P
 
 첫 PyPI 릴리스가 나오면([#99](https://github.com/younghwan91/portfolio-research/issues/99)에서 추적, 아직 배포 전) 클론 없이 CLI 를 설치할 수 있습니다: `uv tool install portfolio-research`, 한 번만 돌릴 땐 `uvx --from portfolio-research opt-factor --help`. 그 전까지는 저장소에서 설치합니다: `uv tool install git+https://github.com/younghwan91/portfolio-research`.
 
-VAA 원본 대화형 메뉴(`opt-portfolio`, 무료 yfinance 데이터)는 선택 extra `vaa` 가 있어야 합니다. 기본 설치를 가볍게 두려고 뺐습니다: `uv tool install "portfolio-research[vaa]"`, 클론에서는 `make run`. Sharadar 전체 이력 `ingest`·`optimize`(메모리 5~12GB, 한 번에 하나씩 실행)·`holdings` 명령과 JSON 설정·환경 변수는 [사용법](docs/guide.ko.md#사용법)과 [설정](docs/guide.ko.md#설정)에 정리했습니다.
+VAA 원본 대화형 메뉴(`opt-portfolio`, 무료 yfinance 데이터)는 선택 extra `vaa` 가 있어야 합니다. 기본 설치를 가볍게 두려고 뺐습니다: `uv tool install "portfolio-research[vaa] @ git+https://github.com/younghwan91/portfolio-research"`, 클론에서는 `make run`. Sharadar 전체 이력 `ingest`·`optimize`(메모리 5~12GB, 한 번에 하나씩 실행)·`holdings` 명령과 JSON 설정·환경 변수는 [사용법](docs/guide.ko.md#사용법)과 [설정](docs/guide.ko.md#설정)에 정리했습니다.
 
 ## 성과
 
