@@ -4,7 +4,7 @@ opt-factor CLI — 운영 진입점
     opt-factor demo                                # API 키 없이 합성 데이터로 전 과정 체험
     opt-factor factors [--category quality]        # 팩터 카탈로그
     opt-factor status --store data.duckdb          # 스토어 커버리지
-    opt-factor ingest --store data.duckdb --provider sharadar --tables sf1,sep,tickers
+    opt-factor ingest --store data.duckdb --provider sharadar --tables sf1,sep,tickers,sp500
     opt-factor ingest --store data.duckdb --provider csv --csv PATH --kind fundamentals
     opt-factor validate --store data.duckdb --config strategy.json   # IC 리포트
     opt-factor backtest --store data.duckdb --config strategy.json
@@ -41,12 +41,14 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import duckdb
 import pandas as pd
 
 from opt_portfolio.constants import TRADING_DAYS_PER_MONTH
 from opt_portfolio.factor.backtest.costs import CostModel
 from opt_portfolio.factor.config_schema import ConfigError, load_space_file, load_strategy_file
 from opt_portfolio.factor.data.store import PITStore
+from opt_portfolio.factor.dsl.context import MissingDataError
 from opt_portfolio.factor.dsl.expr import Expr, F
 from opt_portfolio.factor.dsl.registry import REGISTRY, context_fields
 from opt_portfolio.factor.io_schema import (
@@ -59,6 +61,7 @@ from opt_portfolio.factor.io_schema import (
     write_text_atomic,
 )
 from opt_portfolio.factor.library._composites import altman_z_expr
+from opt_portfolio.factor.optimize.walkforward import InsufficientHistoryError
 from opt_portfolio.factor.pipeline import FactorPipeline, StrategyConfig
 from opt_portfolio.factor.universe.membership import (
     LOOKAHEAD_MEMBERSHIPS,
@@ -189,8 +192,30 @@ def load_strategy(path: str | Path) -> StrategyConfig:
         raise SystemExit(str(exc)) from exc
     except OSError as exc:
         raise SystemExit(f"설정 파일을 읽을 수 없습니다: {path} ({exc.strerror})") from exc
+    _check_factor_names(config, path)
     _warn_disabled_guards(config, path)
     return config
+
+
+def _check_factor_names(config: StrategyConfig, path: str | Path) -> None:
+    """팩터 이름을 스토어를 읽기 전에 확인한다 — 오타가 다른 오류 뒤에 가려지지 않게.
+
+    Args:
+        config: 읽은 전략 설정.
+        path: 메시지에 넣을 설정 파일 경로.
+
+    Raises:
+        SystemExit: 팩터가 하나도 없거나 등록되지 않은 이름이 있을 때.
+    """
+    import opt_portfolio.factor.library  # noqa: F401  (레지스트리 등록)
+
+    if not config.factors:
+        raise SystemExit(f"{path}: factors 가 비었습니다 — 팩터를 하나 이상 적으세요")
+    unknown = [name for name in config.factors if name not in REGISTRY]
+    if unknown:
+        raise SystemExit(
+            f"{path}: 등록되지 않은 팩터 {unknown} — `opt-factor factors` 로 이름을 확인하세요"
+        )
 
 
 def load_space(path: str | Path) -> ParamSpace:
@@ -1701,12 +1726,23 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         핸들러의 종료 코드.
+
+    Raises:
+        SystemExit: 데이터가 모자라거나 파일을 열 수 없을 때 — 사용자가 고칠 일이라
+            트레이스백 대신 한 줄로 끝낸다. 그 밖의 예외는 버그이므로 그대로 올린다.
     """
     _utf8_stdio()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
     _check_output_dir(args)
-    return int(args.fn(args))
+    try:
+        return int(args.fn(args))
+    except (MissingDataError, InsufficientHistoryError) as exc:
+        raise SystemExit(f"오류: {exc.args[0]}") from exc
+    except PermissionError as exc:
+        raise SystemExit(f"오류: 쓸 권한이 없습니다: {exc.filename}") from exc
+    except duckdb.IOException as exc:
+        raise SystemExit(f"오류: 스토어를 열 수 없습니다 ({args.store}): {exc}") from exc
 
 
 if __name__ == "__main__":

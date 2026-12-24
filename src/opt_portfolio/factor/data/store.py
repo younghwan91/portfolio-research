@@ -176,6 +176,12 @@ def _expected_columns() -> dict[str, tuple[str, ...]]:
     }
 
 
+_NO_MEMBERSHIP = (
+    "시점 기준 편입을 만들 수 없다. `opt-factor ingest --tables sp500` 으로 적재하거나, 지수로 "
+    '거르지 않으려면 설정에 "universe": {"index_membership": null} 을 적는다'
+)
+
+
 def _identifier(values: pd.Series) -> pd.Series:
     """식별자를 비교할 문자열로 — `199059`·`199059.0`·`"199059"` 를 같게 본다."""
     return values.astype(str).str.strip().str.removesuffix(".0")
@@ -1029,7 +1035,12 @@ class PITStore:
             if pd.api.types.is_datetime64_dtype(frame[col].dtype):
                 frame[col] = frame[col].dt.normalize()
         coerced = 0
-        if not string_fields:
+        if string_fields:
+            for f in present_fields:
+                # 벤더의 `permaticker` 는 숫자다. 문자열 열과 섞으면 DuckDB 의 COALESCE 가 거부한다
+                if pd.api.types.is_numeric_dtype(frame[f].dtype):
+                    frame[f] = _identifier(frame[f]).where(frame[f].notna(), None)
+        else:
             for f in present_fields:
                 had = int(frame[f].notna().sum())
                 frame[f] = pd.to_numeric(frame[f], errors="coerce")
@@ -1275,10 +1286,10 @@ class PITStore:
         if index != "sp500":
             raise ValueError(f"모르는 지수 {index!r} — 스토어에는 sp500 이력만 있다")
         if not self._has_table(index):
-            raise MissingDataError(f"스토어에 '{index}' 표가 없다 — 시점 기준 편입을 만들 수 없다")
+            raise MissingDataError(f"스토어에 '{index}' 표가 없다 — {_NO_MEMBERSHIP}")
         frame = self.conn.execute(f"SELECT date, action, ticker FROM {index}").df()
         if frame.empty:
-            raise MissingDataError(f"스토어 '{index}' 표가 비었다 — 시점 기준 편입을 만들 수 없다")
+            raise MissingDataError(f"스토어 '{index}' 표가 비었다 — {_NO_MEMBERSHIP}")
         return frame
 
     def candidate_tickers(

@@ -321,6 +321,9 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=f"전략 목록 디렉터리 (기본: ${CONFIG_DIR_ENV} 또는 --config 의 디렉터리)",
     )
+    from opt_portfolio.factor import cli
+
+    cli._utf8_stdio()
     args = parser.parse_args(argv)
 
     if not Path(args.store).exists():

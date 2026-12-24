@@ -87,6 +87,14 @@ class TestRebalancePlan:
         assert plan.loc["C", "action"] == "매도"
         assert plan.loc["B", "action"] == "유지"
 
+    def test_resized_positions_are_not_called_hold(self) -> None:
+        """50% → 12.5% 로 줄일 종목이 '유지'로 나와 행동 열만 보면 팔지 않게 됐다."""
+        plan = rebalance_plan(
+            pd.Series({"A": 0.125, "B": 0.5, "C": 0.2}), pd.Series({"A": 0.5, "B": 0.3, "C": 0.2})
+        )
+
+        assert plan["action"].to_dict() == {"A": "축소", "B": "확대", "C": "유지"}
+
     def test_turnover_is_one_way(self) -> None:
         """회전율은 편도 기준 — 비용 모델과 규약을 맞춘다."""
         target = pd.Series({"A": 1.0})

@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 백테스트의 리밸런싱마다 그날까지의 수익률 이력 전체를 복사하던 것과 팩터 중립화가 날짜마다 pandas 프레임을
   만들던 것을 없앴다. 백테스트 결과는 일곱 비중 방식 모두에서 바이트 단위로 같다.
 
+### Fixed — 첫 사용 (2026-12-25 리뷰)
+
+- **가이드의 첫 적재 명령(TICKERS 벌크 CSV)이 죽던 것**을 고쳤다. 벤더의 `permaticker` 는 숫자인데 테스트 데이터만
+  문자열이었다.
+- 데이터 부족·쓰기 권한·깨진 스토어·팩터 이름 오타·모르는 비중 스킴과 주기는 트레이스백 대신 한 줄로 알린다.
+- `holdings --current` 의 계획이 비중을 줄이거나 늘릴 종목을 `유지` 로 적던 것을 `축소`·`확대` 로 적는다.
+
 ### Removed·Changed (2026-12-25 리뷰 — 중복·죽은 코드)
 
 - `scripts/factor_lab.py --tickers-file` 이 쉼표로 나눈 파일에서 종목 대부분을 조용히 버리던 것을 고쳤다(CLI 와 같은
