@@ -131,7 +131,8 @@ class TestStaleBenchmark:
     def test_short_gap_only_warns(self, caplog: pytest.LogCaptureFixture) -> None:
         config = StrategyConfig(factors=("MOM_12_1",), timing_ma_days=200)
         exposure = self._pipeline(BENCHMARK_MAX_LAG_DAYS).exposure(config)
-        assert exposure is not None and exposure.iloc[-1] == 1.0
+        assert exposure is not None
+        assert exposure.iloc[-1] == 1.0
         assert "일찍 끝난다" in caplog.text
 
 

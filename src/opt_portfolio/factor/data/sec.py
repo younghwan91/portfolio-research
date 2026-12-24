@@ -28,6 +28,7 @@ import time
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import numpy as np
@@ -767,7 +768,7 @@ class SecProvider:
         ).reset_index(drop=True)
 
     # ------------------------------------------------------------- 가격
-    def _chart(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> dict | None:
+    def _chart(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> dict[str, Any] | None:
         """Yahoo chart 응답 하나. 없는 종목(404)은 None.
 
         Args:
@@ -849,7 +850,7 @@ class SecProvider:
             )
 
 
-def _chart_frame(symbol: str, chart: dict) -> pd.DataFrame | None:
+def _chart_frame(symbol: str, chart: dict[str, Any]) -> pd.DataFrame | None:
     """Yahoo chart 결과 → 표준 가격 프레임.
 
     Args:

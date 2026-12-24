@@ -139,12 +139,12 @@ class TestMaxDrawdownEdges:
 # ------------------------------------------------------------------ risk.py
 
 
-@pytest.fixture()
+@pytest.fixture
 def analyzer() -> RiskAnalyzer:
     return RiskAnalyzer(risk_free_rate=0.02)
 
 
-@pytest.fixture()
+@pytest.fixture
 def ramp_returns() -> pd.Series:
     """-0.050 … 0.049 (100개, 0.001 간격) — 분위수를 손으로 낼 수 있다."""
     return pd.Series(np.arange(-50, 50) / 1000.0)
@@ -419,7 +419,9 @@ class TestAllMetricsAndReport:
     def test_without_benchmark_relative_fields_are_none(self, analyzer: RiskAnalyzer) -> None:
         r, prices = self._series()
         m = analyzer.calculate_all_metrics(r, prices, periods_per_year=252)
-        assert m.beta is None and m.tracking_error is None and m.information_ratio is None
+        assert m.beta is None
+        assert m.tracking_error is None
+        assert m.information_ratio is None
         assert m.volatility == pytest.approx(analyzer.calculate_volatility(r))
 
     def test_self_benchmark_has_zero_tracking_error(self, analyzer: RiskAnalyzer) -> None:

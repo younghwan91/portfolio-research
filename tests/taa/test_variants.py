@@ -135,7 +135,8 @@ class TestMaOverlay:
         prev = np.r_[False, cash[:-1]]
         entering = cash & ~prev
         leaving = ~cash & prev
-        assert entering.any() and leaving.any()
+        assert entering.any()
+        assert leaving.any()
 
         gap = (free.returns - costly.returns).to_numpy()
         np.testing.assert_allclose(gap[entering], 0.01)  # 전량 매도

@@ -265,7 +265,7 @@ class TestConfigValidation:
         ],
     )
     def test_out_of_range_values_are_rejected(self, overrides: dict[str, float]) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=next(iter(overrides))):
             _config(**overrides)
 
     def test_full_range_smallcap_is_accepted(self) -> None:

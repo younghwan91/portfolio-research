@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -260,7 +261,7 @@ class SharadarProvider:
     def __init__(
         self,
         api_key: str | None = None,
-        get_json: Callable[[str, dict], dict] | None = None,
+        get_json: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
         page_size: int = SHARADAR_PAGE_LIMIT,
         api: str = "direct",
         chunk_size: int | None = None,
@@ -583,7 +584,7 @@ class SharadarProvider:
 
     # ------------------------------------------------------------------ 내부
     def _paginate(
-        self, table: str, params: dict, tickers: list[str] | None = None
+        self, table: str, params: dict[str, Any], tickers: list[str] | None = None
     ) -> Iterator[pd.DataFrame]:
         """`self.api` 에 따라 직판 또는 NDL 페이지네이션으로 보낸다.
 
@@ -621,7 +622,7 @@ class SharadarProvider:
         return [tickers[i : i + size] for i in range(0, len(tickers), size)]
 
     def _paginate_direct(
-        self, table: str, params: dict, tickers: list[str] | None = None
+        self, table: str, params: dict[str, Any], tickers: list[str] | None = None
     ) -> Iterator[pd.DataFrame]:
         """티커 청크 × 날짜 전진 마칭(과거 → 최신) — 전 기간 수집을 보장한다.
 
@@ -656,7 +657,7 @@ class SharadarProvider:
                 yield frame.rename(columns=rename)
 
     def _march_forward(
-        self, url: str, params: dict, date_col: str | None, table: str = "?"
+        self, url: str, params: dict[str, Any], date_col: str | None, table: str = "?"
     ) -> Iterator[pd.DataFrame]:
         """과거 → 최신 방향 페이지네이션.
 
@@ -723,7 +724,7 @@ class SharadarProvider:
             f"티커 청크를 줄이거나 기간을 나눠 요청하세요 (대상: {params})"
         )
 
-    def _paginate_ndl(self, table: str, params: dict) -> Iterator[pd.DataFrame]:
+    def _paginate_ndl(self, table: str, params: dict[str, Any]) -> Iterator[pd.DataFrame]:
         """Nasdaq Data Link datatables — 커서 페이지네이션 (폴백 경로).
 
         Args:
@@ -772,7 +773,7 @@ class SharadarProvider:
         )
 
     @_transient_retry(logger)
-    def _fetch(self, url: str, params: dict) -> dict | list:
+    def _fetch(self, url: str, params: dict[str, Any]) -> dict[str, Any] | list[Any]:
         """주입된 GET 으로 JSON 을 받는다. `TransientAPIError` 는 최대 5회 지수 백오프 재시도.
 
         Args:
@@ -782,11 +783,11 @@ class SharadarProvider:
         Returns:
             해석된 JSON 응답 (dict 또는 list).
         """
-        payload: dict | list = self._get_json(url, params)
+        payload: dict[str, Any] | list[Any] = self._get_json(url, params)
         return payload
 
 
-def _parse_direct_payload(payload: dict | list) -> pd.DataFrame:
+def _parse_direct_payload(payload: dict[str, Any] | list[Any]) -> pd.DataFrame:
     """직판 JSON 응답 → DataFrame.
 
     문서에 응답 스키마가 명시돼 있지 않아 두 관례를 모두 받는다:

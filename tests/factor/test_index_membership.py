@@ -99,7 +99,7 @@ class TestReconstruct:
     def test_membership_index(self) -> None:
         assert membership_index("sp500") == "sp500"
         assert membership_index("sp500_ever") == "sp500"
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="nasdaq100"):
             membership_index("nasdaq100")
 
 

@@ -15,7 +15,8 @@ def _load() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "readme_quickstart", REPO / "scripts" / "readme_quickstart.py"
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -55,12 +56,12 @@ def test_localize_points_at_checkout(tmp_path: Path) -> None:
     ],
 )
 def test_extract_rejects_missing_or_empty_block(readme: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="표식이|bash 블록이"):
         qs.extract(readme)
 
 
 def test_localize_requires_repo_url(tmp_path: Path) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="로컬 체크아웃"):
         qs.localize("opt-factor demo\n", tmp_path)
 
 

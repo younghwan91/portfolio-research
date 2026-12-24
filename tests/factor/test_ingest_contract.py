@@ -45,7 +45,7 @@ _PROVIDER_LOGGER = "opt_portfolio.factor.data.provider"
 _DOC = Path(__file__).resolve().parents[2] / "docs" / "factor-system" / "04-data-contract.md"
 
 
-@pytest.fixture()
+@pytest.fixture
 def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     """재시도 대기를 없앤다 — 재시도 횟수·로그만 본다."""
     monkeypatch.setattr(SharadarProvider._fetch.retry, "wait", wait_none())

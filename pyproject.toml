@@ -105,6 +105,7 @@ select = [
     "B",   # flake8-bugbear: zip() without strict= truncates silently (CLAUDE.md §1), loop-bound closures
     "C4",  # flake8-comprehensions
     "SIM", # flake8-simplify
+    "PT",  # flake8-pytest-style: raises(ValueError) without match= passes on an unrelated error
 ]
 ignore = [
     "E203",  # whitespace before ':'
@@ -134,27 +135,11 @@ python_version = "3.12"
 # run.py 는 `opt_portfolio` 를 `src/` 에서 찾는다(sys.path 조작은 mypy 가 못 본다). 이게 없으면
 # `mypy run.py` 에서 패키지가 missing import → Any 로 풀려 no-any-return 이 난다.
 mypy_path = "src"
-warn_return_any = true
-warn_unused_configs = true
+# 트리 전체(src/ scripts/ run.py)가 strict 0건이다(2026-12-24, #99). 다른 모듈이 import 해 둔
+# 이름을 거쳐 쓰는 것도 막는다(`cli.TRADING_DAYS_PER_MONTH` 대신 `constants`).
+strict = true
+warn_unreachable = true  # strict 에 들어 있지 않다
 ignore_missing_imports = true
-disallow_untyped_defs = true
-no_implicit_optional = true
-# `strict` 의 하위 플래그 중 트리 전체(src/ scripts/ run.py)가 이미 0건인 것들(2026-12-20, #99).
-# 하나씩 켜는 규칙: CI 가 0건을 증명한 플래그만 여기에 넣는다. 아직 남은 것은
-# disallow_any_generics(26건) — 고친 뒤 켠다.
-warn_unreachable = true
-strict_equality = true
-check_untyped_defs = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-extra_checks = true
-disallow_incomplete_defs = true
-disallow_untyped_calls = true
-disallow_untyped_decorators = true
-disallow_subclassing_any = true
-# 다른 모듈이 import 해 둔 이름을 거쳐 쓰지 않는다(`cli.TRADING_DAYS_PER_MONTH` 대신 `constants`).
-# 경유 모듈이 import 를 정리하면 깨지고, 격리 규칙(CLAUDE.md)상 어디서 오는지가 보여야 한다.
-no_implicit_reexport = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -54,7 +54,8 @@ def test_project_urls_are_real() -> None:
 
 def test_author_is_not_a_placeholder() -> None:
     names = [a.get("name", "") for a in _project()["authors"]]
-    assert names and "Portfolio Management Team" not in names
+    assert names
+    assert "Portfolio Management Team" not in names
 
 
 def test_release_grants_id_token_only_to_publish_jobs() -> None:

@@ -29,7 +29,7 @@ class TestAllocationConfig:
 
     def test_from_weights_invalid(self):
         """Test that invalid weights raise error."""
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="sum to 1.0"):
             AllocationConfig.from_weights(vaa=0.5, spy=0.2, tlt=0.2, gld=0.2, bil=0.2)
 
     def test_target_allocations(self):

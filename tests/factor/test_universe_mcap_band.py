@@ -58,7 +58,8 @@ class TestMarketCapBand:
             UniverseConfig(index_membership=None, max_mcap_usd=1e9, exclude_financials=False)
         )
 
-        assert "MEGA" not in got and "MID" not in got
+        assert "MEGA" not in got
+        assert "MID" not in got
         assert {"MICRO", "SMALL"} <= got
 
     def test_lower_bound_excludes_untradable_dust(self) -> None:

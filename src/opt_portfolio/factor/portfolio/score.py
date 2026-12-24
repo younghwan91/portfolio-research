@@ -141,7 +141,8 @@ def composite_score(
         num = z.fillna(0.0) if num is None else num.add(z.fillna(0.0), fill_value=0.0)
         cov = mask if cov is None else cov.add(mask, fill_value=0.0)
 
-    assert num is not None and cov is not None  # panels 비어있음은 위에서 차단
+    assert num is not None  # panels 비어있음은 위에서 차단
+    assert cov is not None
     score = num / cov.where(cov > 0)
     kept = cov >= min_coverage * total_w
     observed = cov > 0

@@ -386,11 +386,12 @@ class TestRegimeWeights:
     def test_negative_floor_is_rejected(self, call: str) -> None:
         """RG-2: floor < 0 이면 음의 IC 가 섞여 가중치가 부호를 바꾸거나 폭발한다."""
         table = pd.DataFrame({"bull_calm": {"A": 0.02, "B": -0.01}})
+        weigh = {
+            "series": lambda: ic_proportional_weights(table["bull_calm"], floor=-0.05),
+            "table": lambda: weights_for_regime(table, "bull_calm", floor=-0.05),
+        }[call]
         with pytest.raises(ValueError, match="floor"):
-            if call == "series":
-                ic_proportional_weights(table["bull_calm"], floor=-0.05)
-            else:
-                weights_for_regime(table, "bull_calm", floor=-0.05)
+            weigh()
 
 
 class TestFactorICByRegime:

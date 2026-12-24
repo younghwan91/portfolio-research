@@ -26,7 +26,8 @@ def test_notebook_has_no_committed_outputs() -> None:
     nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     for cell in nb["cells"]:
         if cell["cell_type"] == "code":
-            assert cell["outputs"] == [] and cell["execution_count"] is None
+            assert cell["outputs"] == []
+            assert cell["execution_count"] is None
 
 
 def test_notebook_reads_only_results_oos() -> None:

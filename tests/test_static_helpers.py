@@ -39,7 +39,7 @@ class TestFormatterEdges:
         assert format_number(-1234.5, decimals=1) == "-1,234.5"
 
     def test_currency_rejects_strings(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="format code"):
             format_currency("12")  # type: ignore[arg-type]
 
 
@@ -84,7 +84,7 @@ class TestAnnualizeReturnEdges:
         ),
     )
     def test_below_total_loss_fails_clearly(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="return"):
             annualize_return(-1.5, 2.0)
 
 

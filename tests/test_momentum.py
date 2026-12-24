@@ -20,12 +20,12 @@ from opt_portfolio.strategies.momentum import MomentumAnalyzer
 from tests.conftest import FakeCache
 
 
-@pytest.fixture()
+@pytest.fixture
 def analyzer() -> MomentumAnalyzer:
     return MomentumAnalyzer(use_cache=False)
 
 
-@pytest.fixture()
+@pytest.fixture
 def daily_prices() -> pd.DataFrame:
     """Daily price data with 400 trading days for 3 tickers."""
     rng = np.random.default_rng(0)
@@ -146,7 +146,7 @@ class TestIsNegativeMomentumEdgeCases:
 AS_OF = date(2023, 12, 29)
 
 
-@pytest.fixture()
+@pytest.fixture
 def cached_analyzer(
     monkeypatch: pytest.MonkeyPatch, daily_growth_prices: pd.DataFrame
 ) -> MomentumAnalyzer:

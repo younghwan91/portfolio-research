@@ -15,12 +15,12 @@ from opt_portfolio.analysis.performance import PerformanceAnalyzer
 from opt_portfolio.analysis.risk import RiskAnalyzer
 
 
-@pytest.fixture()
+@pytest.fixture
 def perf() -> PerformanceAnalyzer:
     return PerformanceAnalyzer()
 
 
-@pytest.fixture()
+@pytest.fixture
 def monthly_returns() -> pd.Series:
     """48 monthly returns with positive drift."""
     rng = np.random.default_rng(7)
@@ -28,7 +28,7 @@ def monthly_returns() -> pd.Series:
     return pd.Series(rng.normal(0.008, 0.03, 48), index=dates)
 
 
-@pytest.fixture()
+@pytest.fixture
 def equity_curve(monthly_returns: pd.Series) -> pd.Series:
     return (1 + monthly_returns).cumprod() * 100
 

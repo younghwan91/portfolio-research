@@ -198,7 +198,9 @@ def create_returns_histogram(
     return fig
 
 
-def create_performance_summary(results: dict, figsize: tuple[float, float] = (12, 8)) -> Figure:
+def create_performance_summary(
+    results: dict[str, Any], figsize: tuple[float, float] = (12, 8)
+) -> Figure:
     """Create performance summary chart with multiple metrics.
 
     2×2 막대 그래프 — CAGR·Sharpe·MDD·승률 (비율은 퍼센트로 바꿔 그린다).

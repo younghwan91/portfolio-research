@@ -17,7 +17,8 @@ def test_demo_runs_end_to_end_and_writes_report(
     out = capsys.readouterr().out
 
     report = tmp_path / "tearsheet.html"
-    assert report.exists() and report.stat().st_size > 0
+    assert report.exists()
+    assert report.stat().st_size > 0
     # 합성 수치가 실제 성과로 오인되지 않게 — 출력과 리포트 첫머리 모두 (CLAUDE.md §1-b)
     assert out.count(SYNTHETIC_BANNER) >= 2
     html = report.read_text(encoding="utf-8")

@@ -101,7 +101,8 @@ class TestForwardReturnsAt:
         dates = close.index[[0, 3, 11, 14, 19, 20, 24, 30, 36, 39]]
         vals = forward_returns_at(close, dates, 1).to_numpy()
 
-        assert close.iloc[15, 1] == 0.0 and dates[3] == close.index[14]  # ZEROCO 진입가 0
+        assert close.iloc[15, 1] == 0.0  # ZEROCO 진입가 0
+        assert dates[3] == close.index[14]
         assert np.isnan(vals[3, 1])  # ±inf 가 아니라 NaN
         assert not np.isinf(vals).any()
         assert np.isnan(vals).any()  # 결측·0/0·폐지·끝 범위

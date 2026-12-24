@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from typing import ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 from tenacity import (
     before_sleep_log,
@@ -54,7 +54,7 @@ def _transient_retry(
     )
 
 
-def _default_get_json(url: str, params: dict) -> dict | list:
+def _default_get_json(url: str, params: dict[str, Any]) -> dict[str, Any] | list[Any]:
     """HTTP GET → JSON. 오류 메시지에 쿼리스트링(api_key)을 절대 담지 않는다.
 
     requests 의 HTTPError·ConnectionError·Timeout 문자열은 키가 든 전체 URL 을
@@ -103,7 +103,7 @@ def _default_get_json(url: str, params: dict) -> dict | list:
     if resp.status_code >= 400:
         raise APIHTTPError(f"HTTP {resp.status_code} {resp.reason}: {url}")
     try:
-        payload: dict | list = resp.json()
+        payload: dict[str, Any] | list[Any] = resp.json()
     except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
         raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
     return payload
