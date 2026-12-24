@@ -31,6 +31,7 @@
 
 | 요청 항목 | `UniverseConfig` 필드 | 기본값 | 구현 |
 |---|---|---|---|
+| 지수 편입 (시점 기준) | `index_membership` | **"sp500"** | 그 날짜의 구성종목만. `null` 이면 스토어 전체 |
 | 금융주 제외 | `exclude_financials` | **True** | 섹터 ∈ {Financial Services, Real Estate} |
 | 지주사 제외 | `exclude_holdings` | False | 사명 `\bHold(ing\|ings)\b` — 미장 의미 약함 |
 | 관리종목 제외 | `exclude_distressed` | **True** | **Altman Z < 1.81** (미장 대체재) |

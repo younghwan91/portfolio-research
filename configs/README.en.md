@@ -8,7 +8,7 @@ There are more than 30 files, but three are enough to begin with.
 
 | File | Why look at it first |
 |---|---|
-| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E-plan, the former operating candidate; failed the gates on 2026-12-20 (#100).** Large-cap, 5 factors plus a 200-day moving-average timing overlay, measured with every guard switched on. Its universe file lists every name that was ever an S&P 500 member, which is look-ahead; with point-in-time membership it scores Sharpe 0.327 and DSR 0.206. The performance table in the README is this config. |
+| [`strategy_lean_timed.json`](strategy_lean_timed.json) | **E-plan, the former operating candidate; failed the gates on 2026-12-20 (#100).** Large-cap, 5 factors plus a 200-day moving-average timing overlay, measured with every guard switched on. It was first measured on a list of every name that was ever an S&P 500 member, which is look-ahead. Run today it uses the default point-in-time membership (`index_membership: "sp500"`), and scores Sharpe 0.327 and DSR 0.206. The performance table in the README is this config. |
 | [`strategy.json`](strategy.json) | **Schema example.** Every field appears once. Copy it to start a new config. |
 | [`strategy_quantus.json`](strategy_quantus.json) | **Rejected example.** Micro-cap, 8 factors. It looked good with minimum price, minimum dollar volume and slippage set to 0; with them on, Sharpe fell from 1.05 to −0.22 (`docs/factor-system/07-experiment-log.md` §5.5). |
 
@@ -18,8 +18,13 @@ report. The data is synthetic, so the numbers mean nothing.
 
 ## Full list
 
-**Everything is public.** The adopted strategy, rejected candidates and validation
-experiments can each be reproduced from one JSON file in this directory.
+**Everything is public**: the formerly adopted strategy, rejected candidates and validation
+experiments. Repeating an old result takes more than the JSON, though. You also need the
+`optimize` options of the time (`scripts/run_backtests.sh`: `space_small.json`,
+`--method grid --trials 3 --objective calmar`) and the ticker list. Instead of the list, set
+`universe.index_membership` to `"sp500_ever"` for the large-cap family or `null` for the
+market-cap bands; the default `"sp500"` dates from December 2026. The engine has been fixed
+since (`CHANGELOG.md`), so numbers differ slightly.
 
 | Files | What they are |
 |---|---|
@@ -73,8 +78,9 @@ The 2026-08-16 validation showed two things:
    holdings was about $45k, and two of them traded nothing at all.
 
 So the hidden recipe **was not something anyone could actually run.** The large-cap strategy
-that is usable (`strategy_lean_timed.json`) has no capacity problem, so **others buying the
-same names does not move the fills.**
+that looked usable then (`strategy_lean_timed.json`) has no capacity problem, so **others buying the
+same names does not move the fills.** (It failed the gates on 2026-12-20 too. No strategy is
+adopted now.)
 
 > Hiding it protected nothing worth using, and what is worth using had no reason to hide.
 
@@ -85,5 +91,5 @@ Each config was measured with **different guards turned off**. The former adopte
 and performance in that state is not achievable.
 
 Which config turned off what, and how that changed the result, is all in
-`docs/factor-system/07-experiment-log.md`: one adoption, twenty rejections behind it, and
-the reasons for each rejection.
+`docs/factor-system/07-experiment-log.md`: no strategy is adopted now, and
+the reason for each rejection is there.

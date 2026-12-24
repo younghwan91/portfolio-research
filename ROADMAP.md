@@ -1,7 +1,7 @@
 # Roadmap
 
 What happens next in this repository, in what order, and what each step waits for.
-Last updated 2026-12-07. Finding-level detail is in the
+Last updated 2026-12-24. Finding-level detail is in the
 [findings ledger](docs/superpowers/plans/2026-12-07-findings-ledger.md) (Korean) and
 [`AUDIT_MASTER.md`](AUDIT_MASTER.md) (Korean). Work is tracked in the
 [issues](https://github.com/younghwan91/portfolio-research/issues) listed below.
@@ -24,24 +24,19 @@ now closed in the [findings ledger](docs/superpowers/plans/2026-12-07-findings-l
 High finding; sixteen fix-group PRs closed the rest. #90 made the CI test matrix real and added a build
 gate.
 
-Nothing was run locally during this work, so every fix is verified statically and by CI on a synthetic
-store, never end to end on the real data. The published E-plan and TAA numbers in the README were
-measured on data through 2026-08-14, before the fixes, and are marked **re-measurement pending** until
-[#100](https://github.com/younghwan91/portfolio-research/issues/100) re-runs the walk-forward. The
-vendor feed was cancelled on 2026-09-14, so the local store is frozen at 2026-09-10.
+The E-plan was re-measured on 2026-12-20
+([#100](https://github.com/younghwan91/portfolio-research/issues/100)) with point-in-time index
+membership. It fails the gates, so no strategy is adopted. Engine fixes made after that date
+(timing executed a day later, scores computed inside the universe; see `CHANGELOG.md`) are **not** in
+the published numbers yet. The vendor feed was cancelled on 2026-09-14, so the local store is frozen
+at 2026-09-10.
 
 ## Next
 
 | Priority | Issue | Waits for |
 |---|---|---|
-| high | [#100](https://github.com/younghwan91/portfolio-research/issues/100) Re-measure published E-plan and TAA numbers | local compute (sequential walk-forward) |
-| medium | [#98](https://github.com/younghwan91/portfolio-research/issues/98) Run without an API key: demo, then a free data provider | — (PV-4 protocol is done) |
-| low | [#99](https://github.com/younghwan91/portfolio-research/issues/99) PyPI release and CI follow-ups | first release after #100 |
-| low | [#120](https://github.com/younghwan91/portfolio-research/issues/120) Follow-ups found while closing the ledger (DSL quarter shift, SC-4 leftover, partial fixes) | — |
-
-#100 is also the first end-to-end check of the fixed code on real data. Before it runs, call
-`PITStore.assert_unique_keys()` on the store copy: `build_context` now stops on duplicate
-(ticker, date) price rows instead of silently taking the first.
+| high | [#145](https://github.com/younghwan91/portfolio-research/issues/145) Re-measure the configs with the latest engine fixes; decide the delisting-return rule | local compute (sequential walk-forward), maintainer decision |
+| low | [#99](https://github.com/younghwan91/portfolio-research/issues/99) First PyPI release | maintainer: trusted publisher and tag |
 
 ## Findings resolution (done, December 2026)
 
@@ -60,9 +55,7 @@ path; fixes that change numbers are listed in `CHANGELOG.md` and in the README's
 | [#97](https://github.com/younghwan91/portfolio-research/issues/97) TAA, shared metrics, legacy VAA | G-taa, G-shared → G-legacy | #109, #114, #117 |
 | [#99](https://github.com/younghwan91/portfolio-research/issues/99) Repo hygiene (the G-repo part) | G-repo | #103 |
 
-Left over from those PRs, small and tracked in the ledger: the quarterly field list is not yet passed
-to `PITStore.build_context` (B-9, so the memory saving is not realised), and the store's
-first-print ordering rule is in the module docstring but not yet in `04-data-contract.md` (ST-13).
+Left over from those PRs, small and tracked in the ledger: the store's first-print ordering rule is in the module docstring but not yet in `04-data-contract.md` (ST-13).
 
 ## Blocked, and what unblocks it
 

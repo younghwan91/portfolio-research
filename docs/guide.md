@@ -114,10 +114,14 @@ Module dependencies, data flow and the store schema are in [ARCHITECTURE.md](../
 > `Provider` protocol, so swapping sources means rewriting one file.
 
 ```bash
-# Ingest data (Sharadar subscription required)
+# Ingest data (Sharadar subscription required). Load the TICKERS bulk CSV first: with
+# --universe store the delisted names come along; without it only live tickers are found.
 export SHARADAR_API_KEY=...
-uv run opt-factor ingest --store us.duckdb --provider sharadar \
-  --tables sf1,sep,daily,actions,sp500,tickers
+uv run opt-factor ingest --store us.duckdb --provider csv --kind tickers --csv tickers.csv
+uv run opt-factor ingest --store us.duckdb --provider sharadar --universe store \
+  --tables sf1,sep,daily,actions,sp500
+# SPY is a fund, so it is not in SEP. Timing needs it: load it from the funds bulk file.
+uv run python scripts/ensure_benchmark.py --store us.duckdb --funds-zip funds.csv.zip
 
 # Screen factor predictive power — decile spread, IC, turnover
 uv run python scripts/factor_lab.py --store us.duckdb --factors GP_A,PER,SIZE
@@ -144,6 +148,7 @@ A strategy is one JSON file read by `opt-factor` (unknown keys abort). The field
 |---|---|---|
 | `factors` / `factor_weights` | — / equal | Factor names from `opt-factor factors` |
 | `timing_ma_days` | `null` | e.g. `200`: hold cash when the benchmark is below its moving average |
+| `universe.index_membership` | **`"sp500"`** | Only names that were in the index on that date (needs the `sp500` table). `null` opens the whole store, which a market-cap band study needs |
 | `universe.min_price_usd` | **5.0** | Guard — minimum unadjusted price |
 | `universe.min_adv_usd` | **1,000,000** | Guard — minimum 20-day average dollar volume |
 | `universe.min_mcap_usd` / `max_mcap_usd` | `null` | Market-cap band |
@@ -157,7 +162,7 @@ Turning a guard off (setting it to `0`/`null`) must be justified in the config o
 |---|---|
 | `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (falls back to `NASDAQ_DATA_LINK_API_KEY`) |
 
-No other environment variables are read; tests and every read-only command run without them.
+`OPT_FACTOR_CONFIG_DIR` changes the folder where `opt-factor-tui` looks for configs. No other environment variables are read; tests and every read-only command run without them.
 
 ## Develop
 

@@ -34,7 +34,7 @@
 
 ## 비밀값
 
-- 환경변수를 읽는 함수는 `Settings.from_env()` 하나다. 우선순위는 예전과 같다 —
+- 키 환경변수를 읽는 함수는 `Settings.from_env()` 하나다(TUI 의 설정 폴더 `OPT_FACTOR_CONFIG_DIR` 만 따로 읽는다). 우선순위는 예전과 같다 —
   `SHARADAR_API_KEY`, 비었으면 `NASDAQ_DATA_LINK_API_KEY` (`SHARADAR_KEY_ORDER`).
 - 키는 `Secret` 에 싸인다. `repr`·`str`·f-string 이 `**********` 를 보인다. 값은
   `reveal()` 로만 꺼내고, 그 호출은 HTTP 파라미터를 만드는 곳에만 있다.

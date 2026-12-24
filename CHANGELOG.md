@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 위험·수익 그림의 팩터 전략 점을 공개 수익률 파일에서 계산한다. 초소형주(방어 ON) 점이 −16.42% / −96.2% 로 적혀
   있었는데 파일의 값은 −12.8% / −99.2% 다. README 성과 표도 파일과 대조하는 테스트를 넣었다.
 
+### Docs (2026-12-24 리뷰)
+
+- 적재 안내대로 하면 생존편향 스토어가 만들어지고 `optimize` 가 SPY·`sp500` 이 없어 멈추던 것을 고쳤다
+  (`--universe store`, `sp500` 테이블, `ensure_benchmark.py`). 기본 유니버스 키 `index_membership` 을 설정 표에
+  넣고, 채택된 전략이 있는 것처럼 읽히던 문장과 끝난 일을 다음 할 일로 적은 ROADMAP 을 고쳤다.
+- 문서의 `opt-factor` 명령이 실제 옵션과 맞는지, 설정 표에 빠진 키가 없는지 테스트가 본다.
+
 ### Security (2026-12-24 리뷰)
 
 - `opt-portfolio` 와 README 가 아직 등록되지 않은 PyPI 이름(`portfolio-research[vaa]`) 대신 저장소에서 설치하게

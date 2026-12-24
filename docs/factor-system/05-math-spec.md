@@ -131,9 +131,8 @@ Sharpe = mean(r − rf/ann) / std(r, ddof=1) × √ann        rf = constants.RIS
 - 무위험이자율은 **`constants.RISK_FREE_RATE` 단일 상수**(`config.RISK_FREE_RATE` 는 그
   재노출)를 따른다. 팩터 엔진(`annualized_sharpe`, `WalkForwardResult.sharpe`,
   `BacktestResult.stats`)과 기존 자산배분(`analysis/metrics.py`)이 같은 식·같은 rf 를
-  쓰므로 **이 둘 사이에서만** 숫자를 직접 비교할 수 있다(MET-6). TAA
-  (`taa/evaluate.py::summarize`)는 2026-12-07 기준 rf 를 빼지 않으므로(EVA-1) 그 Sharpe·DSR
-  은 이 규약의 값과 비교할 수 없다. `analysis/metrics.py` 는 "중앙화된 공식"을 표방하지만
+  쓴다(MET-6). TAA(`taa/evaluate.py`)도 월 수익률에서 rf/12 를 뺀다(EVA-1 수정) — 다만
+  월별 관측이고 구간이 달라 일별 전략과 나란히 비교할 때는 그 차이를 감안한다. `analysis/metrics.py` 는 "중앙화된 공식"을 표방하지만
   `factor/`·`taa/` 는 이 모듈을 import 하지 않고 각자 구현한다 — 일치는 이 문서의 규약으로
   맞추는 것이지 코드 공유로 보장되는 것이 아니다.
 - `ann` 은 수익률 시계열의 연간 관측 수다(일별 252, 월별 12). 기본값에 기대지 않고
@@ -234,9 +233,11 @@ IS 최적 전략의 OOS 상대순위 ω 를 구하고, ω ≤ 0.5 빈도를 PBO 
 |---|---|
 | n_stocks, rebalance 주기 | 체결 규약 (t+1) |
 | 비중 스킴, view_confidence, ir_scale | LW 수축 강도 (닫힌형) |
-| 카테고리 가중치, 팩터 선택 | 비용 모델 계수 (실측값) |
-| 타이밍 on/off, reentry_days | embargo (달력일 21 고정 — §5 "embargo") |
-| max_weight, cov_window | winsorize 상수 (검증 리포트가 결정) |
+| 팩터별 가중치 (`w_<팩터명>`) | 비용 모델 계수 (실측값) |
+| max_weight, cov_window | embargo (달력일 21 고정 — §5 "embargo") |
+| | 타이밍 (`timing_ma_days`), winsorize 상수 |
+
+허용하는 키는 `pipeline.BACKTEST_PARAM_KEYS` 와 `w_<팩터명>` 이 전부이고, 다른 키는 로더가 거부한다.
 
 비용·체결·수축까지 PO 에 넣으면 최적화기는 반드시 "비용이 낮고 미래를 보는" 설정을
 찾아낸다. 자유도는 전략 쪽에만 주고, 물리 법칙 쪽은 잠근다.
