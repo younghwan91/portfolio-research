@@ -121,7 +121,7 @@ class TestFactorWeights:
         evaluate({"w_GP_A": 2.0}, _START, _END)
 
         dates = pipe.signal_dates("ME")
-        panels = {n: pipe.factor_panel(REGISTRY.get(n), dates) for n in _FACTORS}
+        panels = {n: pipe.factor_panel(REGISTRY.get(n), dates, _config()) for n in _FACTORS}
         expected = composite_score(panels, {"PGPR": 1.0, "GP_A": 2.0, "MOM_12_1": 1.0})
         pd.testing.assert_frame_equal(calls[0]["scores"], expected, check_exact=True)
 
@@ -278,6 +278,16 @@ def _regime_config() -> StrategyConfig:
         factors=_REGIME_FACTORS,
         regime_conditional=True,
         subscribed=("SEP",),
+        # 종가만 있는 컨텍스트 — 다른 입력이 필요한 유니버스 필터는 끈다
+        universe=UniverseConfig(
+            index_membership=None,
+            exclude_financials=False,
+            exclude_distressed=False,
+            exclude_china=False,
+            exclude_ptp=False,
+            min_price_usd=0.0,
+            min_adv_usd=0.0,
+        ),
     )
 
 
@@ -297,7 +307,7 @@ class TestRegimeScores:
         crafted["VOL_52W"]["T00"] = np.nan  # 팩터 3개 중 2개 관측 → 커버리지 2/3
         crafted["VOL_52W"]["T01"] = np.nan
         crafted["MOM_6M"]["T01"] = np.nan  # 1/3 → NaN
-        monkeypatch.setattr(pipe, "factor_panel", lambda spec, _dates: crafted[spec.name])
+        monkeypatch.setattr(pipe, "factor_panel", lambda spec, _dates, _config: crafted[spec.name])
 
         out = pipe.regime_scores(config, min_months=10_000)  # 근거 부족 → 전 신호일 1/N
 

@@ -51,6 +51,7 @@ from opt_portfolio.factor.portfolio.score import (
 from opt_portfolio.factor.research.ic import forward_returns_at, rank_ic
 from opt_portfolio.factor.research.regime import (
     MIN_REGIME_IC_OBS,
+    Regime,
     classify,
     ic_proportional_weights,
 )
@@ -87,14 +88,17 @@ RELEASED_DAILY_FIELDS = ("closeunadj", "volume")
 #: 합성 스코어 LRU 크기. 프레임 하나가 신호일 × 종목(풀 폭 ≈60MB)이다.
 _SCORE_CACHE_SIZE = 4
 
-#: 캐시 키 — (팩터명, 신호일 전체의 datetime64[ns] 바이트)
-_PanelKey = tuple[str, bytes]
-#: 캐시 키 — (팩터명들, signal_freq, (팩터명, 가중치) 쌍들 또는 None=균등)
-_ScoreKey = tuple[tuple[str, ...], str, tuple[tuple[str, float], ...] | None]
-#: 캐시 키 — (해석된 팩터명들, 벤치마크, signal_freq, min_months, horizon)
-_RegimeKey = tuple[tuple[str, ...], str, str, int, int]
-#: 캐시 키 — (해석된 팩터명들, signal_freq, horizon, select_top_k, select_method, train_end)
-_SelectionKey = tuple[tuple[str, ...], str, int, int, str, pd.Timestamp]
+#: 투자 가능 종목을 정하는 것 — (유니버스 설정, 제외할 벤치마크). 횡단면 계산의 캐시 키에 든다.
+_EligibleKey = tuple[UniverseConfig, str]
+#: 캐시 키 — (팩터명, 신호일 전체의 datetime64[ns] 바이트, 횡단면 범위 또는 None=패널 전체)
+_PanelKey = tuple[str, bytes, _EligibleKey | None]
+#: 캐시 키 — (팩터명들, signal_freq, (팩터명, 가중치) 쌍들 또는 None=균등, 횡단면 범위)
+_ScoreKey = tuple[tuple[str, ...], str, tuple[tuple[str, float], ...] | None, _EligibleKey]
+#: 캐시 키 — (해석된 팩터명들, 횡단면 범위, signal_freq, min_months, horizon)
+_RegimeKey = tuple[tuple[str, ...], _EligibleKey, str, int, int]
+#: 캐시 키 — (해석된 팩터명들, signal_freq, horizon, select_top_k, select_method, train_end,
+#: 횡단면 범위)
+_SelectionKey = tuple[tuple[str, ...], str, int, int, str, pd.Timestamp, _EligibleKey]
 
 #: resolved_factors 가 이미 경고한 (팩터 목록, 구독) — 탐색 시도마다 같은 경고를 찍지 않는다.
 _WARNED_UNSUBSCRIBED: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
@@ -318,6 +322,7 @@ class FactorPipeline:
         self.close = ctx.daily["close"]
         self._panel_cache: dict[_PanelKey, pd.DataFrame] = {}
         self._universe_cache: dict[UniverseConfig, pd.DataFrame] = {}
+        self._eligible_cache: dict[_EligibleKey, pd.DataFrame] = {}
         self._regime_cache: dict[_RegimeKey, pd.DataFrame] = {}
         self._selection_cache: dict[_SelectionKey, list[str]] = {}
         #: 합성 스코어 — 탐색 공간에 w_ 키가 없으면 모든 시도가 같은 프레임을 쓴다.
@@ -331,7 +336,12 @@ class FactorPipeline:
         self._adv: pd.DataFrame | None = None
 
     # ------------------------------------------------------------ 팩터 패널
-    def factor_panel(self, spec: FactorSpec, signal_dates: pd.DatetimeIndex) -> pd.DataFrame:
+    def factor_panel(
+        self,
+        spec: FactorSpec,
+        signal_dates: pd.DatetimeIndex,
+        config: StrategyConfig | None = None,
+    ) -> pd.DataFrame:
         """스코어링 표현식(방향·역수·중립화 처리 완료)의 신호일 그리드 패널.
 
         **신호일 그리드만 캐시한다.** 엔진은 리밸런싱 신호만 쓰는데 일별
@@ -354,9 +364,11 @@ class FactorPipeline:
         Args:
             spec: 평가할 팩터 정의.
             signal_dates: 신호일 그리드. 비어 있으면 안 된다.
+            config: 주면 그 전략이 그날 살 수 있는 종목(`eligible`)만으로 횡단면을 계산한다 —
+                전략 경로는 항상 넘긴다. None 이면 패널 전 종목.
 
         Returns:
-            (신호일 × ticker) 스코어 패널. (팩터명, 신호일 전체) 로 캐시되며 호출자끼리
+            (신호일 × ticker) 스코어 패널. (팩터명, 신호일 전체, 횡단면 범위) 로 캐시되며 호출자끼리
             같은 프레임을 공유한다. 옛 키 (개수, 첫·끝 날짜) 는 다른 그리드끼리 겹칠 수
             있었다(리뷰 PL-18).
 
@@ -366,9 +378,11 @@ class FactorPipeline:
         if len(signal_dates) == 0:
             raise ValueError(f"{spec.name}: 신호일이 비어 있습니다 — close 에 거래일이 없다")
         stamps = pd.DatetimeIndex(signal_dates).to_numpy(dtype="datetime64[ns]")
-        key: _PanelKey = (spec.name, stamps.tobytes())
+        scope = None if config is None else (config.universe, config.benchmark)
+        key: _PanelKey = (spec.name, stamps.tobytes(), scope)
         if key not in self._panel_cache:
-            self._panel_cache[key] = spec.score_panel(self.ctx, signal_dates)
+            mask = None if config is None else self.eligible(config)
+            self._panel_cache[key] = spec.score_panel(self.ctx, signal_dates, mask)
         return self._panel_cache[key]
 
     def signal_dates(self, freq: str) -> pd.DatetimeIndex:
@@ -405,12 +419,12 @@ class FactorPipeline:
         if weights is not None:
             dropped = set(config.factors) - {s.name for s in specs}
             weights = {k: v for k, v in weights.items() if k not in dropped}
-        return self._composite(specs, config.signal_freq, weights)
+        return self._composite(specs, config, weights)
 
     def _composite(
         self,
         specs: list[FactorSpec],
-        freq: str,
+        config: StrategyConfig,
         weights: Mapping[str, float] | None,
     ) -> pd.DataFrame:
         """`composite_score(신호일 패널들, weights)` 를 LRU 로 캐시한다.
@@ -422,7 +436,7 @@ class FactorPipeline:
 
         Args:
             specs: 합성할 팩터 정의들 (순서가 키에 들어간다).
-            freq: 신호일 주기.
+            config: 전략 설정. signal_freq 와 횡단면 범위(universe·benchmark)를 쓴다.
             weights: {팩터명: 가중치}. None 이면 균등.
 
         Returns:
@@ -430,15 +444,16 @@ class FactorPipeline:
         """
         key: _ScoreKey = (
             tuple(s.name for s in specs),
-            freq,
+            config.signal_freq,
             None if weights is None else tuple(weights.items()),
+            (config.universe, config.benchmark),
         )
         cached = self._score_cache.get(key)
         if cached is not None:
             self._score_cache.move_to_end(key)
             return cached
-        dates = self.signal_dates(freq)
-        panels = {s.name: self.factor_panel(s, dates) for s in specs}
+        dates = self.signal_dates(config.signal_freq)
+        panels = {s.name: self.factor_panel(s, dates, config) for s in specs}
         out = _read_only(composite_score(panels, weights))
         self._score_cache[key] = out
         while len(self._score_cache) > _SCORE_CACHE_SIZE:
@@ -503,13 +518,14 @@ class FactorPipeline:
         # 폴드×시도마다 전 구간을 다시 계산해 walk-forward 가 사실상 멈춘다.
         specs = config.resolved_factors()
         names = tuple(s.name for s in specs)
-        key: _RegimeKey = (names, config.benchmark, config.signal_freq, min_months, horizon)
+        scope: _EligibleKey = (config.universe, config.benchmark)
+        key: _RegimeKey = (names, scope, config.signal_freq, min_months, horizon)
         cached = self._regime_cache.get(key)
         if cached is not None:
             return cached
 
         dates = self.signal_dates(config.signal_freq)
-        panels = {s.name: self.factor_panel(s, dates) for s in specs}
+        panels = {s.name: self.factor_panel(s, dates, config) for s in specs}
 
         benchmark = self.close.get(config.benchmark)
         if benchmark is None:
@@ -525,12 +541,19 @@ class FactorPipeline:
         for i in range(len(dates)):
             usable = ic.iloc[: max(0, i - lag)]
             regime_now = regimes[i]
-            if len(usable) < min_months or not regime_now:
+            # 히스토리 부족("unknown")은 레짐이 아니다 — 그 달들끼리 묶어 가중하지 않는다
+            if (
+                len(usable) < min_months
+                or pd.isna(regime_now)
+                or regime_now == Regime.UNKNOWN.value
+            ):
                 continue
             same = usable[regimes[: len(usable)] == regime_now]
-            if len(same) < MIN_REGIME_IC_OBS:
+            # 날짜 수가 아니라 팩터별 유효 IC 수로 센다 (`factor_ic_by_regime` 과 같은 규칙, RG-4)
+            enough = same.notna().sum() >= MIN_REGIME_IC_OBS
+            if not enough.any():
                 continue
-            row = ic_proportional_weights(same.mean())
+            row = ic_proportional_weights(same.mean().where(enough))
             weights[i] = [row.get(n, 0.0) for n in names]
             n_conditional += 1
         logger.info(
@@ -578,13 +601,14 @@ class FactorPipeline:
             config.select_top_k,
             config.select_method,
             end,
+            (config.universe, config.benchmark),
         )
         if key in self._selection_cache:
             names = self._selection_cache[key]
         else:
             select = SELECTORS[config.select_method]
             dates = self.signal_dates(config.signal_freq)
-            panels = {s.name: self.factor_panel(s, dates) for s in specs}
+            panels = {s.name: self.factor_panel(s, dates, config) for s in specs}
             fwd = self._forward_returns(config.signal_freq, horizon)
             lag = _ic_lag_rows(horizon)
             names = select(panels, fwd, end=end, k=config.select_top_k, lag=lag)
@@ -598,7 +622,7 @@ class FactorPipeline:
 
         # 같은 폴드의 시도들은 같은 선택을 쓴다 — 합성도 (고른 팩터 순서, freq) 로 캐시한다.
         chosen = [s for s in specs if s.name in names]
-        return self._composite(chosen, config.signal_freq, None)
+        return self._composite(chosen, config, None)
 
     def universe(self, config: UniverseConfig) -> pd.DataFrame:
         """유니버스 마스크를 만들고 설정별로 캐시한다.
@@ -616,6 +640,29 @@ class FactorPipeline:
             # 마스크가 완성되면 거기 쓴 승격 프레임(Altman Z 등)은 다시 읽지 않는다.
             self.ctx.clear_promote_cache()
         return self._universe_cache[config]
+
+    def eligible(self, config: StrategyConfig) -> pd.DataFrame:
+        """그날 전략이 살 수 있는 종목 — 유니버스 마스크에서 벤치마크를 뺀 것.
+
+        벤치마크는 타이밍·베타용으로 유니버스 밖이라도 패널에 싣는다. 지수 편입 조건도 시총
+        밴드도 없는 설정에서는 ETF 가 필터를 통과해 종목처럼 담겼다. 엔진의 종목 선정과 팩터의
+        횡단면 계산(윈저·중립화·순위·IC)이 이 마스크 하나를 같이 쓴다. 횡단면에 살 수 없는
+        종목을 넣으면 나중에 편입될 종목이 지금 구성종목의 순위를 바꾼다.
+
+        Args:
+            config: 전략 설정. universe 와 benchmark 를 쓴다.
+
+        Returns:
+            (date × ticker) 불리언 마스크. (universe, benchmark) 로 캐시한다.
+        """
+        key: _EligibleKey = (config.universe, config.benchmark)
+        if key not in self._eligible_cache:
+            mask = self.universe(config.universe)
+            if config.benchmark in mask.columns:
+                mask = mask.copy()
+                mask[config.benchmark] = False
+            self._eligible_cache[key] = mask
+        return self._eligible_cache[key]
 
     def _benchmark_close(self, benchmark: str) -> pd.Series:
         """타이밍·변동성 타게팅에 쓸 벤치마크 가격 시계열.
@@ -746,7 +793,7 @@ class FactorPipeline:
             self.close,
             scores,
             config.backtest,
-            universe=self.universe(config.universe),
+            universe=self.eligible(config),
             market_caps=self.ctx.daily.get("mcap"),
             exposure=self.exposure(config),
             sectors=self.ctx.meta.get("sector"),
@@ -786,7 +833,7 @@ class FactorPipeline:
         Returns:
             `evaluate(params, start, end, train_end=None) -> 일별 수익률` 클로저.
         """
-        universe_mask = self.universe(base.universe)
+        universe_mask = self.eligible(base)
         exposure = self.exposure(base)
         mcap = self.ctx.daily.get("mcap")
         # √충격 비용은 cost 가 탐색 키가 아니므로 기준 설정에서 한 번 정해진다
@@ -803,7 +850,7 @@ class FactorPipeline:
         dates = self.signal_dates(base.signal_freq)
         specs = base.resolved_factors()
         for spec in specs:
-            self.factor_panel(spec, dates)
+            self.factor_panel(spec, dates, base)
         self.ctx.clear_promote_cache()
         self._release_unused_daily()
 

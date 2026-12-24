@@ -895,7 +895,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     rows = []
     for spec in config.resolved_factors():
-        panel = pipeline.factor_panel(spec, dates)
+        panel = pipeline.factor_panel(spec, dates, config)
         ic = summarize_ic(rank_ic(panel, fwd), horizon=1)  # 월간 샘플 — 겹침 없음
         quant = analyze_quantiles(panel, fwd, n_quantiles=5)
         rows.append(
@@ -991,7 +991,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     specs = config.resolved_factors()
     ic_rows = []
     for spec in specs:
-        ic = summarize_ic(rank_ic(pipeline.factor_panel(spec, dates), fwd), horizon=1)
+        ic = summarize_ic(rank_ic(pipeline.factor_panel(spec, dates, config), fwd), horizon=1)
         ic_rows.append(
             {"팩터": spec.label or spec.name, "IC": ic.mean, "IC-IR": ic.ir, "t": ic.t_stat}
         )
@@ -1008,7 +1008,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         data_warnings = store.data_warnings()
     _print_data_warnings(data_warnings)
 
-    universe_mask = pipeline.universe(config.universe)
+    universe_mask = pipeline.eligible(config)
     universe_avg = float(universe_mask.sum(axis=1).mean())
 
     html = render_tearsheet(
@@ -1166,7 +1166,7 @@ def cmd_holdings(args: argparse.Namespace, *, cache: PipelineCache | None = None
         scores,
         pipeline.close,
         config=config.backtest,
-        universe=pipeline.universe(config.universe),
+        universe=pipeline.eligible(config),
         market_caps=pipeline.ctx.daily.get("mcap"),
         sectors=meta.get("sector"),
         held=_band_incumbents(pipeline, config, args, signal_date, current),

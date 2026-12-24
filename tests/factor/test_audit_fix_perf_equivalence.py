@@ -300,7 +300,7 @@ class TestScoreCache:
         assert pipe.scores(self._config()) is first  # 새 객체지만 같은 설정
 
         dates = pipe.signal_dates(cfg.signal_freq)
-        panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
+        panels = {s.name: pipe.factor_panel(s, dates, cfg) for s in cfg.resolved_factors()}
         pd.testing.assert_frame_equal(first, composite_score(panels, None), check_exact=True)
 
     def test_different_weights_give_different_frame(self, synth_ctx: PanelContext) -> None:
@@ -316,7 +316,7 @@ class TestScoreCache:
         assert pipe.scores(cfg, factor_weights=dict(weights)) is weighted
 
         dates = pipe.signal_dates(cfg.signal_freq)
-        panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
+        panels = {s.name: pipe.factor_panel(s, dates, cfg) for s in cfg.resolved_factors()}
         pd.testing.assert_frame_equal(weighted, composite_score(panels, weights), check_exact=True)
 
     def test_cache_is_bounded(self, synth_ctx: PanelContext) -> None:
@@ -336,7 +336,7 @@ class TestScoreCache:
 
         # 옛 경로: 전체 D×N 순방향 수익으로 고르고, 고른 패널을 그대로 합성
         dates = pipe.signal_dates(cfg.signal_freq)
-        panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
+        panels = {s.name: pipe.factor_panel(s, dates, cfg) for s in cfg.resolved_factors()}
         old_fwd = forward_returns(pipe.close, horizon=21).reindex(dates)
         names = SELECTORS[cfg.select_method](panels, old_fwd, end=train_end, k=cfg.select_top_k)
         # 캐시 키는 (해석된 팩터, freq, horizon, k, 기준, train_end) 다 (리뷰 PL-17)

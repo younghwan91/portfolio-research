@@ -133,11 +133,22 @@ class TestRegimeScoresNoLookAhead:
     def test_future_data_does_not_change_past_scores(self) -> None:
         import opt_portfolio.factor.library  # noqa: F401
         from opt_portfolio.factor.pipeline import StrategyConfig
+        from opt_portfolio.factor.universe.filters import UniverseConfig
 
         config = StrategyConfig(
             factors=("MOM_12_1", "MOM_6M", "VOL_52W"),
             regime_conditional=True,
             subscribed=("SEP",),
+            # 종가만 있는 컨텍스트 — 다른 입력이 필요한 유니버스 필터는 끈다
+            universe=UniverseConfig(
+                index_membership=None,
+                exclude_financials=False,
+                exclude_distressed=False,
+                exclude_china=False,
+                exclude_ptp=False,
+                min_price_usd=0.0,
+                min_adv_usd=0.0,
+            ),
         )
         short = self._pipeline(2200).regime_scores(config, min_months=24)
         long = self._pipeline(2900).regime_scores(config, min_months=24)
