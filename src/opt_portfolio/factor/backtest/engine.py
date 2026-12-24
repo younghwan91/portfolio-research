@@ -49,6 +49,11 @@ MIN_COV_OBS = 60
 #: 트레일링 수익률 창(공분산·변동성)을 쓰는 비중 스킴. `equal`·`value` 는 창이 필요 없다.
 COVARIANCE_SCHEMES = frozenset({"inverse_vol", "risk_parity", "hrp", "mvo", "black_litterman"})
 
+#: 타이밍 익스포저의 적용 지연(거래일). 판정은 t 종가, 체결은 종목 신호와 같은 t+1 종가, 새 노출의
+#: 수익은 t+1 → t+2 부터다 — 그래서 2. 옛 값 1 은 판정한 그날 종가에 체결한 셈이라 종목 신호보다
+#: 하루 빨랐다(#100 리뷰 M4, #145). 낙관 쪽 어긋남이다: 이탈 신호가 뜬 날의 하락을 피한다.
+EXPOSURE_LAG_DAYS = 2
+
 #: 비중 합계 1 검사의 허용 오차 (`_drift_segment`).
 WEIGHT_SUM_TOL = 1e-6
 
@@ -140,7 +145,7 @@ class BacktestResult:
         turnover: 실제로 거래한 리밸런싱(신호)일별 편도 회전율 —
             max(Σ매수, Σ매도) × 체결일 노출. 현금에서 전량 매수하면 1.0, 노출 0 이라
             체결하지 않은 리밸런싱은 0 이다. 노출 전환(타이밍) 거래는 넣지 않는다.
-        exposure: 적용된 타이밍 익스포저 (1일 시프트 후). 평가 구간 인덱스.
+        exposure: 수익에 적용된 타이밍 익스포저 (`EXPOSURE_LAG_DAYS` 시프트 후). 평가 구간 인덱스.
     """
 
     returns: pd.Series  # 일별 순수익률 (비용 차감 후)
@@ -254,8 +259,9 @@ def run_backtest(
         config: 전략 정의 (종목 수·주기·비중 스킴·비용 등).
         universe: 불리언 마스크 (date × ticker). 없으면 스코어 관측 = 편입 가능.
         market_caps: 시총 패널 (date × ticker). 'value'·BL 스킴이 신호일 행을 쓴다.
-        exposure: 타이밍 익스포저 (판정일 기준). 내부에서 1일 시프트해 적용.
-            첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 적용일에 문다.
+        exposure: 타이밍 익스포저 (판정일 기준). 내부에서 `EXPOSURE_LAG_DAYS`(2)일 시프트해
+            적용한다 — t 종가 판정, t+1 종가 체결, t+2 수익부터 (종목 신호와 같다).
+            첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 체결일(t+1)에 문다.
         sectors: (ticker → 섹터) 시리즈. config.max_sector_weight < 1 일 때 섹터 상한에 쓴다.
         start: 평가 구간 시작. 신호·공분산은 구간 밖 과거를 쓸 수 있다.
             start 가 신호일이 아니면 구간 첫날을 신호일로 넣어 첫날부터 편입한다.
@@ -307,14 +313,19 @@ def run_backtest(
     if start is not None and (len(rb_dates) == 0 or rb_dates[0] > span[0]):
         rb_dates = pd.DatetimeIndex([span[0], *rb_dates])
 
-    # 익스포저: 판정일 t → 적용 t+1 (신호와 같은 규약)
-    exp_applied = (
-        exposure.reindex(calendar).ffill().shift(1).fillna(1.0)
-        if exposure is not None
-        else pd.Series(1.0, index=calendar)
-    )
+    # 익스포저: 판정일 t → 체결 t+1 종가 → 수익 t+2 부터 (종목 신호와 같은 규약, #145)
+    # 수익에는 `exp_applied`, 체결일에 무는 비용·회전율에는 그날 종가 체결 **후**의 노출
+    # `exp_traded` 를 쓴다. 하나로 쓰면 신호일과 전환일이 겹칠 때 사지도 않은 포트폴리오에
+    # 비용을 물거나(1→0), 실제 매수의 회전율을 0 으로 적는다(0→1).
+    if exposure is not None:
+        decided = exposure.reindex(calendar).ffill()
+        exp_applied = decided.shift(EXPOSURE_LAG_DAYS).fillna(1.0)
+        exp_traded = decided.shift(EXPOSURE_LAG_DAYS - 1).fillna(1.0)
+    else:
+        exp_applied = exp_traded = pd.Series(1.0, index=calendar)
 
     port_ret = pd.Series(0.0, index=span)
+    trade_cost = pd.Series(0.0, index=span)  # 체결일에 무는 리밸런싱 비용 (체결 후 노출 반영)
     holdings_log: dict[pd.Timestamp, pd.Series] = {}
     turnover_log: dict[pd.Timestamp, float] = {}
     current_w = pd.Series(dtype=float)  # 직전 세그먼트 종료 시점의 드리프트 비중
@@ -365,14 +376,16 @@ def run_backtest(
             holdings_log[signal_date] = new_w
             if first_exec is None:
                 first_exec = exec_date
-            # 비용은 체결일 수익률에서 차감 (비용 계산은 Σ|Δw| 그대로)
+            # 비용은 체결일 수익률에서 차감 (Σ|Δw| 비용 × 체결 후 노출)
+            exec_exposure = float(exp_traded.loc[exec_date])
             if exec_date in port_ret.index:
                 adv_row = _row_asof(adv_dollars, signal_date) if adv_dollars is not None else None
-                port_ret.loc[exec_date] -= config.cost.rebalance_cost(traded, adv_row)
+                cost = config.cost.rebalance_cost(traded, adv_row)
+                trade_cost.loc[exec_date] += cost * exec_exposure
             # 보고 회전율 (리뷰 EN-12): 편도 = max(Σ매수, Σ매도) — 현금에서 전량 매수가
-            # 0.5 가 아니라 1.0 이다. 체결일 노출을 곱해 노출 0 (체결 없음)이면 0 이다.
+            # 0.5 가 아니라 1.0 이다. 체결 후 노출을 곱해 노출 0 (체결 없음)이면 0 이다.
             side = max(float(delta.clip(lower=0.0).sum()), float((-delta).clip(lower=0.0).sum()))
-            turnover_log[signal_date] = side * float(exp_applied.loc[exec_date])
+            turnover_log[signal_date] = side * exec_exposure
 
         if next_pos <= pos:
             current_w = new_w
@@ -401,15 +414,15 @@ def run_backtest(
         )
 
     exp_span = exp_applied.reindex(span)
-    net = port_ret * exp_span.to_numpy()
+    net = port_ret * exp_span.to_numpy() - trade_cost
     # 노출 전환(200일 이평 타이밍 1↔0, 변동성 타게팅)은 포트폴리오 전체를 |Δexposure|
-    # 만큼 사고판 것이다 — 리밸런싱과 같은 정가 선형 비용을 새 노출이 적용되는 날
+    # 만큼 사고판 것이다 — 리밸런싱과 같은 정가 선형 비용을 전환을 체결한 날(t+1)
     # 차감한다 (CLAUDE.md §1-b: 면제하면 타이밍 전략이 낙관 쪽으로 기운다).
     # 첫 체결일까지는 팔 것도 살 것도 없으므로 그 이후의 전환에만 문다. √충격 모델은
     # 여기에 적용하지 않는다(선형만) — 종목별 ADV 를 노출 단위 거래에 배분하지 않는다.
     # 노출이 일정하면 Δ=0 이라 결과가 이전과 정확히 같다.
     if first_exec is not None:
-        exp_turn = exp_span.diff().abs().fillna(0.0)
+        exp_turn = exp_traded.reindex(span).diff().abs().fillna(0.0)
         exp_turn = exp_turn.where(exp_span.index > first_exec, 0.0)
         net = net - exp_turn.to_numpy() * config.cost.linear_rate
     equity = (1.0 + net).cumprod()
