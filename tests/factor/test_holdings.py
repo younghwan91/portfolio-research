@@ -180,11 +180,15 @@ class TestGuards:
         assert (held["price"] == 300.0).all()
 
     @pytest.mark.parametrize(
-        "weights", [pd.Series({"A": np.nan, "B": 1.0}), pd.Series({"A": 0.5, "B": 0.4})]
+        ("weights", "match"),
+        [
+            (pd.Series({"A": np.nan, "B": 1.0}), "유한하지 않은"),
+            (pd.Series({"A": 0.5, "B": 0.4}), "합이 1 이 아니다"),
+        ],
     )
-    def test_target_weights_must_be_finite_and_sum_to_one(self, weights) -> None:
+    def test_target_weights_must_be_finite_and_sum_to_one(self, weights, match) -> None:
         """HD-6: NaN·합 ≠ 1 비중이 CSV 로 나가지 않는다."""
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=match):
             validate_target_weights(weights)
 
 

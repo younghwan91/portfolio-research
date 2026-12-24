@@ -77,7 +77,8 @@ class TestDeflatedSharpeExcessReturns:
         r = self._returns()
         old = deflated_sharpe_ratio(r, 10)
         old_with_var = deflated_sharpe_ratio(r, 10, 1e-4)
-        assert np.isfinite(old) and np.isfinite(old_with_var)
+        assert np.isfinite(old)
+        assert np.isfinite(old_with_var)
         assert deflated_sharpe_ratio(r, 10, risk_free_rate_per_period=0.0) == old
         assert deflated_sharpe_ratio(r, 10, 1e-4, risk_free_rate_per_period=0.0) == old_with_var
 

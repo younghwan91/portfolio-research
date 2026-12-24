@@ -105,6 +105,7 @@ select = [
     "B",   # flake8-bugbear: zip() without strict= truncates silently (CLAUDE.md §1), loop-bound closures
     "C4",  # flake8-comprehensions
     "SIM", # flake8-simplify
+    "PT",  # flake8-pytest-style: raises(ValueError) without match= passes on an unrelated error
 ]
 ignore = [
     "E203",  # whitespace before ':'

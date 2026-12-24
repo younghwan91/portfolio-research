@@ -280,7 +280,8 @@ class TestGrowthRelativeGuard:
         raw = F.revenue.yoy().eval(ctx).data
 
         dropped = scaled.isna() & raw.notna()
-        assert dropped["BBB"].sum() == 4 and not dropped[["AAA", "CCC"]].any().any()
+        assert dropped["BBB"].sum() == 4
+        assert not dropped[["AAA", "CCC"]].any().any()
         assert raw["BBB"].iloc[4] == pytest.approx(1999.0)
         pd.testing.assert_frame_equal(scaled, raw.where(~dropped), check_exact=True)
 
@@ -310,7 +311,7 @@ class TestGrowthRelativeGuard:
     def test_usd_fields_are_sf1_quarterly_amounts(self) -> None:
         for name in sorted(USD_AMOUNT_FIELDS):
             spec = get_field(name)
-            assert spec.source == "SF1" and spec.grid == "quarterly", name
+            assert (spec.source, spec.grid) == ("SF1", "quarterly"), name
             assert spec.kind in ("stock", "flow"), name
 
 
@@ -356,7 +357,8 @@ class TestResidualizeLogs:
         assert out.iloc[2].isna().all()
         warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warned) == 1
-        assert "1/3" in warned[0] and "셀 총 4 개" in warned[0]
+        assert "1/3" in warned[0]
+        assert "셀 총 4 개" in warned[0]
 
     def test_dropped_cells_are_logged(self, caplog: pytest.LogCaptureFixture) -> None:
         data, design = _residual_inputs(thin_last_date=False)
@@ -364,7 +366,8 @@ class TestResidualizeLogs:
             expr_mod._residualize(data, design)
 
         messages = [r.getMessage() for r in caplog.records]
-        assert len(messages) == 1 and "셀 3 개" in messages[0]
+        assert len(messages) == 1
+        assert "셀 3 개" in messages[0]
 
     def test_complete_input_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
         data, design = _residual_inputs(thin_last_date=False)

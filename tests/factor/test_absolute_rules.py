@@ -149,7 +149,8 @@ class TestOfficialPathMatchesBacktest:
         close = _close(900)
         start, end = close.index[400], close.index[-1]
         expected = FactorPipeline(PanelContext(daily={"close": close})).run(config, start, end)
-        assert expected.exposure.min() == 0.0 and expected.exposure.max() == 1.0
+        assert expected.exposure.min() == 0.0
+        assert expected.exposure.max() == 1.0
         assert expected.turnover.sum() > 1.0
 
         calls: list[dict[str, Any]] = []

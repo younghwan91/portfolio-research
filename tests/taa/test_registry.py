@@ -71,7 +71,8 @@ class TestRegistry:
         assert MA_OVERLAY == {"baa_agg_ma", "baa_bal_ma", "baa_bal_ma_tranche"}
         assert TRANCHE == {"baa_bal_tranche", "baa_bal_ma_tranche"}
         both = REGISTERED["baa_bal_ma_tranche"]
-        assert both.ma_overlay and both.n_tranches == 4
+        assert both.ma_overlay
+        assert both.n_tranches == 4
         assert not REGISTERED["baa_bal"].ma_overlay
         assert REGISTERED["baa_bal"].n_tranches == 1
 

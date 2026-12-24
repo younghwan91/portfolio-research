@@ -137,7 +137,7 @@ class TestCalendarToleranceRule:
 
     def test_unparseable_date_raises(self) -> None:
         df = _frame([{"ticker": "A", "calendardate": "2024-03-31", "datekey": "not-a-date"}])
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="not-a-date"):
             validate_pit_frame(df)
 
     def test_empty_frame_passes(self) -> None:

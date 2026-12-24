@@ -21,7 +21,7 @@ def test_every_subcommand_has_one_line_help() -> None:
     helps = {a.dest: a.help for a in sub._choices_actions}
     assert set(helps) == set(sub.choices), "help 없이 추가된 서브커맨드가 있다"
     for name, text in helps.items():
-        assert text and text.strip(), f"{name}: help 가 비었다"
+        assert (text or "").strip(), f"{name}: help 가 비었다"
         assert "\n" not in text, f"{name}: help 는 한 줄이어야 한다"
 
 

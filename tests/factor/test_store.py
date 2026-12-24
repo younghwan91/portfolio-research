@@ -248,7 +248,8 @@ class TestResourceLimits:
             limited = store.conn.execute("SELECT current_setting('memory_limit')").fetchone()
         with PITStore(":memory:") as store:
             default = store.conn.execute("SELECT current_setting('memory_limit')").fetchone()
-        assert threads is not None and int(threads[0]) == 2
+        assert threads is not None
+        assert int(threads[0]) == 2
         assert limited != default
 
     def test_rejects_zero_threads(self) -> None:

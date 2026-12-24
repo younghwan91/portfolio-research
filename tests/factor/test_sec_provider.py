@@ -132,7 +132,7 @@ A_Q3, A_FY, A_FYA = "0000000001-22-000003", "0000000001-23-000001", "0000000001-
 B_Q1, O_Q1 = "0000000002-23-000001", "0000000003-23-000001"
 
 
-@pytest.fixture()
+@pytest.fixture
 def fsds_dir(tmp_path: Path) -> Path:
     """가상 회사 셋: AAA(3분기 10-Q → 10-K, 10-K/A), BBB(2개 주식 클래스), 티커 없는 CIK."""
     d = tmp_path / "fsds"

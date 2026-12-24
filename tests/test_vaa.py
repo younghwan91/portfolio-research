@@ -45,21 +45,21 @@ def make_hist_momentum(last_row: dict[str, float], rows: int = 60) -> pd.DataFra
     return pd.DataFrame({t: [v] * rows for t, v in last_row.items()}, index=index)
 
 
-@pytest.fixture()
+@pytest.fixture
 def strategy() -> VAAStrategy:
     return VAAStrategy(
         aggressive_tickers=AGG, protective_tickers=PROT, use_cache=False, use_forecasting=False
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def growth_rankings() -> tuple[pd.DataFrame, pd.DataFrame]:
     agg = make_ranked({"SPY": 120.0, "EFA": 80.0, "EEM": 40.0, "AGG": 5.0})
     prot = make_ranked({"LQD": 30.0, "IEF": 10.0, "SHY": 2.0})
     return agg, prot
 
 
-@pytest.fixture()
+@pytest.fixture
 def defensive_rankings() -> tuple[pd.DataFrame, pd.DataFrame]:
     # SPY still has strong momentum, but EEM is negative -> VAA goes defensive
     agg = make_ranked({"SPY": 120.0, "EFA": 80.0, "EEM": -15.0, "AGG": 5.0})
@@ -245,7 +245,7 @@ class TestAnalyzeAllStrategies:
 
 
 class TestSelectByStrategy:
-    @pytest.fixture()
+    @pytest.fixture
     def ranked(self) -> pd.DataFrame:
         return make_ranked({"SPY": 10.0, "EFA": 5.0})
 
@@ -297,7 +297,7 @@ class TestWithForecasting:
     # Base scores used by the mocked forecaster, keyed by series name (= ticker)
     BASE = {"SPY": 1.0, "EFA": 9.0, "EEM": 4.0, "AGG": 2.0}
 
-    @pytest.fixture()
+    @pytest.fixture
     def fc_strategy(self, mocker: MockerFixture) -> VAAStrategy:
         strat = VAAStrategy(
             aggressive_tickers=AGG, protective_tickers=PROT, use_cache=False, use_forecasting=True

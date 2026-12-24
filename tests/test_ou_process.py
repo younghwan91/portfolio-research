@@ -35,12 +35,12 @@ def make_ar1(
     return pd.Series(x, index=index, name="X")
 
 
-@pytest.fixture()
+@pytest.fixture
 def forecaster() -> OUForecaster:
     return OUForecaster(num_simulations=1000)
 
 
-@pytest.fixture()
+@pytest.fixture
 def ou_series() -> pd.Series:
     return make_ar1(TRUE_BETA, TRUE_MU, TRUE_SIGMA, n=2000, seed=7)
 
@@ -260,7 +260,7 @@ class TestSimulate:
 
 
 class TestSimulateMomentumOU:
-    @pytest.fixture()
+    @pytest.fixture
     def momentum_df(self) -> pd.DataFrame:
         high = make_ar1(TRUE_BETA, 20.0, 1.0, n=200, seed=11)
         low = make_ar1(TRUE_BETA, -20.0, 1.0, n=200, seed=12)

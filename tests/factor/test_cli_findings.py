@@ -198,7 +198,8 @@ class TestIngest:
 
         with PITStore(db, read_only=True) as store:
             lo, hi = store.conn.execute("SELECT MIN(close), MAX(close) FROM prices").fetchone()
-        assert lo == pytest.approx(50.0) and hi == pytest.approx(50.0)
+        assert lo == pytest.approx(50.0)
+        assert hi == pytest.approx(50.0)
         assert "재조정" in capsys.readouterr().out
 
     def test_ingest_checks_key_uniqueness(self, tmp_path: Path, monkeypatch) -> None:
@@ -291,7 +292,8 @@ class TestCommandWiring:
         monkeypatch.setattr(FactorPipeline, "factor_panel", spy)
         argv = [command, "--store", str(file_store), "--config", str(_write_config(tmp_path))]
         assert cli.main([*argv, "--out", str(tmp_path / "out")]) == 0
-        assert scopes and all(c is not None for c in scopes)
+        assert scopes
+        assert all(c is not None for c in scopes)
 
     def test_holdings_selects_factors_as_of_the_signal_date(
         self, file_store: Path, tmp_path: Path, monkeypatch
@@ -309,7 +311,8 @@ class TestCommandWiring:
         config = _write_config(tmp_path, select_top_k=1)
         argv = ["holdings", "--store", str(file_store), "--config", str(config)]
         assert cli.main([*argv, "--as-of", "2021-06-30"]) == 0
-        assert ends and all(e <= pd.Timestamp("2021-06-30") for e in ends)
+        assert ends
+        assert all(e <= pd.Timestamp("2021-06-30") for e in ends)
 
     def test_optimize_passes_its_options(
         self, file_store: Path, tmp_path: Path, monkeypatch
@@ -488,7 +491,8 @@ class TestPbo:
         code, train_ends, payload, calendar = self._run(tmp_path, monkeypatch, 2)
 
         assert code == 0
-        assert train_ends and all(t == calendar[-1] for t in train_ends)
+        assert train_ends
+        assert all(t == calendar[-1] for t in train_ends)
         assert payload["select_train_end"] == str(calendar[-1].date())
 
     def test_plain_strategy_passes_no_train_end(self, tmp_path: Path, monkeypatch) -> None:
@@ -696,7 +700,7 @@ class TestReportCommand:
 
         monkeypatch.setattr(os, "replace", fail)
 
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match="disk full"):
             cli.write_text_atomic(target, "new")
         assert target.read_text(encoding="utf-8") == "old"
         assert list(tmp_path.iterdir()) == [target]
