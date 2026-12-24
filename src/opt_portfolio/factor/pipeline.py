@@ -104,6 +104,10 @@ _SelectionKey = tuple[tuple[str, ...], str, int, int, str, pd.Timestamp, _Eligib
 _WARNED_UNSUBSCRIBED: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
 
 
+#: 벤치마크 가격이 종목 가격보다 늦어도 되는 거래일 수. 넘으면 타이밍 판정을 하지 않는다.
+BENCHMARK_MAX_LAG_DAYS = 5
+
+
 def _ic_lag_rows(horizon: int) -> int:
     """IC 확정 지연을 월간 이상 그리드의 행 수로 — 순방향 수익 개월 수(올림) + 여유 1행.
 
@@ -684,6 +688,7 @@ class FactorPipeline:
         """
         close_b = self.close.get(benchmark)
         if close_b is not None:
+            self._check_benchmark_fresh(benchmark, close_b)
             return close_b
         bench = self.ctx.meta.get("benchmark_return")
         if bench is None:
@@ -694,6 +699,37 @@ class FactorPipeline:
             benchmark,
         )
         return (1.0 + bench.fillna(0.0)).cumprod()
+
+    def _check_benchmark_fresh(self, benchmark: str, close_b: pd.Series) -> None:
+        """벤치마크가 종목 가격보다 일찍 끝나면 멈춘다.
+
+        `momentum_exposure` 는 관측이 없는 날에 직전 판정을 잇는다. 벤치마크만 갱신이 끊기면
+        (SPY 는 종목과 다른 벌크에서 온다) 몇 달 전 판정이 오늘 노출로 나오는데, 옛 구현은
+        중간 공백만 경고했다.
+
+        Args:
+            benchmark: 벤치마크 티커.
+            close_b: 벤치마크 종가 (close 와 같은 인덱스).
+
+        Raises:
+            ValueError: 마지막 관측 뒤로 거래일이 `BENCHMARK_MAX_LAG_DAYS` 보다 많이 지났을 때.
+        """
+        last = close_b.last_valid_index()
+        if last is None:
+            raise ValueError(f"벤치마크 '{benchmark}' 가격이 전부 비어 있습니다")
+        lag = int((self.close.index > last).sum())
+        if lag > BENCHMARK_MAX_LAG_DAYS:
+            raise ValueError(
+                f"벤치마크 '{benchmark}' 가격이 {last.date()} 에서 끝났습니다 — 종목 가격은 "
+                f"{self.close.index[-1].date()} 까지 {lag}거래일 더 있습니다. 옛 판정을 오늘 "
+                "노출로 쓰지 않습니다. 벤치마크를 다시 적재하세요"
+            )
+        if lag:
+            logger.warning(
+                "벤치마크 '%s' 가격이 종목보다 %d거래일 일찍 끝난다 — 직전 판정을 잇는다",
+                benchmark,
+                lag,
+            )
 
     def exposure(self, config: StrategyConfig) -> pd.Series | None:
         """마켓타이밍·변동성 타게팅 익스포저 시계열.

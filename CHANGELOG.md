@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 조용히 끝나던 실패 (2026-12-24 리뷰)
+
+- **`ingest --provider sec`**: 생존편향 표시를 첫 행보다 먼저 남긴다. 옛 구현은 중간에 죽으면 표시 없는 편향
+  스토어를 남기고 재실행도 거부했다. 429·5xx·연결 실패는 최대 5회 재시도한다. 차단 페이지를
+  `company_tickers.json` 으로 저장하지 않는다.
+- **`ingest`**: 요청한 티커 중 행이 하나도 오지 않은 수와 예시를 알린다. CSV 에 하나도 없으면 실패한다.
+- **벤치마크가 종목 가격보다 5거래일 넘게 일찍 끝나면 멈춘다**(`BENCHMARK_MAX_LAG_DAYS`,
+  `scripts/ensure_benchmark.py` 도). 옛 구현은 경고 없이 마지막 판정을 계속 썼다.
+- **`--out` 디렉터리는 계산 전에 확인하고** 산출물은 임시 파일로 쓴 뒤 바꾼다. `backtest --out` 은 받기만 하고
+  무시하던 옵션이었다 — 이제 통계 JSON 을 쓴다.
+- **`holdings --current`**: 티커를 대문자로 맞추고 중복·빈 비중을 거부한다. 소문자 티커는 전량 매도 후 재매수
+  계획(회전율 100%)이 됐다. 후보에 없는 보유 종목은 경고한다.
+- **`scripts/run_backtests.sh`** 는 실패한 작업이나 모르는 `JOBS` 이름이 있으면 1 로 끝난다.
+- 없는 설정·CSV 파일과 잘못된 날짜는 한 줄 메시지로 알리고, 빈 스토어 파일을 만들지 않는다.
+
 ### Fixed — 살 수 없는 종목이 점수를 바꾸던 문제 외 (2026-12-24 리뷰)
 
 - **팩터 횡단면(윈저·중립화·순위·IC)을 그날 유니버스 안에서만 계산한다**(`FactorPipeline.eligible`). 옛 구현은

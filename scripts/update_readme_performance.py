@@ -230,13 +230,14 @@ def splice(path: Path, block: str) -> bool:
 def main(argv: list[str] | None = None) -> int:
     """OOS 수익률을 읽어 지정한 README 들의 성과 블록을 갱신한다.
 
-    ``--readme`` 가 없으면 ``README.md``(영문) 하나만 본다. 없는 파일은 건너뛴다.
+    ``--readme`` 가 없으면 ``README.md``(영문) 하나만 본다.
+    없는 파일은 알리고 종료 코드 1 로 끝낸다.
 
     Args:
         argv: 명령행 인자. ``None`` 이면 ``sys.argv`` 를 쓴다.
 
     Returns:
-        종료 코드(항상 0).
+        종료 코드. 지정한 README 가 없으면 1.
     """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--oos", required=True, help="walk-forward OOS 수익률 JSON")
@@ -264,21 +265,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.benchmark_store
         else None
     )
+    if args.benchmark_store and bench is None:
+        raise SystemExit(f"{args.benchmark_store} 에 {args.benchmark} 가격이 없습니다")
 
+    failed = False
     default_label = {"en": "Adopted strategy", "ko": "채택 전략"}
     for target in args.readme or ["README.md"]:
         name, _, lang = target.partition(":")
         lang = lang or "en"
         full = Path(name) if Path(name).is_absolute() else REPO / name
         if not full.exists():
-            print(f"건너뜀 (없음): {full}")
+            print(f"!!! 파일이 없습니다: {full}")
+            failed = True
             continue
         notes = dict(n.split(":", 1) for n in (args.note or []))
         block = build_block(
             oos, bench, args.label or default_label[lang], args.trials, lang, notes.get(lang)
         )
         print(("갱신: " if splice(full, block) else "표식 없음/변화 없음: ") + str(full))
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

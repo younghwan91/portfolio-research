@@ -134,7 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         have = {"SF1", "SEP"}
         specs = [s for s in REGISTRY.all() if set(s.requires) <= have]
 
-    store = PITStore(args.store)
+    if not Path(args.store).exists():
+        raise SystemExit(f"스토어가 없습니다: {args.store}")
+    store = PITStore(args.store, read_only=True)
     # 평가할 팩터가 읽는 분기 필드만 싣는다 (감사 B-9). 알 수 없으면 None — 전부.
     ctx = store.build_context(tickers=tickers, quarterly_fields=context_fields(specs))
     close = ctx.daily["close"]
@@ -157,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         df.to_csv(args.out, index=False)
     print(f"\n평가 {len(df)} / 건너뜀 {len(skipped)}")
+    for name, reason in skipped:
+        print(f"  건너뜀: {name} — {reason}")
     print("승격 기준: |spread_t| ≥ 2 · 단조성 ≥ 0.6 · 회전율 ≤ 0.15\n")
     print(df.head(30).to_string(index=False))
     promoted = df[df["pass"] == "✓"]

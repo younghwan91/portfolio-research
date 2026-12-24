@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import stat
 from dataclasses import replace
 from pathlib import Path
@@ -102,6 +103,12 @@ class TestReadOnlyStore:
 # ------------------------------------------------------------------ 적재
 
 
+def _touch(path: Path) -> str:
+    """빈 파일을 만들고 경로를 돌려준다 — 내용은 `load_csv` 를 바꿔치기해 준다."""
+    path.touch()
+    return str(path)
+
+
 def _ingest(store: Path, *extra: str) -> int:
     return cli.main(["ingest", "--store", str(store), *extra])
 
@@ -154,13 +161,14 @@ class TestIngest:
     )
     def test_csv_rejects_api_only_options(self, tmp_path: Path, flag: list[str]) -> None:
         """CLI-15: csv 적재가 API 전용 옵션을 조용히 무시하던 결함."""
+        csv = _touch(tmp_path / "x.csv")
         with pytest.raises(SystemExit, match=flag[0]):
             _ingest(
                 tmp_path / "s.duckdb",
                 "--provider",
                 "csv",
                 "--csv",
-                "x.csv",
+                csv,
                 "--kind",
                 "prices",
                 *flag,
@@ -185,7 +193,8 @@ class TestIngest:
         )
         monkeypatch.setattr(SharadarProvider, "load_csv", lambda self, path, kind: iter([chunk]))
 
-        assert _ingest(db, "--provider", "csv", "--csv", "x.csv", "--kind", "prices") == 0
+        csv = _touch(tmp_path / "x.csv")
+        assert _ingest(db, "--provider", "csv", "--csv", csv, "--kind", "prices") == 0
 
         with PITStore(db, read_only=True) as store:
             lo, hi = store.conn.execute("SELECT MIN(close), MAX(close) FROM prices").fetchone()
@@ -205,7 +214,8 @@ class TestIngest:
             PITStore, "assert_unique_keys", lambda self, tables=None: seen.append(list(tables))
         )
 
-        _ingest(tmp_path / "s.duckdb", "--provider", "csv", "--csv", "x.csv", "--kind", "daily")
+        csv = _touch(tmp_path / "x.csv")
+        _ingest(tmp_path / "s.duckdb", "--provider", "csv", "--csv", csv, "--kind", "daily")
 
         assert seen == [["prices"]]
 
@@ -617,10 +627,10 @@ class TestReportCommand:
         def fail(*_: object) -> None:
             raise OSError("disk full")
 
-        monkeypatch.setattr(cli.os, "replace", fail)
+        monkeypatch.setattr(os, "replace", fail)
 
         with pytest.raises(OSError):
-            cli._write_text_atomic(target, "new")
+            cli.write_text_atomic(target, "new")
         assert target.read_text(encoding="utf-8") == "old"
         assert list(tmp_path.iterdir()) == [target]
 

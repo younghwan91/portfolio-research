@@ -20,9 +20,36 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 import pandas as pd
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """텍스트 파일을 임시 파일에 쓴 뒤 교체한다 — 중간에 죽어도 옛 파일이 남는다.
+
+    같은 디렉터리의 임시 파일에 UTF-8 로 쓰고 `os.replace` 로 바꾼다. 권한은
+    `mkstemp` 의 0600 이 아니라 umask 를 따른 일반 파일 권한으로 맞춘다 (리뷰 RP-11).
+
+    Args:
+        path: 쓸 파일 경로.
+        text: 내용.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
 
 # ------------------------------------------------------------------ 보유목록
 
@@ -81,26 +108,41 @@ def write_holdings_csv(holdings: pd.DataFrame, path: str | Path) -> None:
         holdings: `current_holdings` 결과 (메타 컬럼이 붙어 있어도 된다).
         path: 쓸 파일 경로.
     """
-    holdings.rename_axis(COL_TICKER).to_csv(path)
+    write_text_atomic(Path(path), holdings.rename_axis(COL_TICKER).to_csv(lineterminator="\n"))
 
 
 def read_current_weights(path: str | Path) -> pd.Series:
     """`--current` 현재 보유 CSV 를 (ticker → 비중 소수) 로 읽는다.
 
     Args:
-        path: `ticker,weight` 컬럼이 있는 CSV 경로. 다른 컬럼은 무시한다.
+        path: `ticker,weight` 컬럼이 있는 CSV 경로. 다른 컬럼은 무시한다. 티커는 스토어와
+            같게 대문자로 맞춘다 — 소문자로 두면 같은 종목을 팔고 다시 사는 계획이 나온다.
 
     Returns:
         티커 인덱스의 float 비중. 합이 `PERCENT_INPUT_THRESHOLD` 를 넘으면
         퍼센트로 보고 100 으로 나눈 값.
 
     Raises:
-        ValueError: 필수 컬럼이 없을 때. 메시지에 파일 경로를 담는다.
+        ValueError: 필수 컬럼이 없을 때, 비중이 비었거나 숫자가 아닐 때, 같은 티커가 두 번
+            나올 때. 메시지에 파일 경로를 담는다.
     """
-    current = pd.read_csv(path)
+    # 티커 열은 문자열 그대로 — pandas 기본값은 "NA" 같은 실재 티커를 결측으로 바꾼다
+    current = pd.read_csv(
+        path, dtype={COL_TICKER: str}, keep_default_na=False, na_values={COL_WEIGHT: [""]}
+    )
     if not set(CURRENT_HOLDINGS_COLUMNS) <= set(current.columns):
         raise ValueError(f"{path} 에 {','.join(CURRENT_HOLDINGS_COLUMNS)} 컬럼이 필요합니다")
-    weights = current.set_index(COL_TICKER)[COL_WEIGHT].astype(float)
+    tickers = current[COL_TICKER].str.strip().str.upper()
+    repeated = sorted(set(tickers[tickers.duplicated()]))
+    if repeated:
+        raise ValueError(f"{path} 에 같은 티커가 두 번 이상 있습니다: {', '.join(repeated[:5])}")
+    try:
+        weights = current[COL_WEIGHT].astype(float).set_axis(pd.Index(tickers, name=COL_TICKER))
+    except ValueError as exc:
+        raise ValueError(f"{path} 의 {COL_WEIGHT} 에 숫자가 아닌 값이 있습니다: {exc}") from exc
+    if weights.isna().any():
+        blank = ", ".join(weights.index[weights.isna()][:5])
+        raise ValueError(f"{path} 의 {COL_WEIGHT} 가 빈 종목이 있습니다: {blank}")
     if weights.sum() > PERCENT_INPUT_THRESHOLD:  # 퍼센트로 준 경우
         weights = weights / 100.0
     return weights
@@ -119,7 +161,8 @@ def write_oos_returns(returns: pd.Series, path: str | Path) -> None:
         path: 쓸 파일 경로.
     """
     index = pd.DatetimeIndex(returns.index).as_unit("ns")
-    returns.set_axis(index).to_json(path, date_unit=OOS_KEY_UNIT)
+    # 중간에 죽어 반쯤 쓴 파일이 남으면 배치 스크립트가 "이미 있음" 으로 건너뛴다
+    write_text_atomic(Path(path), returns.set_axis(index).to_json(date_unit=OOS_KEY_UNIT))
 
 
 def read_oos_returns(path: str | Path) -> pd.Series:

@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from opt_portfolio.factor.data._http import _transient_retry
 from opt_portfolio.factor.data.limits import HTTP_TIMEOUT_S
 from opt_portfolio.factor.data.provider import (
     APIHTTPError,
@@ -220,8 +221,14 @@ def _default_get(url: str, headers: dict[str, str]) -> requests.Response:
 
     Returns:
         응답.
+
+    Raises:
+        TransientAPIError: 연결 실패·시간 초과.
     """
-    return requests.get(url, headers=headers, timeout=HTTP_TIMEOUT_S)
+    try:
+        return requests.get(url, headers=headers, timeout=HTTP_TIMEOUT_S)
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        raise TransientAPIError(f"{type(exc).__name__}: {url.split('?')[0]}") from exc
 
 
 Getter = Callable[[str, dict[str, str]], requests.Response]
@@ -247,6 +254,31 @@ def _checked_bytes(resp: requests.Response, url: str) -> bytes:
         hint = " — SEC 는 User-Agent 가 부적절하면 403 을 준다" if resp.status_code == 403 else ""
         raise APIHTTPError(f"HTTP {resp.status_code}: {url}{hint}")
     return resp.content
+
+
+@_transient_retry(logger)
+def _get_checked(get: Getter, url: str, headers: dict[str, str]) -> requests.Response:
+    """GET + 상태 검사. 429·5xx·연결 실패는 최대 5회 지수 백오프로 재시도한다.
+
+    Yahoo 는 수천 번 요청하는 동안 429 를 섞어 준다. 재시도가 없으면 그 한 번이 적재 전체를
+    중간에 멈춘다.
+
+    Args:
+        get: HTTP GET 함수.
+        url: 요청 URL.
+        headers: 요청 헤더.
+
+    Returns:
+        2xx·3xx 응답, 또는 404 (뜻이 호출 측마다 달라 그대로 돌려준다).
+
+    Raises:
+        TransientAPIError: 재시도를 다 쓴 429·5xx·연결 실패.
+        APIHTTPError: 404 가 아닌 4xx.
+    """
+    resp = get(url, headers)
+    if resp.status_code != 404:
+        _checked_bytes(resp, url.split("?")[0])
+    return resp
 
 
 def download_fsds(
@@ -287,11 +319,11 @@ def download_fsds(
         if i:
             sleep(SEC_REQUEST_INTERVAL_S)
         url = FSDS_URL.format(quarter=quarter)
-        resp = get(url, {"User-Agent": SEC_USER_AGENT})
+        resp = _get_checked(get, url, {"User-Agent": SEC_USER_AGENT})
         if resp.status_code == 404:
             missing.append(quarter)
             continue
-        body = _checked_bytes(resp, url)
+        body = resp.content
         if not zipfile.is_zipfile(io.BytesIO(body)):
             raise ValueError(
                 f"{url}: zip 이 아닌 응답 ({len(body)} bytes) — SEC 차단 페이지일 수 있다"
@@ -599,8 +631,17 @@ class SecProvider:
             return self._company_tickers
         path = self.fsds_dir / "company_tickers.json"
         if not path.exists():
-            resp = self._get(COMPANY_TICKERS_URL, {"User-Agent": SEC_USER_AGENT})
+            headers = {"User-Agent": SEC_USER_AGENT}
+            resp = _get_checked(self._get, COMPANY_TICKERS_URL, headers)
             body = _checked_bytes(resp, COMPANY_TICKERS_URL)
+            try:
+                json.loads(body)
+            except ValueError as exc:
+                # 저장부터 하면 차단 페이지(HTML)가 캐시로 남아 다음 실행이 전부 실패한다
+                raise ValueError(
+                    f"{COMPANY_TICKERS_URL}: JSON 이 아닌 응답 ({len(body)} bytes) — "
+                    "SEC 차단 페이지일 수 있다"
+                ) from exc
             self.fsds_dir.mkdir(parents=True, exist_ok=True)
             path.write_bytes(body)
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -742,11 +783,10 @@ class SecProvider:
             + f"?period1={int(start.timestamp())}&period2={int(end.timestamp())}"
             + "&interval=1d&events=div%7Csplit&includeAdjustedClose=true"
         )
-        resp = self._get(url, {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"})
+        resp = _get_checked(self._get, url, {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"})
         if resp.status_code == 404:
             return None
-        body = _checked_bytes(resp, url.split("?")[0])
-        result = json.loads(body).get("chart", {}).get("result")
+        result = json.loads(resp.content).get("chart", {}).get("result")
         return result[0] if result else None
 
     def prices(
