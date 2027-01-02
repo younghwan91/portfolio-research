@@ -33,10 +33,10 @@ classifiers = [
 
 # 기본 설치는 팩터 엔진(`opt-factor`)·TAA 만큼만. 구 VAA(`opt-portfolio`)만 쓰는 의존성은 `vaa` extra.
 dependencies = [
-    "numpy>=1.24.0",
+    "numpy>=1.26.0",  # Python 3.12 wheel 시작 버전
     "pandas>=2.2.0",  # "ME"·"QE" 주기 이름이 2.2 부터다
     "duckdb>=1.5.5",
-    "scipy>=1.10.0",
+    "scipy>=1.11.2",  # 1.10.x 는 requires-python <3.12 라 3.12 에서 설치 불가
     "tenacity>=9.1.4",
     "requests>=2.34.2",
 ]
