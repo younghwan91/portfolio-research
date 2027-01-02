@@ -90,7 +90,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 
 ## 코드·커밋 규약
 
-- Python 3.10+(CI 3.10~3.13), line-length **100**, ruff(lint+format, isort 는 `I`).
+- Python 3.12+(CI 3.12~3.13), line-length **100**, ruff(lint+format, isort 는 `I`).
   mypy `strict`(`pyproject.toml` [tool.mypy]) — 신규 함수에는 타입 힌트 필수(CI 가 트리 전체를 막는다, fcb526d).
 - 테스트는 `tests/`(기존) / `tests/factor/`(팩터 엔진). 테스트는 네트워크 없이 돈다.
 - **pre-commit 의 `ruff-format`(uv.lock 의 ruff)은 마크다운 안 python 코드 블록도 고친다** — 문서만 고쳐도 `uvx pre-commit run

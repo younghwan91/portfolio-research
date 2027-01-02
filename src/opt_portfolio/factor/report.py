@@ -18,7 +18,7 @@ import html
 import json
 import math
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -919,7 +919,7 @@ def render_tearsheet(
         for w in (data_warnings or [])
     )
 
-    generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     returns = perf.returns.dropna()
     span = f"{returns.index[0].date()} ~ {returns.index[-1].date()}" if len(returns) else "—"
     holdings_note = ""

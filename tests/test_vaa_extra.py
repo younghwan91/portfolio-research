@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,6 @@ DIST_TO_MODULE = {"yfinance": "yfinance", "matplotlib": "matplotlib", "python-da
 
 
 def _pyproject() -> dict[str, Any]:
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:  # pragma: no cover - 3.10 only
-        tomllib = pytest.importorskip("tomli")
     data: dict[str, Any] = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     return data
 
