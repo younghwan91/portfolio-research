@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 
 import numpy as np
 import pandas as pd
@@ -39,7 +39,7 @@ MIN_HISTORY = 504
 MIN_REGIME_IC_OBS = 12
 
 
-class Regime(str, Enum):
+class Regime(StrEnum):
     """추세 × 변동성 2×2. 값은 로그·설정에 그대로 쓰이는 문자열이다.
 
     Attributes:

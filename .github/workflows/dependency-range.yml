@@ -33,7 +33,7 @@ jobs:
 
       - name: Install
         run: |
-          uv venv --python 3.10 .venv-range
+          uv venv --python 3.12 .venv-range
           uv pip install --python .venv-range --resolution lowest-direct -e ".[dev,vaa]"
 
       - name: Run tests
