@@ -211,7 +211,7 @@ class TestProviderAdapters:
 
 class TestUniverse:
     def test_special_tickers_are_excluded(self, synth_ctx) -> None:
-        config = UniverseConfig(min_adv_usd=0.0)  # ADV 워밍업 영향 제거
+        config = UniverseConfig(index_membership=None, min_adv_usd=0.0)  # ADV 워밍업 영향 제거
         mask = build_universe(synth_ctx, config)
         last = mask.iloc[-1]
         assert not last["FINCO"], "금융주가 유니버스에 남아 있음"
@@ -221,7 +221,9 @@ class TestUniverse:
         assert last["T00"], "정상 종목이 제외됨"
 
     def test_deficit_filter_is_point_in_time(self, synth_ctx) -> None:
-        config = UniverseConfig(exclude_deficit_ttm=True, min_adv_usd=0.0, min_price_usd=0.0)
+        config = UniverseConfig(
+            index_membership=None, exclude_deficit_ttm=True, min_adv_usd=0.0, min_price_usd=0.0
+        )
         mask = build_universe(synth_ctx, config)
         assert not mask.iloc[-1]["LOSSCO"], "만년 적자 기업이 남아 있음"
         # 첫 TTM 이 공시되기 전에는 흑자 기업도 편입 불가 (검증 불가 = 제외)
@@ -229,7 +231,9 @@ class TestUniverse:
         assert mask.iloc[-1]["T00"]
 
     def test_wics_industry_filter(self, synth_ctx) -> None:
-        config = UniverseConfig(wics_industries=("소프트웨어",), min_adv_usd=0.0)
+        config = UniverseConfig(
+            index_membership=None, wics_industries=("소프트웨어",), min_adv_usd=0.0
+        )
         mask = build_universe(synth_ctx, config)
         assert mask.iloc[-1]["T00"]  # Software - Application → 소프트웨어
         assert not mask.iloc[-1]["FINCO"]
@@ -253,7 +257,9 @@ class TestPipelineE2E:
     def strategy(cls) -> StrategyConfig:
         return StrategyConfig(
             factors=("PER_TTM", "GP_A", "MOM_12_1"),
-            universe=UniverseConfig(min_adv_usd=0.0, exclude_distressed=False),
+            universe=UniverseConfig(
+                index_membership=None, min_adv_usd=0.0, exclude_distressed=False
+            ),
             backtest=BacktestConfig(n_stocks=5, rebalance="ME"),
             benchmark=BENCH,
         )
@@ -320,7 +326,7 @@ class TestCLI:
 
         config = {
             "factors": ["PER_TTM", "GP_A", "MOM_12_1"],
-            "universe": {"min_adv_usd": 0.0, "exclude_distressed": False},
+            "universe": {"index_membership": None, "min_adv_usd": 0.0, "exclude_distressed": False},
             "backtest": {"n_stocks": 5, "rebalance": "ME"},
             "benchmark": BENCH,
         }
@@ -490,7 +496,9 @@ class TestReport:
         pipeline = FactorPipeline(synth_ctx)
         strategy = StrategyConfig(
             factors=("PER_TTM", "GP_A", "MOM_12_1"),
-            universe=UniverseConfig(min_adv_usd=0.0, exclude_distressed=False),
+            universe=UniverseConfig(
+                index_membership=None, min_adv_usd=0.0, exclude_distressed=False
+            ),
             backtest=BacktestConfig(n_stocks=5, rebalance="ME"),
             benchmark=BENCH,
         )

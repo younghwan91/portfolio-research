@@ -64,8 +64,9 @@ jobs:
                && git cat-file -e "${{ github.event.before }}" 2>/dev/null; then
             RANGE="${{ github.event.before }}..${{ github.sha }}"
           else
-            # 새 브랜치/강제 푸시 등 before를 못 쓰는 경우: 최근 50개만
-            RANGE="$(git rev-list -n 50 ${{ github.sha }} | tail -1)^..${{ github.sha }}" || RANGE="${{ github.sha }}"
+            # 새 브랜치/강제 푸시 등 before를 못 쓰는 경우: 최근 50개만.
+            # `<가장 오래된 커밋>^..` 로 쓰면 그 커밋이 루트일 때 범위가 잘못돼 아무것도 못 본다.
+            RANGE="--max-count=50 ${{ github.sha }}"
           fi
 
           echo "검사 범위: $RANGE"
@@ -77,6 +78,11 @@ jobs:
           echo "$ALLOWED" | sed 's/^/  /'
           echo
 
+          # 실패를 삼키지 않는다 — 범위가 잘못되면 0개를 보고 통과하는 대신 잡이 실패해야 한다.
+          # RANGE 는 옵션과 리비전 두 단어일 수 있어 따옴표로 묶지 않는다.
+          # shellcheck disable=SC2086
+          COMMITS=$(git log --format='%H|%ae|%ce|%s' $RANGE)
+
           BAD=0
           while IFS='|' read -r sha author committer subject; do
             [ -z "$sha" ] && continue
@@ -86,7 +92,7 @@ jobs:
                 BAD=1
               fi
             done
-          done < <(git log --format='%H|%ae|%ce|%s' "$RANGE" 2>/dev/null || true)
+          done <<< "$COMMITS"
 
           if [ "$BAD" -eq 1 ]; then
             echo

@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 
-@pytest.fixture()
+@pytest.fixture
 def sample_prices() -> pd.DataFrame:
     """Monthly price DataFrame for 4 tickers spanning 36 months."""
     rng = np.random.default_rng(42)
@@ -31,13 +31,13 @@ def sample_prices() -> pd.DataFrame:
     return pd.DataFrame(data, index=dates)
 
 
-@pytest.fixture()
+@pytest.fixture
 def sample_returns(sample_prices: pd.DataFrame) -> pd.DataFrame:
     """Monthly return DataFrame derived from sample_prices."""
     return sample_prices.pct_change().dropna()
 
 
-@pytest.fixture()
+@pytest.fixture
 def growing_prices() -> pd.DataFrame:
     """Monotonically growing price series — useful for deterministic metric tests."""
     dates = pd.date_range("2020-01-31", periods=60, freq="ME")
@@ -46,7 +46,7 @@ def growing_prices() -> pd.DataFrame:
     return pd.DataFrame({"ASSET": prices}, index=dates)
 
 
-@pytest.fixture()
+@pytest.fixture
 def flat_prices() -> pd.DataFrame:
     """Flat price series — should yield 0% CAGR and 0 max drawdown."""
     dates = pd.date_range("2020-01-31", periods=24, freq="ME")
@@ -86,7 +86,7 @@ def make_daily_prices(
     return pd.DataFrame(data, index=dates)
 
 
-@pytest.fixture()
+@pytest.fixture
 def daily_growth_prices() -> pd.DataFrame:
     """600 business days ending 2023-12-29: two risers, one faller."""
     return make_daily_prices({"SPY": 0.001, "EFA": 0.0005, "EEM": -0.001})

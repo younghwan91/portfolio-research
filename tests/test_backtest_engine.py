@@ -80,7 +80,7 @@ class StubMomentum:
         return pd.DataFrame([scores], index=last, columns=list(tickers))
 
 
-@pytest.fixture()
+@pytest.fixture
 def fake_cache(monkeypatch: pytest.MonkeyPatch) -> FakeCache:
     fake = FakeCache(_prices(ALL_TICKERS))
     monkeypatch.setattr(backtest_module, "get_cache", lambda: fake)

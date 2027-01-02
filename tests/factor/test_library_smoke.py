@@ -21,7 +21,6 @@ import pytest
 
 import opt_portfolio.factor.library as library
 from opt_portfolio.factor.data.store import (
-    ESTIMATE_FIELDS,
     FUND_FIELDS,
     INSIDER_FIELDS,
     INSTITUTION_FIELDS,
@@ -49,6 +48,9 @@ REMOVED = {
     "DIVYIELD_GROWTH_YOY": "GR-1: 일별 그리드 base 의 yoy — 매번 GridError",
     "MA_ACCEL_3_3_10": "AC-1: MA63/MA63 ≡ 1 — 항상 0",
     "CLOSE_UNADJ": "PR-8: 필터 입력이지 팩터가 아니다",
+    "PEG_FWD": "D-1: FMP 어댑터와 함께 삭제 — 추정치 적재 경로가 없었다",
+    "SHORT_INT_CHG": "D-1: FMP 어댑터와 함께 삭제 — 공매도 잔고 적재 경로가 없었다",
+    "INST_SHORT_COMBO": "D-1: FMP 어댑터와 함께 삭제 — 공매도 잔고 적재 경로가 없었다",
 }
 
 
@@ -107,7 +109,6 @@ def _populate(store: PITStore, seed: int = 96) -> None:
         "mcap": close * shares,
         "ev": close * shares * 1.1,
         "dividends": pd.DataFrame(0.0, index=DAYS, columns=names),
-        "short_interest": pd.DataFrame(rng.uniform(1e6, 2e7, shape), index=DAYS, columns=names),
     }
     prices = pd.concat([frame.stack().rename(name) for name, frame in daily.items()], axis=1)
     store.upsert_prices(prices.rename_axis(["date", "ticker"]).reset_index())
@@ -115,7 +116,6 @@ def _populate(store: PITStore, seed: int = 96) -> None:
     store.upsert_fundamentals(_quarterly_rows(rng, FUND_FIELDS, (30, 80)))
     store.upsert_institutions(_quarterly_rows(rng, INSTITUTION_FIELDS, (45, 76)))
     store.upsert_insiders(_quarterly_rows(rng, INSIDER_FIELDS, (3, 4)))
-    store.upsert_estimates(_quarterly_rows(rng, ESTIMATE_FIELDS, (1, 30)))
 
     store.upsert_tickers(
         pd.DataFrame(

@@ -301,3 +301,47 @@ class TestEvaluateAll:
         metrics, _ = evaluate_all(pd.DataFrame(), start=None, end=None, cost_bps=10.0)
 
         assert metrics.loc["long", "defensive"] == 0.0
+
+
+class TestTaaPbo:
+    """PBO 순위가 Sharpe·DSR 과 같은 초과수익 규약인지 (#120, 2026-12-20 결정)."""
+
+    def _matrix(self) -> pd.DataFrame:
+        rng = np.random.default_rng(7)
+        n = 240
+        # 변동성이 다른 구성들 — 원수익률/초과수익 Sharpe 순위가 갈리는 상황.
+        cols = {f"c{i}": rng.normal(0.004 + 0.0005 * i, 0.01 + 0.01 * i, n) for i in range(6)}
+        idx = pd.date_range("2005-01-31", periods=n, freq="ME")
+        return pd.DataFrame(cols, index=idx)
+
+    def test_uses_excess_returns_by_default(self) -> None:
+        from opt_portfolio.constants import MONTHS_PER_YEAR, RISK_FREE_RATE
+        from opt_portfolio.factor.research.overfitting import (
+            probability_of_backtest_overfitting,
+        )
+        from opt_portfolio.taa.evaluate import taa_pbo
+
+        m = self._matrix()
+        expected = probability_of_backtest_overfitting(
+            m, risk_free_rate_per_period=RISK_FREE_RATE / MONTHS_PER_YEAR
+        ).pbo
+        assert taa_pbo(m) == pytest.approx(expected)
+
+    def test_zero_rf_is_raw_ranking(self) -> None:
+        from opt_portfolio.factor.research.overfitting import (
+            probability_of_backtest_overfitting,
+        )
+        from opt_portfolio.taa.evaluate import taa_pbo
+
+        m = self._matrix()
+        assert taa_pbo(m, risk_free_rate=0.0) == pytest.approx(
+            probability_of_backtest_overfitting(m).pbo
+        )
+
+    def test_run_taa_script_uses_taa_pbo(self) -> None:
+        # 스크립트가 원수익률 PBO 를 직접 부르면 게시 수치가 규약과 어긋난다.
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parents[2] / "scripts" / "run_taa.py").read_text()
+        assert "taa_pbo(matrix)" in src
+        assert "probability_of_backtest_overfitting" not in src

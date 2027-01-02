@@ -50,12 +50,19 @@ class OUForecaster:
         - α = μ×(1-β) → μ = α/(1-β)
         - σ = std(ε)
 
+        **μ 는 클립 전 기울기로 계산한다** (3-K, 2026-12-20 수정). 예전에는 0.999 로 클립한
+        기울기와 클립 전 절편을 섞어 μ = α/(1-0.999) = 1000α 가 됐다 — 추세 시계열(β ≈ 1)에서
+        회귀 목표가 현재값의 수십 배로 튀었다. 클립 전 β 가 ``OU_PROCESS.SLOPE_MAX`` 이상이면
+        (단위근 근처 — 장기 평균이 식별되지 않는다) 표본 평균을 μ 로 쓴다. 클립은 θ 의 수치
+        안정성용으로만 남는다.
+
         Args:
             series: Historical time series data
 
         Returns:
             Dictionary with calibrated parameters: "theta"·"mu"·"sigma"·"valid", 회귀가
-            돌았으면 "slope"·"intercept" 도. 관측이 ``MOMENTUM.MIN_DATA_POINTS`` 미만이면
+            돌았으면 "slope"(클립 뒤, θ 의 근거)·"raw_slope"(클립 전, μ 의 근거)·
+            "intercept" 도. 관측이 ``MOMENTUM.MIN_DATA_POINTS`` 미만이면
             theta=0.01 과 표본 평균·표준편차, valid=False.
         """
         if len(series) < MOMENTUM.MIN_DATA_POINTS:
@@ -74,8 +81,9 @@ class OUForecaster:
         slope, intercept = np.polyfit(x_t, x_tp1, 1)
         residuals = x_tp1 - (slope * x_t + intercept)
 
-        # Constrain slope for stability
-        slope = max(min(slope, OU_PROCESS.SLOPE_MAX), OU_PROCESS.SLOPE_MIN)
+        raw_slope = float(slope)
+        # Constrain slope for stability (θ 에만 쓴다)
+        slope = max(min(raw_slope, OU_PROCESS.SLOPE_MAX), OU_PROCESS.SLOPE_MIN)
 
         # Calculate OU parameters
         # θ = -ln(β) where β is the slope
@@ -84,8 +92,8 @@ class OUForecaster:
         # Constrain theta for numerical stability
         theta = max(min(theta, OU_PROCESS.THETA_MAX), OU_PROCESS.THETA_MIN)
 
-        # μ = α / (1 - β)
-        mu = intercept / (1 - slope) if abs(1 - slope) > 1e-6 else series.mean()
+        # μ = α / (1 - β) — 회귀가 낸 (α, β) 짝 그대로. 단위근 근처면 표본 평균.
+        mu = intercept / (1 - raw_slope) if raw_slope < OU_PROCESS.SLOPE_MAX else series.mean()
 
         sigma = np.std(residuals)
 
@@ -94,6 +102,7 @@ class OUForecaster:
             "mu": mu,
             "sigma": sigma,
             "slope": slope,
+            "raw_slope": raw_slope,
             "intercept": intercept,
             "valid": True,
         }
@@ -162,7 +171,8 @@ class OUForecaster:
             return_paths: Whether to return simulation paths
 
         Returns:
-            Tuple of (mean, std, optional paths)
+            Tuple of (mean, std, optional paths). paths 는 (시뮬레이션 수, 지평 + 1) — 0열이
+            현재값, 마지막 열이 지평 끝(``months × 21`` 걸음 뒤)이다.
         """
         if len(series) < MOMENTUM.MIN_DATA_POINTS:
             current = float(series.iloc[-1]) if len(series) > 0 else 0.0
@@ -172,9 +182,10 @@ class OUForecaster:
         forecast_days = months * MOMENTUM.TRADING_DAYS_PER_MONTH
         dt = 1.0  # Time step (1 day)
 
-        # Initialize simulation paths
+        # Initialize simulation paths — 0열은 현재값, 1..forecast_days 열이 미래.
+        # 예전에는 열이 forecast_days 개라 21일 지평을 20걸음만 걸었다 (3-K, 2026-12-20 수정).
         current_val = series.iloc[-1]
-        sim_paths = np.zeros((self.num_simulations, forecast_days))
+        sim_paths = np.zeros((self.num_simulations, forecast_days + 1))
         sim_paths[:, 0] = current_val
 
         theta = params["theta"]
@@ -182,7 +193,7 @@ class OUForecaster:
         sigma = params["sigma"]
 
         # Simulate paths
-        for t in range(1, forecast_days):
+        for t in range(1, forecast_days + 1):
             noise = np.random.normal(0, 1, self.num_simulations)
             # OU Update: dX = theta * (mu - X) * dt + sigma * dW
             dx = theta * (mu - sim_paths[:, t - 1]) * dt + sigma * noise
@@ -248,16 +259,18 @@ class OUForecaster:
             sigma = params["sigma"]
 
             current_val = series.iloc[-1]
-            sim_paths = np.zeros((self.num_simulations, forecast_days))
+            sim_paths = np.zeros((self.num_simulations, forecast_days + 1))
             sim_paths[:, 0] = current_val
 
-            for t in range(1, forecast_days):
+            for t in range(1, forecast_days + 1):
                 noise = np.random.normal(0, 1, self.num_simulations)
                 dx = theta * (mu - sim_paths[:, t - 1]) * dt + sigma * noise
                 sim_paths[:, t] = sim_paths[:, t - 1] + dx
 
             final_scores[ticker] = sim_paths[:, -1]
-            mean_paths[ticker] = np.mean(sim_paths, axis=0)
+            # 현재값 열(0)은 빼고 미래 열만 future_dates 에 맞춘다 — 예전에는 현재값이
+            # 첫 미래 영업일로 라벨됐다 (3-K).
+            mean_paths[ticker] = np.mean(sim_paths[:, 1:], axis=0)
 
         # Calculate win probabilities
         wins = dict.fromkeys(momentum_df.columns, 0)

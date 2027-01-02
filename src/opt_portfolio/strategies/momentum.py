@@ -66,7 +66,8 @@ class MomentumAnalyzer:
         returns = {}
         period_names = ["1-Month", "3-Month", "6-Month", "12-Month"]
 
-        for days, name in zip(periods, period_names):
+        # 구 VAA 동작 보존: 기간을 4개보다 적게 주면 앞쪽 이름만 쓴다(test_custom_periods 가 고정).
+        for days, name in zip(periods, period_names, strict=False):
             returns[name] = prices.pct_change(days) * 100
 
         return returns
@@ -102,8 +103,10 @@ class MomentumAnalyzer:
         momentum = pd.DataFrame(index=returns[period_names[0]].index)
 
         for ticker in returns[period_names[0]].columns:
+            # 구 VAA 동작 보존: 가중치 길이가 달라도 짧은 쪽에 맞춘다.
             momentum[ticker] = sum(
-                returns[name][ticker] * weight for name, weight in zip(period_names, weights)
+                returns[name][ticker] * weight
+                for name, weight in zip(period_names, weights, strict=False)
             )
 
         return momentum.dropna()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import stat
 from dataclasses import replace
 from pathlib import Path
@@ -52,7 +53,7 @@ def file_store(tmp_path_factory) -> Path:
 def _write_config(directory: Path, **extra) -> Path:
     config = {
         "factors": ["PER_TTM", "GP_A", "MOM_12_1"],
-        "universe": {"min_adv_usd": 0.0, "exclude_distressed": False},
+        "universe": {"index_membership": None, "min_adv_usd": 0.0, "exclude_distressed": False},
         "backtest": {"n_stocks": 5, "rebalance": "ME"},
         "benchmark": BENCH,
         **extra,
@@ -102,6 +103,12 @@ class TestReadOnlyStore:
 # ------------------------------------------------------------------ 적재
 
 
+def _touch(path: Path) -> str:
+    """빈 파일을 만들고 경로를 돌려준다 — 내용은 `load_csv` 를 바꿔치기해 준다."""
+    path.touch()
+    return str(path)
+
+
 def _ingest(store: Path, *extra: str) -> int:
     return cli.main(["ingest", "--store", str(store), *extra])
 
@@ -120,6 +127,11 @@ class TestIngest:
     def test_tables_are_normalized(self) -> None:
         """CLI-10: 공백·대소문자·중복을 정리한다."""
         assert cli._parse_tables(" SF1, sep ,sf1") == ["sf1", "sep"]
+
+    def test_empty_tables_never_means_everything(self) -> None:
+        """빈 셸 변수가 `--tables ""` 로 들어왔을 때 sec 만 전부 적재했다."""
+        with pytest.raises(SystemExit, match="비었습니다"):
+            cli._parse_tables("", cli._SEC_TABLES, cli._SEC_TABLES)
 
     def test_unknown_table_fails_before_any_load(self, tmp_path: Path, monkeypatch) -> None:
         """CLI-10: 모르는 이름은 적재 전에 거부한다 — sf1 을 적재한 뒤 죽지 않는다."""
@@ -154,13 +166,14 @@ class TestIngest:
     )
     def test_csv_rejects_api_only_options(self, tmp_path: Path, flag: list[str]) -> None:
         """CLI-15: csv 적재가 API 전용 옵션을 조용히 무시하던 결함."""
+        csv = _touch(tmp_path / "x.csv")
         with pytest.raises(SystemExit, match=flag[0]):
             _ingest(
                 tmp_path / "s.duckdb",
                 "--provider",
                 "csv",
                 "--csv",
-                "x.csv",
+                csv,
                 "--kind",
                 "prices",
                 *flag,
@@ -185,11 +198,13 @@ class TestIngest:
         )
         monkeypatch.setattr(SharadarProvider, "load_csv", lambda self, path, kind: iter([chunk]))
 
-        assert _ingest(db, "--provider", "csv", "--csv", "x.csv", "--kind", "prices") == 0
+        csv = _touch(tmp_path / "x.csv")
+        assert _ingest(db, "--provider", "csv", "--csv", csv, "--kind", "prices") == 0
 
         with PITStore(db, read_only=True) as store:
             lo, hi = store.conn.execute("SELECT MIN(close), MAX(close) FROM prices").fetchone()
-        assert lo == pytest.approx(50.0) and hi == pytest.approx(50.0)
+        assert lo == pytest.approx(50.0)
+        assert hi == pytest.approx(50.0)
         assert "재조정" in capsys.readouterr().out
 
     def test_ingest_checks_key_uniqueness(self, tmp_path: Path, monkeypatch) -> None:
@@ -205,7 +220,8 @@ class TestIngest:
             PITStore, "assert_unique_keys", lambda self, tables=None: seen.append(list(tables))
         )
 
-        _ingest(tmp_path / "s.duckdb", "--provider", "csv", "--csv", "x.csv", "--kind", "daily")
+        csv = _touch(tmp_path / "x.csv")
+        _ingest(tmp_path / "s.duckdb", "--provider", "csv", "--csv", csv, "--kind", "daily")
 
         assert seen == [["prices"]]
 
@@ -260,6 +276,75 @@ class TestConfigAndPipeline:
 
 
 # ------------------------------------------------------------------ holdings
+
+
+class TestCommandWiring:
+    """CLI 가 받은 옵션을 계산에 실제로 넘기는지 — 2026-12-24 변이 검사에서 살아남은 자리."""
+
+    @pytest.mark.parametrize("command", ["validate", "report"])
+    def test_factor_ic_uses_the_strategy_universe(
+        self, file_store: Path, tmp_path: Path, monkeypatch, command: str
+    ) -> None:
+        from opt_portfolio.factor.pipeline import FactorPipeline
+
+        scopes: list = []
+        original = FactorPipeline.factor_panel
+
+        def spy(self, spec, dates, config=None):
+            scopes.append(config)
+            return original(self, spec, dates, config)
+
+        monkeypatch.setattr(FactorPipeline, "factor_panel", spy)
+        argv = [command, "--store", str(file_store), "--config", str(_write_config(tmp_path))]
+        assert cli.main([*argv, "--out", str(tmp_path / "out")]) == 0
+        assert scopes
+        assert all(c is not None for c in scopes)
+
+    def test_holdings_selects_factors_as_of_the_signal_date(
+        self, file_store: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        from opt_portfolio.factor.pipeline import FactorPipeline
+
+        ends: list = []
+        original = FactorPipeline.selected_scores
+
+        def spy(self, config, train_end, **kw):
+            ends.append(pd.Timestamp(train_end))
+            return original(self, config, train_end, **kw)
+
+        monkeypatch.setattr(FactorPipeline, "selected_scores", spy)
+        config = _write_config(tmp_path, select_top_k=1)
+        argv = ["holdings", "--store", str(file_store), "--config", str(config)]
+        assert cli.main([*argv, "--as-of", "2021-06-30"]) == 0
+        assert ends
+        assert all(e <= pd.Timestamp("2021-06-30") for e in ends)
+
+    def test_optimize_passes_its_options(
+        self, file_store: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        import opt_portfolio.factor.optimize.walkforward as walkforward
+
+        seen: dict = {}
+
+        def fake(evaluate, space, calendar, **kwargs):
+            seen.update(kwargs)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(walkforward, "run_walk_forward", fake)
+        argv = ["optimize", "--store", str(file_store), "--config", str(_write_config(tmp_path))]
+        argv += ["--space", _space(tmp_path, 1), "--embargo", "37", "--trials", "7"]
+        argv += ["--train-window", "4", "--ensemble", "2", "--min-train-years", "3"]
+        with pytest.raises(SystemExit):
+            cli.main([*argv, "--method", "random", "--objective", "calmar"])
+        assert seen == {
+            "objective": OBJECTIVES["calmar"],
+            "method": "random",
+            "n_trials_per_fold": 7,
+            "min_train_years": 3.0,
+            "embargo_days": 37,
+            "train_window_years": 4.0,
+            "ensemble_k": 2,
+        }
 
 
 class TestHoldingsCommand:
@@ -411,7 +496,8 @@ class TestPbo:
         code, train_ends, payload, calendar = self._run(tmp_path, monkeypatch, 2)
 
         assert code == 0
-        assert train_ends and all(t == calendar[-1] for t in train_ends)
+        assert train_ends
+        assert all(t == calendar[-1] for t in train_ends)
         assert payload["select_train_end"] == str(calendar[-1].date())
 
     def test_plain_strategy_passes_no_train_end(self, tmp_path: Path, monkeypatch) -> None:
@@ -446,7 +532,7 @@ class TestPbo:
 def _result(n: int = 300, tickers: tuple[str, ...] = ("AAA", "<b>X</b>")) -> BacktestResult:
     idx = pd.bdate_range("2020-01-01", periods=n)
     returns = pd.Series(np.random.default_rng(1).normal(0.0004, 0.01, n), index=idx)
-    holdings = pd.DataFrame({t: 0.5 for t in tickers}, index=idx[::21])
+    holdings = pd.DataFrame(dict.fromkeys(tickers, 0.5), index=idx[::21])
     return BacktestResult(
         returns=returns,
         equity=(1.0 + returns).cumprod(),
@@ -617,10 +703,10 @@ class TestReportCommand:
         def fail(*_: object) -> None:
             raise OSError("disk full")
 
-        monkeypatch.setattr(cli.os, "replace", fail)
+        monkeypatch.setattr(os, "replace", fail)
 
-        with pytest.raises(OSError):
-            cli._write_text_atomic(target, "new")
+        with pytest.raises(OSError, match="disk full"):
+            cli.write_text_atomic(target, "new")
         assert target.read_text(encoding="utf-8") == "old"
         assert list(tmp_path.iterdir()) == [target]
 

@@ -21,6 +21,7 @@ from tenacity import wait_none
 from opt_portfolio.factor.data import sharadar
 from opt_portfolio.factor.data.sharadar import (
     MAX_TICKERS_PER_REQUEST,
+    APIHTTPError,
     SharadarProvider,
     TransientAPIError,
     TruncatedDataError,
@@ -34,7 +35,7 @@ from opt_portfolio.factor.data.sharadar import (
 _EMPTY = {"count": 0, "data": []}
 
 
-@pytest.fixture()
+@pytest.fixture
 def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     """재시도 대기를 없앤다 — 재시도 횟수·예외 전파만 검증한다."""
     monkeypatch.setattr(SharadarProvider._fetch.retry, "wait", wait_none())
@@ -97,6 +98,7 @@ class TestDefaultGetJson:
     class _Resp:
         def __init__(self, status: int, payload: object = None) -> None:
             self.status_code = status
+            self.reason = "reason"
             self._payload = payload
 
         def raise_for_status(self) -> None:
@@ -125,11 +127,11 @@ class TestDefaultGetJson:
             sharadar._default_get_json("https://example.invalid/x", {})
 
     def test_4xx_is_raised_and_not_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # 4xx 는 재시도해도 같은 답이다 — 예외 종류는 고정하지 않고 '일시 오류가 아님'만 본다
+        # 4xx 는 재시도해도 같은 답이다 (429 는 위에서 일시 오류로 본다)
         self._patch(monkeypatch, self._Resp(404))
-        with pytest.raises(Exception) as exc_info:
+        with pytest.raises(APIHTTPError, match="HTTP 404"):
             sharadar._default_get_json("https://example.invalid/x", {})
-        assert not isinstance(exc_info.value, TransientAPIError)
+        assert not issubclass(APIHTTPError, TransientAPIError)
 
     def test_ok_returns_json_with_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen = self._patch(monkeypatch, self._Resp(200, {"data": []}))

@@ -41,7 +41,8 @@ CAGR·MDD·Calmar 는 무위험수익률과 무관하므로 그대로 맞아야 
 |---|---|
 | `oos_quantus_*` | 채택 계열 — 슬리피지 0 · 최소 주가 0 · 최소 거래대금 0. **실현되지 않는 값이다** |
 | `oos_cost_guards` | 같은 전략에 방어를 켠 것 — Sharpe **−0.224**, MDD **−99.2%** |
-| `oos_lean_timed_*` | 대형주 E안 — 방어를 켠 채로 DSR 0.996 |
+| `oos_lean_timed_*` | 대형주 E안, 고정 목록 유니버스 — 2026-12-20 재측정 DSR 0.968. **미래 편입 정보가 섞인 무효 값이다** |
+| `remeasure-2026-12/oos_eplan_pit*` | 같은 E안을 시점 기준 S&P 500 편입으로 — Sharpe **0.327**, DSR **0.206** (관문 탈락) |
 
 무엇이 왜 그런지는 [`docs/factor-system/07-experiment-log.md`](../docs/factor-system/07-experiment-log.md)
 §5.5 · §5.8 에 있다. **숫자만 떼어 쓰지 마시라.**

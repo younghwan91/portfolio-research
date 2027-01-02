@@ -37,6 +37,7 @@ from opt_portfolio.factor.backtest.costs import CostModel
 from opt_portfolio.factor.portfolio.covariance import DegenerateCovarianceError
 from opt_portfolio.factor.portfolio.weights import (
     DEFAULT_IR_SCALE,
+    SCHEMES,
     cap_sector_weights,
     compute_weights,
 )
@@ -48,6 +49,11 @@ MIN_COV_OBS = 60
 
 #: 트레일링 수익률 창(공분산·변동성)을 쓰는 비중 스킴. `equal`·`value` 는 창이 필요 없다.
 COVARIANCE_SCHEMES = frozenset({"inverse_vol", "risk_parity", "hrp", "mvo", "black_litterman"})
+
+#: 타이밍 익스포저의 적용 지연(거래일). 판정은 t 종가, 체결은 종목 신호와 같은 t+1 종가, 새 노출의
+#: 수익은 t+1 → t+2 부터다 — 그래서 2. 옛 값 1 은 판정한 그날 종가에 체결한 셈이라 종목 신호보다
+#: 하루 빨랐다(#100 리뷰 M4, #145). 낙관 쪽 어긋남이다: 이탈 신호가 뜬 날의 하락을 피한다.
+EXPOSURE_LAG_DAYS = 2
 
 #: 비중 합계 1 검사의 허용 오차 (`_drift_segment`).
 WEIGHT_SUM_TOL = 1e-6
@@ -72,9 +78,13 @@ def close_to_close_returns(close: pd.DataFrame) -> pd.DataFrame:
     return close / close.ffill().shift(1) - 1.0
 
 
+#: 트레일링 수익률을 쓰지 않는 비중 스킴 — 공분산 창을 만들 필요가 없다.
+RETURN_FREE_SCHEMES = frozenset({"equal", "value"})
+
+
 @dataclass(frozen=True)
 class BacktestConfig:
-    """전략 정의 — 이 객체의 필드들이 곧 PO 의 탐색 공간이다.
+    """전략 정의 — PO 가 탐색할 수 있는 필드는 `pipeline.BACKTEST_PARAM_KEYS` 다.
 
     Attributes:
         n_stocks: 리밸런싱마다 담을 종목 수 (상위 N).
@@ -111,9 +121,18 @@ class BacktestConfig:
         """필드 값을 검증한다.
 
         Raises:
-            ValueError: hold_multiple 이 1.0 미만일 때 (청산 문턱이 진입보다 좁다),
+            ValueError: 모르는 비중 스킴·리밸런싱 주기일 때,
+                hold_multiple 이 1.0 미만일 때 (청산 문턱이 진입보다 좁다),
                 또는 공분산 스킴인데 cov_window 가 MIN_COV_OBS 미만일 때.
         """
+        if self.weighting not in SCHEMES:
+            raise ValueError(f"알 수 없는 비중 스킴 '{self.weighting}'. 지원: {sorted(SCHEMES)}")
+        try:
+            pd.tseries.frequencies.to_offset(self.rebalance)
+        except ValueError as exc:
+            raise ValueError(
+                f"알 수 없는 리밸런싱 주기 '{self.rebalance}' (예: ME 월말, QE 분기말, W-FRI 매주)"
+            ) from exc
         if self.hold_multiple < 1.0:
             raise ValueError(
                 f"hold_multiple 은 1.0 이상이어야 합니다 (받은 값 {self.hold_multiple}). "
@@ -140,7 +159,7 @@ class BacktestResult:
         turnover: 실제로 거래한 리밸런싱(신호)일별 편도 회전율 —
             max(Σ매수, Σ매도) × 체결일 노출. 현금에서 전량 매수하면 1.0, 노출 0 이라
             체결하지 않은 리밸런싱은 0 이다. 노출 전환(타이밍) 거래는 넣지 않는다.
-        exposure: 적용된 타이밍 익스포저 (1일 시프트 후). 평가 구간 인덱스.
+        exposure: 수익에 적용된 타이밍 익스포저 (`EXPOSURE_LAG_DAYS` 시프트 후). 평가 구간 인덱스.
     """
 
     returns: pd.Series  # 일별 순수익률 (비용 차감 후)
@@ -254,8 +273,9 @@ def run_backtest(
         config: 전략 정의 (종목 수·주기·비중 스킴·비용 등).
         universe: 불리언 마스크 (date × ticker). 없으면 스코어 관측 = 편입 가능.
         market_caps: 시총 패널 (date × ticker). 'value'·BL 스킴이 신호일 행을 쓴다.
-        exposure: 타이밍 익스포저 (판정일 기준). 내부에서 1일 시프트해 적용.
-            첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 적용일에 문다.
+        exposure: 타이밍 익스포저 (판정일 기준). 내부에서 `EXPOSURE_LAG_DAYS`(2)일 시프트해
+            적용한다 — t 종가 판정, t+1 종가 체결, t+2 수익부터 (종목 신호와 같다).
+            첫 체결 이후의 전환은 |Δexposure| × `cost.linear_rate` 를 체결일(t+1)에 문다.
         sectors: (ticker → 섹터) 시리즈. config.max_sector_weight < 1 일 때 섹터 상한에 쓴다.
         start: 평가 구간 시작. 신호·공분산은 구간 밖 과거를 쓸 수 있다.
             start 가 신호일이 아니면 구간 첫날을 신호일로 넣어 첫날부터 편입한다.
@@ -307,14 +327,19 @@ def run_backtest(
     if start is not None and (len(rb_dates) == 0 or rb_dates[0] > span[0]):
         rb_dates = pd.DatetimeIndex([span[0], *rb_dates])
 
-    # 익스포저: 판정일 t → 적용 t+1 (신호와 같은 규약)
-    exp_applied = (
-        exposure.reindex(calendar).ffill().shift(1).fillna(1.0)
-        if exposure is not None
-        else pd.Series(1.0, index=calendar)
-    )
+    # 익스포저: 판정일 t → 체결 t+1 종가 → 수익 t+2 부터 (종목 신호와 같은 규약, #145)
+    # 수익에는 `exp_applied`, 체결일에 무는 비용·회전율에는 그날 종가 체결 **후**의 노출
+    # `exp_traded` 를 쓴다. 하나로 쓰면 신호일과 전환일이 겹칠 때 사지도 않은 포트폴리오에
+    # 비용을 물거나(1→0), 실제 매수의 회전율을 0 으로 적는다(0→1).
+    if exposure is not None:
+        decided = exposure.reindex(calendar).ffill()
+        exp_applied = decided.shift(EXPOSURE_LAG_DAYS).fillna(1.0)
+        exp_traded = decided.shift(EXPOSURE_LAG_DAYS - 1).fillna(1.0)
+    else:
+        exp_applied = exp_traded = pd.Series(1.0, index=calendar)
 
     port_ret = pd.Series(0.0, index=span)
+    trade_cost = pd.Series(0.0, index=span)  # 체결일에 무는 리밸런싱 비용 (체결 후 노출 반영)
     holdings_log: dict[pd.Timestamp, pd.Series] = {}
     turnover_log: dict[pd.Timestamp, float] = {}
     current_w = pd.Series(dtype=float)  # 직전 세그먼트 종료 시점의 드리프트 비중
@@ -365,14 +390,16 @@ def run_backtest(
             holdings_log[signal_date] = new_w
             if first_exec is None:
                 first_exec = exec_date
-            # 비용은 체결일 수익률에서 차감 (비용 계산은 Σ|Δw| 그대로)
+            # 비용은 체결일 수익률에서 차감 (Σ|Δw| 비용 × 체결 후 노출)
+            exec_exposure = float(exp_traded.loc[exec_date])
             if exec_date in port_ret.index:
                 adv_row = _row_asof(adv_dollars, signal_date) if adv_dollars is not None else None
-                port_ret.loc[exec_date] -= config.cost.rebalance_cost(traded, adv_row)
+                cost = config.cost.rebalance_cost(traded, adv_row)
+                trade_cost.loc[exec_date] += cost * exec_exposure
             # 보고 회전율 (리뷰 EN-12): 편도 = max(Σ매수, Σ매도) — 현금에서 전량 매수가
-            # 0.5 가 아니라 1.0 이다. 체결일 노출을 곱해 노출 0 (체결 없음)이면 0 이다.
+            # 0.5 가 아니라 1.0 이다. 체결 후 노출을 곱해 노출 0 (체결 없음)이면 0 이다.
             side = max(float(delta.clip(lower=0.0).sum()), float((-delta).clip(lower=0.0).sum()))
-            turnover_log[signal_date] = side * float(exp_applied.loc[exec_date])
+            turnover_log[signal_date] = side * exec_exposure
 
         if next_pos <= pos:
             current_w = new_w
@@ -401,15 +428,15 @@ def run_backtest(
         )
 
     exp_span = exp_applied.reindex(span)
-    net = port_ret * exp_span.to_numpy()
+    net = port_ret * exp_span.to_numpy() - trade_cost
     # 노출 전환(200일 이평 타이밍 1↔0, 변동성 타게팅)은 포트폴리오 전체를 |Δexposure|
-    # 만큼 사고판 것이다 — 리밸런싱과 같은 정가 선형 비용을 새 노출이 적용되는 날
+    # 만큼 사고판 것이다 — 리밸런싱과 같은 정가 선형 비용을 전환을 체결한 날(t+1)
     # 차감한다 (CLAUDE.md §1-b: 면제하면 타이밍 전략이 낙관 쪽으로 기운다).
     # 첫 체결일까지는 팔 것도 살 것도 없으므로 그 이후의 전환에만 문다. √충격 모델은
     # 여기에 적용하지 않는다(선형만) — 종목별 ADV 를 노출 단위 거래에 배분하지 않는다.
     # 노출이 일정하면 Δ=0 이라 결과가 이전과 정확히 같다.
     if first_exec is not None:
-        exp_turn = exp_span.diff().abs().fillna(0.0)
+        exp_turn = exp_traded.reindex(span).diff().abs().fillna(0.0)
         exp_turn = exp_turn.where(exp_span.index > first_exec, 0.0)
         net = net - exp_turn.to_numpy() * config.cost.linear_rate
     equity = (1.0 + net).cumprod()
@@ -563,7 +590,13 @@ def _weights_for(
     counter: Counter[str] = fallbacks if fallbacks is not None else Counter()
 
     scheme = config.weighting
-    complete = rets.loc[:date, names].tail(config.cov_window).dropna(how="any")
+    if scheme in RETURN_FREE_SCHEMES:
+        complete = pd.DataFrame(columns=names)  # 종목 이름만 쓴다
+    else:
+        # 행을 먼저 자른다 — 종목부터 고르면 리밸런싱마다 그날까지의 이력 전체를 복사한다
+        stop = int(rets.index.searchsorted(date, side="right"))
+        window = rets.iloc[max(0, stop - config.cov_window) : stop]
+        complete = window.loc[:, names].dropna(how="any")
     if scheme in COVARIANCE_SCHEMES and len(complete) < MIN_COV_OBS:
         counter["short_window"] += 1
         scheme = "equal"
@@ -683,12 +716,15 @@ def _drift_segment(
             f"세그먼트 시작 비중 합이 1 이 아니다 (Σw0 = {total!r}) — 현금 비중을 비중으로 "
             "넘기면 첫날 가짜 손실과 레버리지가 생긴다."
         )
-    r = seg_rets[w0.index].fillna(0.0)
-    growth = (1.0 + r).cumprod()
-    value = growth.mul(w0, axis=1).sum(axis=1)  # 포트폴리오 가치 (시작 1.0)
+    # 리밸런싱마다 불리는 작은 배열이라 numpy 로 계산한다. 합은 행 우선 배열에서 낸다 — 더하는
+    # 순서가 달라지면 pandas 의 `sum(axis=1)` 과 마지막 비트가 어긋난다.
+    r = seg_rets[w0.index].to_numpy(dtype=float)
+    growth = np.cumprod(1.0 + np.where(np.isnan(r), 0.0, r), axis=0)
+    totals = np.ascontiguousarray(growth * w0.to_numpy(dtype=float)).sum(axis=1)
+    value = pd.Series(totals, index=seg_rets.index)  # 포트폴리오 가치 (시작 1.0)
 
     port_ret = value.pct_change()
     port_ret.iloc[0] = value.iloc[0] - 1.0
 
-    end_w = growth.iloc[-1] * w0 / value.iloc[-1]
+    end_w = growth[-1] * w0 / value.iloc[-1]
     return port_ret, end_w

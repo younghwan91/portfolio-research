@@ -58,14 +58,14 @@ class FakeDownloader:
         return frame
 
 
-@pytest.fixture()
+@pytest.fixture
 def cache(tmp_path: Any) -> Iterator[DataCache]:
     c = DataCache(str(tmp_path / "cache.duckdb"))
     yield c
     c.close()
 
 
-@pytest.fixture()
+@pytest.fixture
 def downloader(cache: DataCache, monkeypatch: pytest.MonkeyPatch) -> FakeDownloader:
     fake = FakeDownloader()
     monkeypatch.setattr(cache, "_download_with_retry", fake)
@@ -159,7 +159,8 @@ class TestFailuresAreLoud:
             cache.get_incremental_data(["SPY"], "2020-01-01", "2020-12-31")
         # 실패한 재수집이 기존 행을 지우지 않았다
         kept = cache.get_data(["SPY"], "2020-01-01", "2020-06-30")
-        assert kept["SPY"].notna().all() and len(kept) > 100
+        assert kept["SPY"].notna().all()
+        assert len(kept) > 100
 
     def test_save_failure_rolls_back_and_raises(self, cache: DataCache) -> None:
         index = pd.bdate_range("2020-01-01", "2020-03-31")

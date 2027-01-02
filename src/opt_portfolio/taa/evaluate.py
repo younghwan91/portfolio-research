@@ -11,9 +11,10 @@ DSR 은 보조다. **월별 수익률을 그대로 넘긴다 — 연율화 금�
 `constants.RISK_FREE_RATE / 12`(연 5% 상수)를 뺀다 — 팩터 엔진(`WalkForwardResult`)·
 `analysis/metrics.py` 와 같은 규약이다. 예전에는 원수익률로 재서 같은 이름의 지표가
 서브시스템마다 다른 정의였고, rf 만큼 SR 이 부풀어 DSR 이 낙관 쪽으로 기울었다
-(AUDIT A 1-1 의 TAA 호출부, CLAUDE.md §1-b). PBO 는 여전히 원수익률 행렬로 잰다
-(`scripts/run_taa.py`) — 초과수익으로 바꾸면 변동성이 다른 구성 사이의 Sharpe 순위가
-달라질 수 있어 따로 정할 일이다.
+(AUDIT A 1-1 의 TAA 호출부, CLAUDE.md §1-b). **PBO 도 같은 초과수익 Sharpe 로 순위를
+매긴다**(`taa_pbo`, 2026-12-20 결정, #120). 원수익률 Sharpe 는 변동성이 다른 구성 사이에서
+IS 최적을 바꿔, 실제 선택 규칙(초과수익 Sharpe)이 아닌 다른 규칙의 과적합을 잰다
+(`05-math-spec.md` §6 OF-2). 원수익률로 쟀던 게시값 0.897 은 초과수익으로 0.778 이 된다.
 
 **아홉 개가 같은 구간을 보지 않으면 비교 자체가 성립하지 않는다.** BAA 계열은
 BIL 상장(2007-05) 이후 12개월 모멘텀 워밍업이 끝나야 시작하지만 spy·
@@ -35,7 +36,10 @@ import numpy as np
 import pandas as pd
 
 from ..constants import MONTHS_PER_YEAR, RISK_FREE_RATE
-from ..factor.research.overfitting import deflated_sharpe_ratio
+from ..factor.research.overfitting import (
+    deflated_sharpe_ratio,
+    probability_of_backtest_overfitting,
+)
 from .backtest import run_spec
 from .registry import N_TRIALS, REGISTERED
 
@@ -209,6 +213,23 @@ def evaluate_all(
         rows.append({**summarize(name, matrix[name]), "defensive": ratio})
     metrics = pd.DataFrame(rows).set_index("name")
     return metrics, matrix
+
+
+def taa_pbo(matrix: pd.DataFrame, risk_free_rate: float = RISK_FREE_RATE) -> float:
+    """수익률 행렬의 PBO — 초과수익 Sharpe 로 순위를 매긴다(Sharpe·DSR 과 같은 규약).
+
+    기간당 무위험수익률 `risk_free_rate / 12` 를 `probability_of_backtest_overfitting` 에
+    넘긴다. 블록 10개·조합 상한 252(전수)는 기본값 그대로다.
+
+    Args:
+        matrix: 공통 구간 × 구성 월별 수익률 행렬(`evaluate_all` 의 두 번째 반환값).
+        risk_free_rate: 연 무위험수익률(기본 `constants.RISK_FREE_RATE`). 0 이면 원수익률 순위.
+
+    Returns:
+        PBO (0~1).
+    """
+    rf = risk_free_rate / MONTHS_PER_YEAR
+    return probability_of_backtest_overfitting(matrix, risk_free_rate_per_period=rf).pbo
 
 
 def _finite(value: float) -> bool:

@@ -73,6 +73,9 @@ class PanelContext:
               `field()` 로 읽으면 안 된다 — 베타 팩터(`library.price.Beta`)가 직접 꺼내고,
               파이프라인 타이밍은 close 에 벤치마크 열이 없을 때만 쓴다.
         calendar: 일별 평가 캘린더 (거래일). 미지정 시 daily `close` 의 인덱스.
+        index_membership: {지수명("sp500"): (거래일 × ticker) bool 프레임}. 그날 그 지수의
+            구성종목이었는지 — 시점 기준 유니버스(`UniverseConfig.index_membership`)가 읽는다
+            (`universe.membership.reconstruct_membership`).
     """
 
     quarterly: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
@@ -81,6 +84,7 @@ class PanelContext:
     meta: dict[str, pd.Series] = dc_field(default_factory=dict)
     calendar: pd.DatetimeIndex | None = None
     availability_by_source: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
+    index_membership: dict[str, pd.DataFrame] = dc_field(default_factory=dict)
 
     # (id(frame), id(avail)) → (원본 참조들, 승격 결과). 원본을 함께 보관해
     # GC 로 id 가 재사용되면서 엉뚱한 캐시가 히트하는 것을 막는다.

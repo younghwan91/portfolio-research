@@ -152,5 +152,5 @@ class TestLoadPrices:
     def test_infinite_price_is_rejected(self, tmp_path: Path) -> None:
         zp = _make_zip(tmp_path, ["SPY,2010-01-04,0,0,0,1,100,inf,1,2026-08-14"])
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="무한대"):
             load_prices(["SPY"], zip_path=zp)

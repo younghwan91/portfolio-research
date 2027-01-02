@@ -34,13 +34,13 @@ DSR 관문에서 기각한 후보가 스무 개를 넘고, PBO 는 제대로 재
 ### 전술적 자산배분 — 9개 사전등록, 9개 기각
 
 개별 종목 대신 ETF 18종을 매월 교체한다. **9개 구성을 사전등록했고 9개 전부
-기각했다 — PBO 0.770.** 관문을 완화하지 않았다.
+기각했다 — PBO 0.778**(2026-12-20 재측정). 관문을 완화하지 않았다.
 
 아무것도 안 통한다는 뜻은 아니다. BAA(Keller 2022) 변형 6개는 예외 없이 Calmar 에서
-60/40 을 이긴다(0.535~0.812 대 0.354). 다만 그 6개만으로 잰 PBO 가 0.861 이라
+60/40 을 이긴다(0.540~0.809 대 0.351). 다만 그 6개만으로 잰 PBO 가 0.877 이라
 **그중 어느 것이 최선인지는 이 데이터로 정할 수 없다.** 두 문장은 함께 서야 한다.
 
-9개 구성과 이 과정에서 잡은 결함 8건, VAA 가 논문의 16~17% 대신 여기서 6.07% 로
+9개 구성과 이 과정에서 잡은 결함 8건, VAA 가 논문의 16~17% 대신 여기서 6.06% 로
 측정된 이유는 [`docs/taa/01-results.md`](taa/01-results.md) 와
 [`docs/journal/`](journal/README.ko.md) 에 있다.
 
@@ -51,7 +51,7 @@ flowchart LR
     subgraph Factor engine["팩터 엔진 (factor/)"]
         SH[(Sharadar<br/>sf1 · sep · daily · actions)] -->|"opt-factor ingest"| STORE[(PITStore<br/>us.duckdb)]
         STORE --> CTX["PanelContext<br/>(datekey 정렬, look-ahead 차단)"]
-        CTX --> DSL["Factor DSL<br/>155개 팩터, factor/library"]
+        CTX --> DSL["Factor DSL<br/>152개 팩터, factor/library"]
         DSL --> UNIV["유니버스 필터<br/>가격 · 거래대금 · 섹터"]
         UNIV --> PIPE["FactorPipeline.run<br/>factor/pipeline.py"]
         PIPE --> BT["백테스트 엔진<br/>factor/backtest"]
@@ -79,9 +79,9 @@ flowchart LR
 ```text
 src/opt_portfolio/
 ├── factor/            # 팩터 엔진 — 주 서브시스템
-│   ├── data/          #   벤더 어댑터(Sharadar·FMP), PIT 검증, DuckDB PITStore
+│   ├── data/          #   벤더 어댑터(Sharadar·SEC), PIT 검증, DuckDB PITStore
 │   ├── dsl/           #   팩터 표현식 언어와 PanelContext(미래 참조 차단)
-│   ├── library/       #   팩터 정의 155개
+│   ├── library/       #   팩터 정의 152개
 │   ├── universe/      #   주가·거래대금·섹터·시총 필터
 │   ├── portfolio/     #   점수화·가중 방식
 │   ├── backtest/      #   백테스트 엔진, 비용 모델, 200일 타이밍
@@ -110,10 +110,14 @@ docs/       # 가이드·팩터 라이브러리·설계 문서·저널
 > 격리돼 있어 소스 교체는 파일 하나를 다시 쓰는 일이다.
 
 ```bash
-# 데이터 적재 (Sharadar 구독 필요)
+# 데이터 적재 (Sharadar 구독 필요). TICKERS 벌크 CSV 를 먼저 넣는다 — --universe store 로 받아야
+# 폐지 종목이 들어온다. 이 옵션이 없으면 지금 살아 있는 종목만 찾는다.
 export SHARADAR_API_KEY=...
-uv run opt-factor ingest --store us.duckdb --provider sharadar \
-  --tables sf1,sep,daily,actions,sp500,tickers
+uv run opt-factor ingest --store us.duckdb --provider csv --kind tickers --csv tickers.csv
+uv run opt-factor ingest --store us.duckdb --provider sharadar --universe store \
+  --tables sf1,sep,daily,actions,sp500
+# SPY 는 펀드라 SEP 에 없다. 타이밍에 필요하므로 펀드 벌크 파일에서 넣는다.
+uv run python scripts/ensure_benchmark.py --store us.duckdb --funds-zip funds.csv.zip
 
 # 팩터 예측력 검증 — 10분할 · IC · 회전율
 uv run python scripts/factor_lab.py --store us.duckdb --factors GP_A,PER,SIZE
@@ -140,6 +144,7 @@ uv run python scripts/run_taa.py
 |---|---|---|
 | `factors` / `factor_weights` | — / 동일 가중 | `opt-factor factors` 에 나오는 팩터 이름 |
 | `timing_ma_days` | `null` | 예: `200` — 벤치마크가 이동평균 아래면 현금 보유 |
+| `universe.index_membership` | **`"sp500"`** | 그 날짜에 지수에 든 종목만(`sp500` 테이블 필요). `null` 이면 스토어 전체 — 시총 밴드 연구에는 `null` 이 필요하다 |
 | `universe.min_price_usd` | **5.0** | 방어 장치 — 최소 주가(수정 전) |
 | `universe.min_adv_usd` | **1,000,000** | 방어 장치 — 20일 평균 거래대금 하한 |
 | `universe.min_mcap_usd` / `max_mcap_usd` | `null` | 시총 밴드 |
@@ -152,9 +157,8 @@ uv run python scripts/run_taa.py
 | 환경 변수 | 필요한 경우 |
 |---|---|
 | `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (없으면 `NASDAQ_DATA_LINK_API_KEY` 를 씀) |
-| `FMP_API_KEY` | 선택 — FMP 어댑터(공매도 잔고·추정치). 아직 이를 쓰는 CLI 명령은 없음 |
 
-다른 환경 변수는 읽지 않는다. 테스트와 읽기 전용 명령은 키 없이 돈다.
+`OPT_FACTOR_CONFIG_DIR` 은 `opt-factor-tui` 가 설정을 찾는 폴더를 바꾼다. 다른 환경 변수는 읽지 않는다. 테스트와 읽기 전용 명령은 키 없이 돈다.
 
 ## 개발
 

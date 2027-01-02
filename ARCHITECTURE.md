@@ -90,7 +90,7 @@ flowchart LR
    and loading stops once they exceed that. DAILY `mcap`/`ev` are
    multiplied by 1e6 (the vendor sends millions of dollars).
 3. **Store.** `PITStore` (`data/store.py`) uses `upsert_fundamentals` /
-   `upsert_institutions` / `upsert_insiders` / `upsert_estimates` / `upsert_prices` /
+   `upsert_institutions` / `upsert_insiders` / `upsert_prices` /
    `upsert_tickers` / `upsert_actions` / `upsert_sp500`. During SEP ingest,
    `detect_adjustment_factors` + `rescale_prices` re-base stored `close` when the
    vendor has recomputed adjusted history. Driven by `opt-factor ingest`
@@ -98,7 +98,7 @@ flowchart LR
    `scripts/ensure_benchmark.py` copies it from the funds (SFP) bulk.
 4. **Context.** `PITStore.build_context(start, end, tickers, benchmark, price_fields)`
    pivots the tables into a `PanelContext` (`dsl/context.py`). It holds quarterly
-   frames, `availability_by_source` (`SF1`/`SF3`/`SF2`/`FMP` datekeys), daily frames
+   frames, `availability_by_source` (`SF1`/`SF3`/`SF2` datekeys), daily frames
    (the CLI loads only `close`, `closeunadj`, `volume`, `mcap`), ticker meta and
    `meta["benchmark_return"]`.
 5. **Factor DSL.** Importing `opt_portfolio.factor.library` registers every factor in
@@ -202,7 +202,6 @@ factor/                   → constants, settings                  ← see note 
   data/limits.py          → (none)
   data/provider.py        → data.schema
   data/sharadar.py        → data.limits, data.provider, data.schema, settings
-  data/fmp.py             → data.limits, settings
   data/store.py           → data.schema, dsl.context
   dsl/context.py          → data.schema, dsl.expr
   dsl/expr.py             → dsl.context (TYPE_CHECKING only)
@@ -231,7 +230,7 @@ factor/                   → constants, settings                  ← see note 
 scripts/run_taa.py        → taa.data, taa.evaluate, taa.registry, factor.research.overfitting
 scripts/strategy_search_cost.py → constants, factor.io_schema, factor.research.overfitting
 scripts/make_readme_charts.py   → factor.io_schema
-scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures}.py
+scripts/{factor_lab,regime_ic,record_sharadar_fixtures}.py
                                 → constants / settings, factor.*
 ```
 
@@ -241,10 +240,9 @@ scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures
    `factor/optimize/walkforward.py` and `analysis/metrics.py` import it from there, and
    `config.RISK_FREE_RATE` re-exports the same value for the VAA modules and old
    callers. The factor engine no longer imports `opt_portfolio.config`.
-2. Load-time coupling: `opt_portfolio/__init__.py` eagerly imports the VAA stack
-   (`analysis.backtest`, `core.cache` → `yfinance`, `duckdb`). Every
-   `import opt_portfolio.factor…` or `opt_portfolio.taa…` runs that first. No factor
-   or taa source imports VAA code, but the VAA modules are always loaded.
+2. No load-time coupling: `opt_portfolio/__init__.py` imports the VAA stack lazily, so
+   `import opt_portfolio.factor…` or `opt_portfolio.taa…` loads neither VAA code nor
+   `yfinance`. No factor or taa source imports VAA code.
 3. `taa/evaluate.py:24` → `factor.research.overfitting` is the sanctioned exception.
    No other `taa → factor`, `factor → taa`, or `factor/taa → strategies/analysis/core/ui`
    import exists.
@@ -259,7 +257,6 @@ scripts/{factor_lab,regime_ic,update_readme_performance,record_sharadar_fixtures
 |---|---|---|---|---|---|
 | Sharadar direct (default) | `factor/data/sharadar.py` | `https://api.sharadar.com/v1.0/data/{slug}` (slugs in `_DIRECT_TABLES`: `fundamentals`, `sep`, `daily`, `sf2`, `sf3a`, `tickers`, `actions`, `sp500`) | `api_key` query param | No cursor. Requests are always split into ticker chunks (`_DIRECT_CHUNK`: SEP/DAILY 5, others 30, hard cap `MAX_TICKERS_PER_REQUEST = 30`). Pages go oldest to newest with `sort=date.asc`, `limit=page_size` (`SHARADAR_PAGE_LIMIT` = 10,000) and `from=<last date>`. Raises `TruncatedDataError` on `MAX_PAGES_PER_QUERY` (500) pages, on a single day that overflows a page, or on a full page for date-less TICKERS. `actions`/`sp500` are unfiltered but always send `from` (default `1990-01-01`). | `requests.get(timeout=HTTP_TIMEOUT_S)` = (10, 60) s connect/read; tenacity retries `TransientAPIError` (HTTP 429/5xx) up to `RETRY_MAX_ATTEMPTS` = 5 attempts, `wait_exponential(multiplier=2, max=60)`. All of these live in `factor/data/limits.py` |
 | Nasdaq Data Link (fallback, `--api ndl`) | same | `https://data.nasdaq.com/api/v3/datatables/SHARADAR/{table}.json` | `api_key` query param | Cursor: `qopts.per_page` = page_size, `qopts.cursor_id` ← `meta.next_cursor_id` | same `_fetch` retry |
-| FMP (auxiliary) | `factor/data/fmp.py` (`FMPProvider`) | `https://financialmodelingprep.com` — `/api/v4/short-interest`, `/api/v3/analyst-estimates/{ticker}` | `apikey` query param | One request per ticker, no paging. Estimates get `datekey` = snapshot date (no backfill). **No CLI path calls it**, so the `estimates` table stays empty. | same `limits.py` timeout and 5-attempt retry |
 | yfinance (VAA only) | `core/cache.py`, `strategies/momentum.py`, `core/portfolio.py` | via `yfinance` library | none | Incremental: only missing date ranges (`DataCache.get_incremental_data`) | `_download_with_retry`: 3 attempts, `wait_exponential(multiplier=2, min=2, max=30)` |
 
 Bulk files (no network): Sharadar bulk CSV zips, loaded with
@@ -277,7 +274,6 @@ keys below are `store.TABLE_KEYS` (the DDL has no PRIMARY KEY). Field columns ar
 | `fundamentals` | (ticker, calendardate, dimension) | `datekey`, `dimension` default `'ARQ'` | SF1 |
 | `institutions` | (ticker, calendardate) | `datekey` = quarter end + 45 days (`FILING_LAG_13F_DAYS`) | SF3A |
 | `insiders` | (ticker, calendardate) | `datekey` = quarter end + 3 days | SF2 (aggregated by `_aggregate_insiders`) |
-| `estimates` | (ticker, calendardate) | `datekey` = collection snapshot | FMP (empty, see above) |
 | `prices` | (ticker, date) | `close` (= closeadj), `closeunadj`, `volume`, `mcap`, … | SEP + DAILY merged (`merge_fields=True`, COALESCE) |
 | `tickers` | (ticker) | sector, industry, location, category, `is_delisted`, name | TICKERS |
 | `actions` | (ticker, date, action) | `value`, `contraticker` | ACTIONS |
@@ -291,12 +287,10 @@ PIT invariants enforced in code (full text in `04-data-contract.md` §2):
   non-standard fiscal year legitimately file before their calendar quarter end.
 - **First print wins.** `_upsert` sorts by key + datekey, keeps the first row, and
   inserts only `WHERE NOT EXISTS`, so restatements are ignored.
-- **Per-source availability.** `build_context` keeps the SF1, SF3, SF2 and FMP
+- **Per-source availability.** `build_context` keeps the SF1, SF3 and SF2
   datekeys separate (`availability_by_source`). A mixed-source expression is
   available at the element-wise max of its operands' dates (`Panel.avail`,
   `_merge_avail`).
-- **No estimate backfill.** FMP estimates are PIT only from the date collection
-  started.
 - **No silent row loss.** `_upsert` logs rows dropped for null keys, and
   `_add_missing_columns` logs columns it added to an old store.
 
@@ -312,7 +306,7 @@ The VAA cache (`core/cache.py`) is a separate DuckDB file with tables `price_dat
 | Sharadar bulk `*.csv.zip` (SF1, SEP, DAILY, TICKERS, ACTIONS, SP500, SFP funds) | in | `SharadarProvider.load_csv`, `taa/data.py` (`DEFAULT_ZIP`, a fixed path under the home directory; override with `zip_path`), `scripts/ensure_benchmark.py --funds-zip`. Gitignored and not redistributable |
 | `--tickers-file` (`results/universes/universe_*.txt` or a TICKERS CSV) | in | `cli._read_ticker_file`, which narrows the candidate universe and so the memory the panels need |
 | `--current <csv>` (`ticker,weight`) | in | `opt-factor holdings` via `io_schema.read_current_weights` (sum > 1.5 is read as percent) |
-| `results/oos/oos_*.json` | out | `opt-factor optimize --out`: OOS daily returns as `{unix seconds: return}`, written by `io_schema.write_oos_returns` and read by `io_schema.read_oos_returns` (`scripts/strategy_search_cost.py`, `make_readme_charts.py`, `update_readme_performance.py`) |
+| `results/oos/oos_*.json` | out | `opt-factor optimize --out`: OOS daily returns as `{unix seconds: return}`, written by `io_schema.write_oos_returns` and read by `io_schema.read_oos_returns` (`scripts/strategy_search_cost.py`, `make_readme_charts.py`) |
 | `results/analysis/holdings_*.csv`, `holdings --out` | out | `io_schema.write_holdings_csv`: header `io_schema.HOLDINGS_CSV_HEADER` = `ticker,weight,score,price,name,sector` |
 | `results/analysis/*.csv` | out | IC, correlation, decile and regime tables (`validate --out`, `factor_lab.py`, `regime_ic.py`) |
 | `reports/*.html`, `--out tearsheet.html` | out | `render_tearsheet` (`opt-factor report`) |
@@ -322,8 +316,9 @@ The VAA cache (`core/cache.py`) is a separate DuckDB file with tables `price_dat
 
 ### 4.4 Environment variables
 
-These are the only environment variables read anywhere in `src/`, `scripts/` or `run.py`,
-and only one function reads them: `settings.Settings.from_env()`. It returns the keys
+Besides `OPT_FACTOR_CONFIG_DIR` (the folder `opt-factor-tui` searches for configs), these are
+the only environment variables read anywhere in `src/`, `scripts/` or `run.py`, and only one
+function reads them: `settings.Settings.from_env()`. It returns the keys
 wrapped in `settings.Secret`, whose `repr`/`str`/f-string show `**********` instead of the
 value, so a `Settings` object or a key can end up in a log or an exception message
 without leaking. `settings.redact(text, secret)` scrubs a key out of foreign strings
@@ -334,7 +329,6 @@ explicit `api_key=` argument to a provider still wins over the environment.
 |---|---|---|
 | `SHARADAR_API_KEY` | `SharadarProvider.__init__` (`factor/data/sharadar.py`), `scripts/record_sharadar_fixtures.py` | Needed for `opt-factor ingest --provider sharadar` (unless the next one is set). Not needed for `--provider csv` or any read command |
 | `NASDAQ_DATA_LINK_API_KEY` | same two places, as a fallback when `SHARADAR_API_KEY` is unset or empty (`SHARADAR_KEY_ORDER`) | Optional. It is meant for `--api ndl`, but the key is picked independently of `--api` |
-| `FMP_API_KEY` | `FMPProvider.__init__` (`factor/data/fmp.py`) | Optional. No CLI command uses FMP |
 
 ## 5. Entry points
 
@@ -342,7 +336,7 @@ explicit `api_key=` argument to a provider still wins over the environment.
 |---|---|---|
 | `opt-factor factors [--category]` | `factor/cli.py: cmd_factors` | List the registered factor catalogue |
 | `opt-factor status --store` | `cmd_status` | Rows, tickers and date range per table (`PITStore.coverage`) |
-| `opt-factor ingest --store --provider {sharadar,csv}` | `cmd_ingest` | Load API tables (`--tables sf1,sep,daily,sf2,sf3,tickers,actions,sp500`, `--api`, `--since`, `--tickers[-file]`, `--universe`, `--chunk`) or a bulk CSV (`--csv --kind`) |
+| `opt-factor ingest --store --provider {sharadar,csv,sec}` | `cmd_ingest` | Load API tables (`--tables sf1,sep,daily,sf2,sf3,tickers,actions,sp500`, `--api`, `--since`, `--tickers[-file]`, `--universe`, `--chunk`) or a bulk CSV (`--csv --kind`), or SEC filings plus Yahoo prices without a key (`--provider sec --fsds-dir [--download] [--benchmark]`, survivorship-biased) |
 | `opt-factor validate --store --config` | `cmd_validate` | Per-factor rank IC, IC-IR, t-stat, quintile spread, monotonicity, turnover |
 | `opt-factor backtest --store --config` | `cmd_backtest` | Single backtest, reference only |
 | `opt-factor report --store --config` | `cmd_report` | HTML tearsheet |
@@ -357,7 +351,7 @@ explicit `api_key=` argument to a provider still wins over the environment.
 | `scripts/regime_ic.py` | | Factor IC split by market regime |
 | `scripts/strategy_search_cost.py` | | DSR/PBO cost of the outer strategy search, computed from `results/oos/` only (no store needed) |
 | `scripts/ensure_benchmark.py --store [--check-only]` | | Insert or check the SPY benchmark from the funds bulk |
-| `scripts/update_readme_performance.py`, `scripts/make_readme_charts.py` | | README tables and charts from OOS JSON |
+| `scripts/make_readme_charts.py` | | README charts from OOS JSON (`tests/factor/test_published_numbers.py` checks the README table) |
 | `scripts/record_sharadar_fixtures.py` | | Record real API responses as test fixtures |
 | `scripts/run_backtests.sh` | | Run walk-forward jobs one after another (never in parallel; `STORE=` overrides the store) |
 
@@ -403,8 +397,9 @@ rows.
 
 | Key | Default | Note |
 |---|---|---|
-| `min_price_usd` | **5.0** | On `closeunadj` (falls back to `close`). `0` disables it |
+| `min_price_usd` | **5.0** | On `closeunadj`. Raises when the store has no `closeunadj`: adjusted prices would let look-ahead in. `0` disables it |
 | `min_adv_usd` | **1,000,000** | 20-day mean of `volume × close` (`min_periods=5`). `0` disables it |
+| `index_membership` | **`"sp500"`** | Names in the index on that date, from the `sp500` table (raises when it is empty). `null` opens the whole store. `"sp500_ever"` reproduces the old look-ahead list and warns |
 | `min_mcap_usd` / `max_mcap_usd` | `null` / `null` | Absolute market-cap band. `min > max` raises |
 | `smallcap_bottom_pct` | `null` | Relative bottom-percentile filter |
 | `exclude_financials`, `exclude_distressed`, `exclude_china`, `exclude_ptp` | `true` | Distressed = Altman Z below the distress line |
@@ -431,7 +426,7 @@ rows.
 `CLAUDE.md` §1-b: turning a guard off (`slippage_bps`, `min_price_usd`, `min_adv_usd`
 set to 0/None) must be justified in the config or the commit. The
 `configs/strategy.json` template sets `commission_bps: 50.0` and `slippage_bps: 10.0`.
-The current operating candidate, `configs/strategy_lean_timed.json`, uses 5 / 15 bps,
+The former operating candidate (failed the gates in the #100 re-measurement), `configs/strategy_lean_timed.json`, uses 5 / 15 bps,
 `QE` rebalancing, `max_weight` 0.06 and `timing_ma_days` 200.
 
 **`space.json`** (`load_space`, encoding in `optimize/search.py`). Each key maps to

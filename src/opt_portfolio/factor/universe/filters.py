@@ -24,6 +24,11 @@ import pandas as pd
 from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
 from opt_portfolio.factor.dsl.expr import F
 from opt_portfolio.factor.library._composites import ALTMAN_DISTRESS, altman_z_expr
+from opt_portfolio.factor.universe.membership import (
+    INDEX_MEMBERSHIPS,
+    LOOKAHEAD_MEMBERSHIPS,
+    membership_index,
+)
 from opt_portfolio.factor.universe.sectors import FINANCIAL_SECTORS, wics_mask
 
 logger = logging.getLogger(__name__)
@@ -96,6 +101,11 @@ class UniverseConfig:
         wics_industries: WICS 산업명 필터. 빈 튜플이면 전체. 메타 `sector`·`industry` 필요.
         sectors: Sharadar 섹터명 직접 지정 (WICS 대신). 빈 튜플이면 전체.
             데이터의 섹터 값에 없는 이름이면 `build_universe` 가 ValueError 를 던진다.
+        index_membership: 지수 편입 조건 (`universe.membership`). 기본 "sp500" — 그날 실제
+            S&P 500 구성종목만 남긴다(시점 기준, #145). None 이면 지수 조건 없음 — 시총
+            밴드처럼 그날의 값으로 정의되는 유니버스용이고, 설정에 null 로 명시해야 한다.
+            "sp500_ever" 는 한 번이라도 편입된 종목 전부라 **미래 정보가 섞인다**(옛 결과
+            재현용, 경고). ctx.index_membership 에 그 지수의 마스크가 필요하다.
     """
 
     # 일반 필터
@@ -126,16 +136,25 @@ class UniverseConfig:
     wics_industries: tuple[str, ...] = ()
     sectors: tuple[str, ...] = ()  # Sharadar 섹터명 직접 지정 (WICS 대신)
 
+    # 지수 편입 — 기본은 시점 기준 S&P 500 (#145). 끄려면 null 을 명시한다.
+    index_membership: str | None = "sp500"
+
     def __post_init__(self) -> None:
         """필드 조합과 범위를 검증한다.
 
         NaN 은 범위 비교가 모두 거짓이라 여기서 함께 걸린다(리뷰 UF-7).
 
         Raises:
-            ValueError: wics_industries 와 sectors 를 동시에 지정했거나,
+            ValueError: index_membership 이 모르는 이름이거나,
+                wics_industries 와 sectors 를 동시에 지정했거나,
                 min_mcap_usd 가 max_mcap_usd 보다 크거나, 문턱이 음수·NaN 이거나,
                 smallcap_bottom_pct 가 (0, 1] 밖일 때.
         """
+        if self.index_membership is not None and self.index_membership not in INDEX_MEMBERSHIPS:
+            raise ValueError(
+                f"index_membership {self.index_membership!r} 은 모르는 이름이다 — "
+                f"가능: {sorted(INDEX_MEMBERSHIPS)} 또는 null"
+            )
         if self.wics_industries and self.sectors:
             raise ValueError("wics_industries 와 sectors 는 동시 지정 불가")
         for label, value in (
@@ -190,7 +209,8 @@ def build_universe(ctx: PanelContext, config: UniverseConfig) -> pd.DataFrame:
         ValueError: ctx.daily 에 close 가 없거나, config.sectors 에 데이터의 섹터 값에
             없는 이름이 있을 때.
         MissingDataError: 켠 필터에 필요한 일별 패널(closeunadj·volume·mcap)이나
-            메타 키(sector·industry·name·location)가 없거나 전부 결측일 때.
+            메타 키(sector·industry·name·location)가 없거나 전부 결측일 때, 지수 편입을
+            켰는데 ctx.index_membership 에 그 지수가 없을 때.
     """
     close = ctx.daily.get("close")
     if close is None:
@@ -202,6 +222,10 @@ def build_universe(ctx: PanelContext, config: UniverseConfig) -> pd.DataFrame:
         len(mask.columns),
         _cells(mask),
     )
+
+    # ---- 지수 편입 (시점 기준). 다른 필터보다 먼저 — 후보 자격 자체다.
+    if config.index_membership is not None:
+        mask = _narrow(mask, _index_mask(ctx, config.index_membership, mask), "지수 편입")
 
     # ---- 실현 가능성 (일별)
     if config.min_price_usd > 0:
@@ -255,6 +279,47 @@ def build_universe(ctx: PanelContext, config: UniverseConfig) -> pd.DataFrame:
             mask = _narrow(mask, ~(z < ALTMAN_DISTRESS), f"Altman Z < {ALTMAN_DISTRESS}")
 
     return mask
+
+
+def _index_mask(ctx: PanelContext, name: str, mask: pd.DataFrame) -> pd.DataFrame:
+    """지수 편입 조건을 mask 와 같은 모양의 bool 프레임으로 만든다.
+
+    Args:
+        ctx: 패널 문맥. `index_membership[지수]` 에 (거래일 × 티커) 편입 마스크가 있어야 한다.
+        name: `UniverseConfig.index_membership` 값.
+        mask: 지금까지의 편입 마스크 (모양 기준).
+
+    Returns:
+        mask 와 같은 라벨의 bool 프레임. 이력에 없는 날짜·티커는 False.
+
+    Raises:
+        MissingDataError: ctx 에 그 지수의 편입 마스크가 없을 때 — 지수 조건을 조용히
+            끄지 않는다 (CLAUDE.md §1-b).
+    """
+    index = membership_index(name)
+    members = ctx.index_membership.get(index)
+    if members is None:
+        raise MissingDataError(
+            f"유니버스 index_membership={name!r} 에 '{index}' 편입 이력이 필요한데 컨텍스트에 "
+            f"없습니다 (보유: {sorted(ctx.index_membership)}). 스토어 `{index}` 표를 적재하고 "
+            "`build_context(index_memberships=...)` 로 실으세요. 지수 조건을 조용히 끄지 "
+            "않습니다 — 끄려면 설정에서 index_membership 을 null 로 명시하세요 (CLAUDE.md §1-b)"
+        )
+    aligned = members.reindex(index=mask.index, columns=mask.columns, fill_value=False)
+    aligned = aligned.fillna(False).astype(bool)
+    if name in LOOKAHEAD_MEMBERSHIPS:
+        logger.warning(
+            "유니버스 index_membership=%r — 한 번이라도 편입된 종목 전부라 미래 정보가 섞인다 "
+            "(나중에 편입될 만큼 컸다는 사실이 처음부터 후보 자격이 된다, #145). 옛 결과 재현 "
+            "외에는 쓰지 마라. 시점 기준은 %r 다.",
+            name,
+            index,
+        )
+        ever = aligned.any(axis=0).to_numpy()[None, :]
+        return pd.DataFrame(
+            ever.repeat(len(aligned.index), axis=0), index=mask.index, columns=mask.columns
+        )
+    return aligned
 
 
 def _static_mask(ctx: PanelContext, config: UniverseConfig, columns: pd.Index) -> pd.Series:

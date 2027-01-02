@@ -45,7 +45,7 @@ class FakeTicker:
         return self.histories.get(self.ticker, pd.DataFrame())
 
 
-@pytest.fixture()
+@pytest.fixture
 def fake_yf(monkeypatch: pytest.MonkeyPatch) -> type[FakeTicker]:
     FakeTicker.infos = {}
     FakeTicker.histories = {}

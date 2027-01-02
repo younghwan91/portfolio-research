@@ -16,14 +16,14 @@ import pandas as pd
 import pytest
 import requests
 
-from opt_portfolio.factor.data import fmp, sharadar
+from opt_portfolio.factor.data import sharadar
 from opt_portfolio.factor.data.sharadar import SharadarProvider, _aggregate_insiders
 
 _KEY = "SECRET123"
 _URL = "https://api.example.test/v1.0/data/sep"
 _LOGGER = "opt_portfolio.factor.data.sharadar"
 
-_MODULES = pytest.mark.parametrize("module", [sharadar, fmp], ids=["sharadar", "fmp"])
+_MODULES = pytest.mark.parametrize("module", [sharadar], ids=["sharadar"])
 
 
 class _FakeResponse:

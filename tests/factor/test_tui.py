@@ -136,7 +136,8 @@ class TestDelegation:
         expected = vars(_build_parser().parse_args(["holdings", "--store=x", "--config=y"]))
         assert set(seen) == set(expected)
         assert seen["store"] == "-odd.duckdb"  # '-' 로 시작하는 경로도 옵션으로 읽히지 않는다
-        assert seen["as_of"] is None and seen["out"] is None
+        assert seen["as_of"] is None
+        assert seen["out"] is None
 
     def test_session_cache_is_shared_across_menus(self, monkeypatch) -> None:
         """TUI-4: 메뉴마다 패널을 다시 만들지 않도록 같은 세션 캐시를 넘긴다."""

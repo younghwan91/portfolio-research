@@ -317,7 +317,10 @@ def test_strategy_fields_load_what_the_pipeline_reads(
     빠뜨리면 유니버스가 조용히 넓어지므로 경고가 없는지도 본다.
     """
     universe = UniverseConfig(
-        exclude_distressed=True, exclude_deficit_quarter=True, exclude_deficit_ttm=True
+        index_membership=None,
+        exclude_distressed=True,
+        exclude_deficit_quarter=True,
+        exclude_deficit_ttm=True,
     )
     config = StrategyConfig(
         factors=("GP_A", "IT_TURNOVER", "REVENUE_GROWTH_YOY", "PFCR", "SIZE"),
@@ -351,7 +354,7 @@ def test_cli_pipeline_passes_derived_fields(
         populate(store)
     strategy = {
         "factors": ["PER_TTM", "GP_A"],
-        "universe": {"min_adv_usd": 0.0, "exclude_distressed": False},
+        "universe": {"index_membership": None, "min_adv_usd": 0.0, "exclude_distressed": False},
         "backtest": {"n_stocks": 5, "rebalance": "ME"},
         "benchmark": BENCH,
     }

@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from opt_portfolio.factor.backtest.engine import BacktestConfig
 from opt_portfolio.factor.data.store import TABLE_KEYS, PITStore
 from opt_portfolio.factor.holdings import current_holdings, rebalance_plan
 from opt_portfolio.factor.io_schema import (
@@ -85,7 +86,7 @@ class TestHoldingsTables:
     def test_current_holdings_columns(self, scores_and_prices: tuple) -> None:
         scores, close = scores_and_prices
 
-        held = current_holdings(scores, close, n_stocks=3)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=3))
 
         assert tuple(held.columns) == HOLDINGS_COLUMNS
 
@@ -93,7 +94,7 @@ class TestHoldingsTables:
         scores, close = scores_and_prices
         nothing = pd.DataFrame(False, index=scores.index, columns=scores.columns)
 
-        held = current_holdings(scores, close, n_stocks=3, universe=nothing)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=3), universe=nothing)
 
         assert held.empty
         assert tuple(held.columns) == HOLDINGS_COLUMNS
@@ -105,7 +106,7 @@ class TestHoldingsTables:
 
     def test_holdings_csv_header(self, tmp_path: Path, scores_and_prices: tuple) -> None:
         scores, close = scores_and_prices
-        held = current_holdings(scores, close, n_stocks=3)
+        held = current_holdings(scores, close, config=BacktestConfig(n_stocks=3))
         held["name"] = "X"
         held["sector"] = "Y"
         path = tmp_path / "holdings.csv"

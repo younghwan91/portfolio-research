@@ -136,7 +136,7 @@ def normalize_columns(df: pd.DataFrame, vendor: str) -> pd.DataFrame:
 
     Args:
         df: 벤더 컬럼명을 가진 원본 프레임.
-        vendor: `FieldSpec.vendor` 의 키 (`"sharadar"`, `"fmp"`).
+        vendor: `FieldSpec.vendor` 의 키 (`"sharadar"`).
 
     Returns:
         표준 필드명으로 바뀐 새 프레임. 겹치는 원시 컬럼과, 변형 없이 표준 이름을

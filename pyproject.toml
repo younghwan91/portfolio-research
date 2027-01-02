@@ -1,12 +1,12 @@
 [project]
-name = "opt-portfolio"
+name = "portfolio-research"
 version = "3.1.0"
 description = "US equity factor engine — walk-forward gated by Deflated Sharpe on point-in-time, survivorship-bias-free data. Plus a VAA tactical asset allocation backtester."
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [
-    {name = "Portfolio Management Team"}
+    {name = "younghwan91"}
 ]
 keywords = [
     "factor-investing",
@@ -26,26 +26,29 @@ classifiers = [
     "Intended Audience :: Financial and Insurance Industry",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 
+# 기본 설치는 팩터 엔진(`opt-factor`)·TAA 만큼만. 구 VAA(`opt-portfolio`)만 쓰는 의존성은 `vaa` extra.
 dependencies = [
-    "numpy>=1.24.0",
-    "pandas>=2.0.0",
-    "yfinance>=1.6.0",
-    "python-dateutil>=2.8.2",
+    "numpy>=1.26.0",  # Python 3.12 wheel 시작 버전
+    "pandas>=2.2.0",  # "ME"·"QE" 주기 이름이 2.2 부터다
     "duckdb>=1.5.5",
-    "matplotlib>=3.10.9",
-    "scipy>=1.10.0",
+    "scipy>=1.11.2",  # 1.10.x 는 requires-python <3.12 라 3.12 에서 설치 불가
     "tenacity>=9.1.4",
     "requests>=2.34.2",
 ]
 
 [project.optional-dependencies]
+# 구 VAA(core·strategies·analysis.backtest·ui.cli·utils.visualization)만 import 한다.
+# `ui.entry.VAA_EXTRA_MODULES` 와 짝 — 여기를 고치면 그쪽도 고친다(tests/test_vaa_extra.py 가 확인).
+vaa = [
+    "yfinance>=1.6.0",
+    "matplotlib>=3.10.9",
+    "python-dateutil>=2.8.2",
+]
 dev = [
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
@@ -58,13 +61,17 @@ dev = [
     "pre-commit>=4.0.0",
 ]
 
+# PyPI 배포 이름은 `portfolio-research`(결정 D2, 저장소 이름과 같게). import 경로 `opt_portfolio` 와
+# 콘솔 스크립트 이름은 그대로 둔다 — 바꾸면 기존 사용자의 import·스크립트가 깨진다.
 [project.urls]
 Homepage = "https://github.com/younghwan91/portfolio-research"
-Documentation = "https://github.com/younghwan91/portfolio-research#readme"
-Repository = "https://github.com/younghwan91/portfolio-research.git"
+Documentation = "https://github.com/younghwan91/portfolio-research/blob/main/docs/guide.md"
+Repository = "https://github.com/younghwan91/portfolio-research"
+Issues = "https://github.com/younghwan91/portfolio-research/issues"
+Changelog = "https://github.com/younghwan91/portfolio-research/blob/main/CHANGELOG.md"
 
 [project.scripts]
-opt-portfolio = "opt_portfolio.ui.cli:main"
+opt-portfolio = "opt_portfolio.ui.entry:main"
 opt-factor = "opt_portfolio.factor.cli:main"
 opt-factor-tui = "opt_portfolio.factor.tui:main"
 
@@ -76,15 +83,15 @@ build-backend = "hatchling.build"
 packages = ["src/opt_portfolio"]
 
 [tool.hatch.build.targets.sdist]
+# 테스트는 넣지 않는다 — scripts/·configs/·results/ 를 읽어서 sdist 만으로는 돌지 않는다.
 include = [
     "/src",
-    "/tests",
-    "/docs",
+    "/CHANGELOG.md",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = [
@@ -93,11 +100,18 @@ select = [
     "F",   # pyflakes
     "I",   # isort
     "UP",  # pyupgrade
+    "B",   # flake8-bugbear: zip() without strict= truncates silently (CLAUDE.md §1), loop-bound closures
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "PT",  # flake8-pytest-style: raises(ValueError) without match= passes on an unrelated error
 ]
 ignore = [
     "E203",  # whitespace before ':'
     "W291",  # trailing whitespace (inside string literals)
     "W293",  # blank line contains whitespace (inside string literals)
+    # SIM300 (yoda) reads UPPER_CASE arrays such as `CAL >= QUARTERS[3] + LAG` as constants and
+    # would flip pandas index comparisons. Those are not yoda conditions.
+    "SIM300",
 ]
 # PLW1514: an open()/read_text()/write_text() without encoding= reads and writes in the locale
 # encoding — cp1252/cp949 on Windows — and breaks on non-ASCII text. It is still a preview rule,
@@ -113,17 +127,16 @@ explicit-preview-rules = true
 known-first-party = ["opt_portfolio"]
 
 [tool.mypy]
-# numpy >= 2.3 stubs use the PEP 695 `type` statement, which mypy rejects below 3.12.
-# requires-python and ruff target-version still guard the 3.10 minimum.
+# Matches requires-python (>=3.12) and numpy >= 2.3 stubs (PEP 695 `type` statement).
 python_version = "3.12"
 # run.py 는 `opt_portfolio` 를 `src/` 에서 찾는다(sys.path 조작은 mypy 가 못 본다). 이게 없으면
 # `mypy run.py` 에서 패키지가 missing import → Any 로 풀려 no-any-return 이 난다.
 mypy_path = "src"
-warn_return_any = true
-warn_unused_configs = true
+# 트리 전체(src/ scripts/ run.py)가 strict 0건이다(2026-12-24, #99). 다른 모듈이 import 해 둔
+# 이름을 거쳐 쓰는 것도 막는다(`cli.TRADING_DAYS_PER_MONTH` 대신 `constants`).
+strict = true
+warn_unreachable = true  # strict 에 들어 있지 않다
 ignore_missing_imports = true
-disallow_untyped_defs = true
-no_implicit_optional = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -134,9 +147,9 @@ python_files = ["test_*.py"]
 # 커버리지 하한(--cov-fail-under)은 여기가 아니라 CI 명령과 `make ci` 에만 둔다.
 # 여기에 두면 `make test-one` 처럼 테스트 하나만 돌릴 때도 전체 하한으로 실패한다.
 addopts = "-v --strict-markers --cov=src/opt_portfolio --cov-report=term-missing"
-# 정적 검사 테스트(tests/**/test_static_*.py)는 알려진 결함을 xfail(strict=False)로 기록한다.
-# 결함이 고쳐져 XPASS 가 나도 실패시키지 않는다 — 그건 테스트를 정식으로 바꿀 신호다.
-xfail_strict = false
+# 정적 검사 테스트(tests/**/test_static_*.py)는 알려진 결함을 xfail 로 기록한다.
+# 결함이 고쳐져 XPASS 가 나면 실패시킨다 — 마커를 떼고 정식 테스트로 바꾸라는 신호다.
+xfail_strict = true
 # 테스트가 공용 픽스처를 `from tests.factor.conftest import ...` 로 가져온다.
 # tests/ 는 패키지가 아니므로 루트를 경로에 넣어줘야 수집이 성공한다.
 pythonpath = ["."]

@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 
 import numpy as np
 import pandas as pd
@@ -39,7 +39,7 @@ MIN_HISTORY = 504
 MIN_REGIME_IC_OBS = 12
 
 
-class Regime(str, Enum):
+class Regime(StrEnum):
     """추세 × 변동성 2×2. 값은 로그·설정에 그대로 쓰이는 문자열이다.
 
     Attributes:
@@ -171,30 +171,3 @@ def ic_proportional_weights(mean_ic: pd.Series, *, floor: float = 0.0) -> dict[s
         n = len(mean_ic)
         return dict.fromkeys(map(str, mean_ic.index), 1.0 / n) if n else {}
     return {str(name): float(v) for name, v in (positive / positive.sum()).items()}
-
-
-def weights_for_regime(
-    ic_table: pd.DataFrame,
-    regime: str,
-    *,
-    floor: float = 0.0,
-) -> dict[str, float]:
-    """레짐별 IC 표의 한 열 → 팩터 가중치 (`ic_proportional_weights`).
-
-    Args:
-        ic_table: (팩터 × 레짐) 평균 IC 표. 운용 경로에서는 그 신호일까지 확정된
-            IC 로 만든 표여야 한다(`factor_ic_by_regime` 은 연구 전용).
-        regime: 가중치를 만들 레짐 값(열 이름).
-        floor: 이 값보다 큰 IC 만 남긴다. 0 이상. 기본 0.0.
-
-    Returns:
-        {팩터명: 가중치}, 합 1. 레짐 열이 없으면 빈 dict, floor 를 넘는 팩터가
-        없으면 모든 팩터에 1/N.
-
-    Raises:
-        ValueError: `floor` 가 음수일 때.
-    """
-    _check_floor(floor)
-    if regime not in ic_table.columns:
-        return {}
-    return ic_proportional_weights(ic_table[regime], floor=floor)

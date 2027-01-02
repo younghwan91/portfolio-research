@@ -44,6 +44,9 @@
 
 ### 왜 FMP 는 보조 전용인가
 
+> **2026-12-20 — FMP 어댑터 삭제(원장 D-1).** 어떤 `ingest` 경로에도 연결되지 않은 고아 모듈이었고, 그 목적(Sharadar 밖의 보조 데이터)은 무료 SEC 제공자(`factor/data/sec.py`)가 대신한다. `PEG_FWD`·`SHORT_INT_CHG`·`INST_SHORT_COMBO`·`estimates` 테이블도 함께 지웠다. 아래는 설계 당시의 판단 기록이다.
+
+
 FMP 재무제표는 `acceptedDate` (SEC 접수시각) 를 제공하지만 **값 자체는 재작성으로
 덮어써진다** — 반쪽 PIT. 따라서 재무는 절대 FMP 를 쓰지 않고, Sharadar 에 없는
 두 가지만 맡긴다: 공매도 잔고(SHORT_INT_CHG), 애널리스트 추정치(PEG_FWD).

@@ -30,7 +30,7 @@ from opt_portfolio.factor.research import selection as selection_mod
 from opt_portfolio.factor.universe.filters import ADV_MIN_PERIODS, ADV_WINDOW_DAYS, UniverseConfig
 from tests.factor.conftest import BENCH
 
-_UNIVERSE = UniverseConfig(min_adv_usd=0.0, exclude_distressed=False)
+_UNIVERSE = UniverseConfig(index_membership=None, min_adv_usd=0.0, exclude_distressed=False)
 _FACTORS = ("PGPR", "GP_A", "MOM_12_1")
 _START, _END = pd.Timestamp("2020-01-02"), pd.Timestamp("2020-12-31")
 _PIPELINE_LOGGER = "opt_portfolio.factor.pipeline"
@@ -121,7 +121,7 @@ class TestFactorWeights:
         evaluate({"w_GP_A": 2.0}, _START, _END)
 
         dates = pipe.signal_dates("ME")
-        panels = {n: pipe.factor_panel(REGISTRY.get(n), dates) for n in _FACTORS}
+        panels = {n: pipe.factor_panel(REGISTRY.get(n), dates, _config()) for n in _FACTORS}
         expected = composite_score(panels, {"PGPR": 1.0, "GP_A": 2.0, "MOM_12_1": 1.0})
         pd.testing.assert_frame_equal(calls[0]["scores"], expected, check_exact=True)
 
@@ -159,7 +159,9 @@ class TestReleaseDailyFields:
     ) -> None:
         """B-8: 유니버스(closeunadj·volume 필터)와 패널을 만든 뒤에 놓고, 탐색은 계속 돈다."""
         config = _config(
-            universe=UniverseConfig(exclude_distressed=False),  # 최소주가·ADV 필터 켬
+            universe=UniverseConfig(
+                index_membership=None, exclude_distressed=False
+            ),  # 최소주가·ADV 필터 켬
             backtest=BacktestConfig(n_stocks=5),
         )
         pipe = FactorPipeline(own_ctx)
@@ -170,7 +172,9 @@ class TestReleaseDailyFields:
         assert len(returns) > 200
         # 부작용: 놓은 필드가 필요한 새 유니버스는 조용히 꺼지지 않고 멈춘다
         with pytest.raises(MissingDataError):
-            pipe.universe(UniverseConfig(exclude_distressed=False, min_price_usd=3.0))
+            pipe.universe(
+                UniverseConfig(index_membership=None, exclude_distressed=False, min_price_usd=3.0)
+            )
 
 
 # --------------------------------------------------------------------- A 1-13 · CO-1
@@ -274,6 +278,16 @@ def _regime_config() -> StrategyConfig:
         factors=_REGIME_FACTORS,
         regime_conditional=True,
         subscribed=("SEP",),
+        # 종가만 있는 컨텍스트 — 다른 입력이 필요한 유니버스 필터는 끈다
+        universe=UniverseConfig(
+            index_membership=None,
+            exclude_financials=False,
+            exclude_distressed=False,
+            exclude_china=False,
+            exclude_ptp=False,
+            min_price_usd=0.0,
+            min_adv_usd=0.0,
+        ),
     )
 
 
@@ -293,7 +307,7 @@ class TestRegimeScores:
         crafted["VOL_52W"]["T00"] = np.nan  # 팩터 3개 중 2개 관측 → 커버리지 2/3
         crafted["VOL_52W"]["T01"] = np.nan
         crafted["MOM_6M"]["T01"] = np.nan  # 1/3 → NaN
-        monkeypatch.setattr(pipe, "factor_panel", lambda spec, _dates: crafted[spec.name])
+        monkeypatch.setattr(pipe, "factor_panel", lambda spec, _dates, _config: crafted[spec.name])
 
         out = pipe.regime_scores(config, min_months=10_000)  # 근거 부족 → 전 신호일 1/N
 

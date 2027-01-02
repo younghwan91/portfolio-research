@@ -13,14 +13,16 @@
 ## 명령
 
 ```bash
-make install     # uv sync --extra dev — 패키지 관리는 uv(uv.lock). pip install 하지 않는다
+make install     # uv sync --extra dev --extra vaa — 패키지 관리는 uv(uv.lock). pip install 하지 않는다
+                 # 구 VAA 전용 의존성(yfinance·matplotlib·dateutil)은 extra `vaa`. 기본 설치는 팩터 엔진·TAA 만
 make test        # pytest + coverage (~30초, 870 passed · 3 skipped · 9 xfailed (2026-12-07))
 make test-one T=tests/factor/test_dsl.py::TestX::test_y
 make lint        # ruff check + ruff format --check (src/ tests/ scripts/ run.py)
 make format      # ruff --fix + format
 make typecheck   # mypy src/ scripts/ + run.py — 트리 전체, 예외 없음 (CI 가 실패로 막는다)
 make build       # uv build + twine check --strict + 깨끗한 venv 에 wheel 설치·콘솔 스크립트 기동
-make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build
+make ci          # CI 관문 전부를 같은 순서로: uv.lock 확인 → pre-commit → lint → typecheck → 테스트(커버리지 ≥65%) → build → quickstart
+make quickstart  # README Quick start 블록을 빈 디렉터리에서 이 체크아웃으로 (CI first-user 잡, 3 OS)
 uvx pre-commit run --all-files   # CI 의 pre-commit 잡과 같다 — 푸시 전에 돌린다
 ```
 
@@ -31,7 +33,7 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 테스트 잡은 `UV_PYTHON` 을 매트릭스 버전으로 고정한다 — 없으면 `uv sync` 가 `.python-version`(3.13)을
 따라가 네 칸 모두 3.13 으로 돌았다(2026-12-07 까지 3.10~3.12 는 검증된 적이 없었다).
 
-팩터 엔진 CLI: `opt-factor {factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
+팩터 엔진 CLI: `opt-factor {demo,factors,status,ingest,validate,backtest,holdings,report,pbo,optimize}`.
 사용법은 `uv run opt-factor --help` 와 `docs/factor-system/04-data-contract.md` §5.
 **공식 성과 측정은 `optimize`(walk-forward)** 다. `backtest` 는 참고용.
 
@@ -73,32 +75,32 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 
 - **스토어 `~/data/us_micro.duckdb` 는 2026-09-10 에서 멈췄다.** Sharadar 구독을 2026-09-14 해지했고
   quant-airflow 의 `daily_sharadar` DAG 가 꺼졌다(quant-airflow 86885b8). `opt-factor ingest` 로 새 데이터가
-  온다고 가정하지 않는다. 게시 수치(README·`07-experiment-log` §5.8)는 2026-08-14 데이터로 쟀고 재측정 안 했다.
-- **그 파일은 uid 50000(airflow) 소유 644 라 이 계정이 쓸 수 없고, `PITStore` 는 쓰기 모드로 연다** →
-  `opt-factor status --store ~/data/us_micro.duckdb` 도 Permission denied. 복사본
-  `~/data/us_micro.local.duckdb` 를 쓴다(SPY 적재됨). 복사본을 새로 만들면 SPY 가 없으니
+  온다고 가정하지 않는다. 게시 수치(README·`07-experiment-log` §5.8)는 2026-12-20 에 감사 수정을 반영해 2026-08-14 까지로 재측정했다(#100).
+- **그 파일은 uid 50000(airflow) 소유 644 라 이 계정이 쓸 수 없다.** 읽기 명령(`status` 등)은 읽기 전용으로
+  열지만 SPY 가 없어 타이밍 설정이 돌지 않는다. 복사본 `~/data/us_micro.local.duckdb` 를 쓴다(SPY 적재됨). 복사본을 새로 만들면 SPY 가 없으니
   `uv run python scripts/ensure_benchmark.py --store <복사본> --funds-zip ~/data/sharadar/raw/funds.csv.zip`
   (확인만은 `--check-only`). `scripts/run_backtests.sh` 는 기본 `STORE` 가 원본이라 `STORE=` 를 넘긴다.
 - 벌크 원본 `~/data/sharadar/raw/*.zip` 과 스토어는 커밋하지 않는다(벤더 라이선스, `.gitignore`). 우리가 계산한
   산출물(수익률 시계열·IC 표)은 `results/` 에 공개한다. 매수 목록(holdings CSV)도 공개로 확정했다
   (2026-12-06 사용자 결정 — `results/analysis/holdings_*.csv` 는 43575db 부터 이미 공개돼 있었다).
-- 운용 후보는 **E안** `configs/strategy_lean_timed.json`(5팩터 + 200일 타이밍. '대형주'로 불렸지만 시총 하한이
-  없어 2026-10-05 보유 30종목의 시총 중앙값은 $1.8B, 섹터 상한도 없다). 초소형 G안은 방어 장치를
-  켜면 무너진다. 수치·남은 제약(팩터 선택이 DSR 시도 수에 미정산 등)은 `docs/rules.md` '알려진 제약'.
+- **운용 후보는 없다(2026-12-20, #100).** E안 `configs/strategy_lean_timed.json` 은 유니버스 파일
+  `universe_sp500_ever.txt`(언젠가 S&P 500 에 든 종목 전부)가 미래 편입 정보라, 시점 기준 편입으로 재면
+  Sharpe 0.327 · DSR 0.206 으로 관문 탈락이다. **지수 편입 목록을 고정 파일로 쓰지 않는다** — 기본
+  유니버스가 시점 기준 편입(`universe.index_membership: "sp500"`, #145)이고 후보는 스토어에서 유도한다. 초소형 G안은 방어 장치를 켜면 무너진다. 수치·남은 제약은 `docs/rules.md` '알려진 제약'.
 
 ## 코드·커밋 규약
 
-- Python 3.10+(CI 3.10~3.13), line-length **100**, ruff(lint+format, isort 는 `I`).
-  mypy `disallow_untyped_defs` — 신규 함수에는 타입 힌트 필수(CI 가 트리 전체를 막는다, fcb526d).
+- Python 3.12+(CI 3.12~3.13), line-length **100**, ruff(lint+format, isort 는 `I`).
+  mypy `strict`(`pyproject.toml` [tool.mypy]) — 신규 함수에는 타입 힌트 필수(CI 가 트리 전체를 막는다, fcb526d).
 - 테스트는 `tests/`(기존) / `tests/factor/`(팩터 엔진). 테스트는 네트워크 없이 돈다.
-- **pre-commit 의 `ruff-format` 은 마크다운 안 python 코드 블록도 고친다** — 문서만 고쳐도 `uvx pre-commit run
+- **pre-commit 의 `ruff-format`(uv.lock 의 ruff)은 마크다운 안 python 코드 블록도 고친다** — 문서만 고쳐도 `uvx pre-commit run
   --all-files` 를 돌린다(474ee78: 이걸로 푸시가 막혔다). 전역 git 훅이 커밋 때 `uvx pre-commit` 을, 푸시 때
   CI 를 로컬에서 돌린다. `.pre-commit-config.yaml` 을 고친 채 unstaged 로 두면 커밋이 거부된다.
 - 커밋 메시지는 **영문** Conventional Commits(`feat(factor): ...`, `fix(taa): ...`, `docs(claude): ...`).
   본문에는 무엇을 고쳤는지가 아니라 **왜 그게 문제였는지**를 쓴다. 커밋 신원은 레포 git 설정 그대로 —
   `git -c user.email=...` 로 덮지 않는다(`commit-identity.yml` 이 거부).
-- 구 VAA 의 알려진 결함 둘(OU `range(1, forecast_days)`·클립된 μ)은 테스트가 현 동작을 고정한다 —
-  고치면 구 VAA 동작이 바뀌므로 먼저 묻는다(`CHANGELOG.md` Known issues).
+- 구 VAA 의 동작을 바꾸는 수정은 먼저 묻는다. OU 결함 둘(지평 걸음 수·클립된 μ)은 2026-12-20 사용자
+  결정으로 고쳤다(`CHANGELOG.md` Unreleased) — 그때처럼 고정 테스트는 지우지 않고 기대값과 이유를 고친다.
 - 구현이 문서와 어긋나면 문서를 고치거나 구현을 고친다. 방치하지 않는다. 이 파일과 README 가 4개월
   어긋났던 일이 있다(56a5fd8) — 데이터·구독 상태를 고칠 땐 README·README.ko·`docs/rules.md` 도 함께 본다.
 
@@ -120,6 +122,12 @@ pyproject 에 두면 `make test-one` 이 깨진다) · build. 액션은 커밋 S
 | `05-math-spec.md` | 가중·백테스트·walk-forward 수식 |
 | `06-provider-review.md` | 벤더 12종 비교 |
 | `07-experiment-log.md` | 실험 기록(§5.5 초소형 붕괴 · §5.7 v2 미완 · §5.8 E안) |
-| `docs/rules.md` | 절대 규칙·알려진 제약 전문(G안 붕괴·E안 운용 후보·남은 제약) |
+| `docs/rules.md` | 절대 규칙·알려진 제약 전문(G안 붕괴·E안 탈락·남은 제약) |
 | `docs/journal/README.md` | 연구 저널 — 고친 것·폐기한 것·기각한 것 |
 | `docs/taa/01-results.md` · `configs/README.md` | TAA 결과 · 설정 공개 방침 |
+
+## Branches (git flow)
+
+- Work PRs (`feat/`, `fix/`, `docs/`, `chore/`) target `develop` and squash-merge.
+- `main` takes only `release/x.y.z` (merge commit, then tag `vx.y.z`) and `hotfix/` (then merge `main` back into `develop`).
+- Both branches are protected by rulesets ("main via PR", "develop via PR"), with strict status checks; direct pushes are rejected.

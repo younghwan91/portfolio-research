@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import dataclasses
+from itertools import pairwise
 
 import numpy as np
 import pandas as pd
@@ -45,7 +46,7 @@ class TestExpectedMaxSharpe:
 
     def test_increases_with_trials(self) -> None:
         values = [expected_max_sharpe(n, 0.01) for n in (2, 10, 100, 1_000, 10_000)]
-        assert all(a < b for a, b in zip(values, values[1:]))
+        assert all(a < b for a, b in pairwise(values))
         assert values[0] > 0.0
 
     def test_scales_with_sqrt_variance(self) -> None:

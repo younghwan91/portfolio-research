@@ -52,6 +52,7 @@ def _legacy_build(cls: type, payload: dict[str, Any]) -> Any:
 
 def _legacy_load_strategy(path: Path) -> StrategyConfig:
     raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = {k: v for k, v in raw.items() if not k.startswith("_")}  # 옛 로더에는 주석 키가 없었다
     universe = _legacy_build(UniverseConfig, raw.pop("universe", {}))
     bt_raw = raw.pop("backtest", {})
     cost = _legacy_build(CostModel, bt_raw.pop("cost", {}))

@@ -18,9 +18,9 @@
 
 | 무엇 | 단일 정의 | 쓰는 곳 |
 |---|---|---|
-| 환경변수·API 키 | `opt_portfolio/settings.py` — `Settings.from_env()`, `Secret`, `redact()` | `SharadarProvider`·`FMPProvider` 생성자, `scripts/record_sharadar_fixtures.py` |
+| 환경변수·API 키 | `opt_portfolio/settings.py` — `Settings.from_env()`, `Secret`, `redact()` | `SharadarProvider` 생성자, `scripts/record_sharadar_fixtures.py` |
 | 시장 관례 숫자 | `opt_portfolio/constants.py` — `TRADING_DAYS_PER_YEAR`(252)·`TRADING_DAYS_PER_MONTH`(21)·`MONTHS_PER_YEAR`(12)·`BPS_PER_UNIT`(10,000)·`RISK_FREE_RATE`(0.05) | 엔진·walk-forward·비중·레짐·IC·라이브러리 연율화, TAA 비용, `analysis/metrics.py`, `config.py`(재공개), 스크립트 |
-| 벤더 한도·HTTP 정책 | `factor/data/limits.py` — `SHARADAR_PAGE_LIMIT`·`MAX_TICKERS_PER_REQUEST`·`MAX_PAGES_PER_QUERY`·`HTTP_TIMEOUT_S`·`RETRY_*` | `sharadar.py`·`fmp.py` |
+| 벤더 한도·HTTP 정책 | `factor/data/limits.py` — `SHARADAR_PAGE_LIMIT`·`MAX_TICKERS_PER_REQUEST`·`MAX_PAGES_PER_QUERY`·`HTTP_TIMEOUT_S`·`RETRY_*` | `sharadar.py` |
 | 설정 파일 스키마 | 각 dataclass 자체 (`StrategyConfig`·`UniverseConfig`·`BacktestConfig`·`CostModel`). 검사기는 `factor/config_schema.py` | `cli.load_strategy`·`load_space` |
 | 산출물 형식 | `factor/io_schema.py` — 보유목록·리밸런싱 계획 컬럼, `--current` 입력, OOS JSON 읽기·쓰기 | `holdings.py`, `cli.cmd_holdings`·`cmd_optimize`, `scripts/` 세 개 |
 | 스토어 업서트 키 | `factor/data/store.py` 의 `TABLE_KEYS` (DDL 에 PRIMARY KEY 가 없다) | `PITStore.upsert_*` |
@@ -34,7 +34,7 @@
 
 ## 비밀값
 
-- 환경변수를 읽는 함수는 `Settings.from_env()` 하나다. 우선순위는 예전과 같다 —
+- 키 환경변수를 읽는 함수는 `Settings.from_env()` 하나다(TUI 의 설정 폴더 `OPT_FACTOR_CONFIG_DIR` 만 따로 읽는다). 우선순위는 예전과 같다 —
   `SHARADAR_API_KEY`, 비었으면 `NASDAQ_DATA_LINK_API_KEY` (`SHARADAR_KEY_ORDER`).
 - 키는 `Secret` 에 싸인다. `repr`·`str`·f-string 이 `**********` 를 보인다. 값은
   `reveal()` 로만 꺼내고, 그 호출은 HTTP 파라미터를 만드는 곳에만 있다.

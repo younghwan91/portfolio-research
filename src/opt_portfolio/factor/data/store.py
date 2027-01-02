@@ -8,7 +8,6 @@ PIT 스토어 — DuckDB 기반 bitemporal 저장소
 | fundamentals | (ticker, calendardate, dimension) | SF1 분기 재무 + datekey |
 | institutions | (ticker, calendardate) | 13F 집계 + datekey (분기말+45일) |
 | insiders | (ticker, calendardate) | 내부자 분기 집계 + datekey (분기말+3일) |
-| estimates | (ticker, calendardate) | 애널리스트 추정치 + datekey |
 | prices | (ticker, date) | 일별 가격·거래량·시총 (SEP+DAILY 컬럼 병합) |
 | tickers | (ticker) | 섹터·소재지·유형 메타 |
 | actions | (ticker, date, action) | 분할·배당·상장·폐지 이벤트 |
@@ -52,6 +51,7 @@ import pandas as pd
 
 from opt_portfolio.factor.data import schema
 from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
+from opt_portfolio.factor.universe.membership import ever_members, reconstruct_membership
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,6 @@ def _quarterly_fields(sources: tuple[str, ...]) -> list[str]:
 FUND_FIELDS = _quarterly_fields(("SF1",))
 INSTITUTION_FIELDS = _quarterly_fields(("SF3",))
 INSIDER_FIELDS = _quarterly_fields(("SF2",))
-ESTIMATE_FIELDS = _quarterly_fields(("FMP",))
 PRICE_FIELDS = sorted(
     s.name for s in schema.FIELDS.values() if s.grid == "daily" and s.kind in ("price", "stock")
 )
@@ -83,6 +82,16 @@ DAILY_FIELDS = sorted(
     s.name for s in schema.FIELDS.values() if s.grid == "daily" and s.source == "DAILY"
 )
 META_FIELDS = sorted(s.name for s in schema.FIELDS.values() if s.kind == "meta") + ["name"]
+
+#: 스토어 메타데이터 키 — 이 스토어의 가격이 폐지 종목을 빠뜨렸는지 (`"true"`/`"false"`).
+#: 무료 가격 소스는 폐지 종목을 거의 주지 않는다 (`04-data-contract.md` §6, 이슈 #98 D1).
+META_SURVIVORSHIP_BIASED = "survivorship_biased"
+
+#: 생존편향 스토어로 만든 결과마다 붙는 경고 (리포트 머리·`optimize` 출력).
+SURVIVORSHIP_WARNING = (
+    "SURVIVORSHIP-BIASED DATA: 이 스토어의 가격은 폐지 종목 대부분을 빠뜨렸다 — "
+    "성과가 낙관 쪽으로 기운다. Sharadar 수치와 비교하지 말 것 (04-data-contract.md §6)"
+)
 EVENT_COLUMNS = ("ticker", "date", "action", "value", "name", "contraticker")
 
 #: 테이블별 업서트 키 — 같은 키의 행은 한 번만 남는다 (`_upsert` 는 최초 공시 우선,
@@ -91,7 +100,6 @@ TABLE_KEYS: dict[str, tuple[str, ...]] = {
     "fundamentals": ("ticker", "calendardate", "dimension"),
     "institutions": ("ticker", "calendardate"),
     "insiders": ("ticker", "calendardate"),
-    "estimates": ("ticker", "calendardate"),
     "prices": ("ticker", "date"),
     "tickers": ("ticker",),
     "actions": ("ticker", "date", "action"),
@@ -101,6 +109,9 @@ TABLE_KEYS: dict[str, tuple[str, ...]] = {
 #: 수정주가 재조정 계수를 믿기 위한 최소 겹침 일수 (ST-1). 겹침이 1행이면 표준편차가
 #: 0 이라 일관성 검사가 무력하다 — 과거 가격 한 행의 정정이 분할 계수로 오인된다.
 MIN_ADJUSTMENT_OVERLAP = 5
+
+#: 벤더 수정주가의 소수 자릿수 (실측: 2026-08 이후 $20 미만 102,009행 모두 셋째 자리까지).
+PRICE_DECIMALS = 3
 
 #: 경고에 이름을 늘어놓는 최대 티커 수. 나머지는 개수만 적는다.
 _LOG_TICKER_LIMIT = 20
@@ -158,12 +169,22 @@ def _expected_columns() -> dict[str, tuple[str, ...]]:
         "fundamentals": (*quarterly_keys, "dimension", *FUND_FIELDS),
         "institutions": (*quarterly_keys, *INSTITUTION_FIELDS),
         "insiders": (*quarterly_keys, *INSIDER_FIELDS),
-        "estimates": (*quarterly_keys, *ESTIMATE_FIELDS),
         "prices": ("ticker", "date", *PRICE_FIELDS),
         "tickers": ("ticker", *META_FIELDS),
         "actions": EVENT_COLUMNS,
         "sp500": ("date", "action", "ticker", "name", "contraticker"),
     }
+
+
+_NO_MEMBERSHIP = (
+    "시점 기준 편입을 만들 수 없다. `opt-factor ingest --tables sp500` 으로 적재하거나, 지수로 "
+    '거르지 않으려면 설정에 "universe": {"index_membership": null} 을 적는다'
+)
+
+
+def _identifier(values: pd.Series) -> pd.Series:
+    """식별자를 비교할 문자열로 — `199059`·`199059.0`·`"199059"` 를 같게 본다."""
+    return values.astype(str).str.strip().str.removesuffix(".0")
 
 
 def _head(names: Iterable[str]) -> str:
@@ -219,6 +240,10 @@ class PITStore:
         """
         self.path = str(path)
         self.read_only = read_only
+        #: 이 스토어를 연 동안 가격 적재를 보류한 티커와, 이력 첫날부터 다시 받는 중인 티커
+        #: (`reconcile_adjustments`).
+        self._withheld: set[str] = set()
+        self._reloading: set[str] = set()
         if read_only:
             if self.path == ":memory:":
                 raise ValueError("인메모리 스토어는 읽기 전용으로 열 수 없다 — 읽을 내용이 없다")
@@ -290,7 +315,7 @@ class PITStore:
         """읽기 전용 모드의 스키마 대조 — 고치지 않고 어긋남을 경고한다.
 
         Returns:
-            어긋남 설명 목록 (`"estimates: 테이블 없음"`, `"tickers.permaticker"` 등).
+            어긋남 설명 목록 (`"sp500: 테이블 없음"`, `"tickers.permaticker"` 등).
             맞으면 빈 목록.
         """
         have = self._read_columns()
@@ -406,16 +431,6 @@ class PITStore:
             )
         self.conn.execute(
             f"""
-            CREATE TABLE IF NOT EXISTS estimates (
-                ticker VARCHAR NOT NULL,
-                calendardate DATE NOT NULL,
-                datekey DATE NOT NULL,
-                {cols(ESTIMATE_FIELDS)}
-            )
-            """
-        )
-        self.conn.execute(
-            f"""
             CREATE TABLE IF NOT EXISTS prices (
                 ticker VARCHAR NOT NULL,
                 date DATE NOT NULL,
@@ -431,7 +446,7 @@ class PITStore:
         # 스키마에 필드를 하나 더해도 기존 DB 는 옛 컬럼 집합 그대로라, 업서트가 깨지거나
         # (더 나쁘게) 그 필드가 조용히 빈 채로 남는다 — 이 저장소의 지배적 실패 유형이다
         # (`CLAUDE.md` §1). 열 때마다 대조해서 없는 것만 붙이고, **붙였으면 말한다.**
-        self._add_missing_columns("tickers", {f: "VARCHAR" for f in META_FIELDS})
+        self._add_missing_columns("tickers", dict.fromkeys(META_FIELDS, "VARCHAR"))
         # 이벤트 테이블 — 문자열 action 과 수치 value 가 섞여 _upsert 의
         # 일괄 형변환에 맞지 않으므로 전용 DDL·업서트를 쓴다.
         self.conn.execute(
@@ -456,6 +471,12 @@ class PITStore:
                 contraticker VARCHAR
             )
             """
+        )
+        # 스토어 전체에 걸린 사실(출처·생존편향) — 키·값 문자열. 읽기 전용으로 연 옛 DB 에는
+        # 없을 수 있어 `_check_schema` 대조에는 넣지 않는다 (`store_meta()` 가 빈 dict 로 읽는다).
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS store_meta "
+            "(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)"
         )
 
     # ------------------------------------------------------------ 트랜잭션
@@ -535,19 +556,6 @@ class PITStore:
         """
         return self._upsert(
             "insiders", df, keys=TABLE_KEYS["insiders"], fields=INSIDER_FIELDS
-        ).inserted
-
-    def upsert_estimates(self, df: pd.DataFrame) -> int:
-        """애널리스트 추정치를 업서트. 필수 컬럼: ticker/calendardate/datekey.
-
-        Args:
-            df: eps_growth_fwd·eps_est_fwd 를 담은 프레임.
-
-        Returns:
-            새로 삽입한 행 수 (같은 키의 기존 행은 유지).
-        """
-        return self._upsert(
-            "estimates", df, keys=TABLE_KEYS["estimates"], fields=ESTIMATE_FIELDS
         ).inserted
 
     def upsert_prices(self, df: pd.DataFrame) -> int:
@@ -688,17 +696,75 @@ class PITStore:
 
         Args:
             incoming: 새로 받은 일별 가격 (ticker·date·close).
-            tol: 비율의 표준편차와 1 로부터의 거리에 쓰는 허용 오차.
+            tol: 계수에 대한 상대 허용 오차. 날짜마다 소수 셋째 자리 반올림 몫을 더한다.
             min_overlap: 계수를 믿기 위한 최소 겹침 일수.
 
         Returns:
             {ticker: factor} — 1 에서 유의하게 벗어난 종목만. 겹침이 없으면 제외.
         """
+        return self._classify_adjustments(incoming, tol, min_overlap)[0]
+
+    def reconcile_adjustments(self, incoming: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+        """저장 이력을 새 수정 기준에 맞추고, 이어 붙이면 안 되는 종목을 덜어 낸다.
+
+        계수를 정하지 못한 종목을 그대로 업서트하면 겹침 구간이 새 값으로 덮여, 경계의 가짜
+        수익률이 영구히 남고 다음 적재는 비율 1 을 보고 조용히 지나간다. 그런 종목은 이번
+        적재에서 뺀다 — 저장된 값이 증거로 남아, 겹침을 늘려 다시 받으면 재조정된다.
+
+        빼는 것은 새 날짜를 이어 붙이는 종목 중 겹침 첫날의 비율이 1 이 아니고 그보다 오래된
+        행이 있을 때뿐이다. 과거 행만 고치는 정정과 이력 전체를 다시 받는 적재는 그대로 넣는다.
+        한 번 뺀 종목은 이 스토어를 연 동안 뒤 청크에서도 뺀다.
+
+        Args:
+            incoming: 새로 받은 일별 가격 청크.
+
+        Returns:
+            (업서트할 행, 재조정한 저장 행 수).
+        """
+        factors, broken, whole = self._classify_adjustments(incoming)
+        # 이력을 처음부터 다시 받는 중이면 앞 청크가 이미 새 기준이다 — 다시 곱하면 안 된다
+        rescaled = self.rescale_prices(
+            {t: f for t, f in factors.items() if t not in self._reloading}
+        )
+        self._withheld |= broken - self._reloading
+        self._reloading |= whole
+        if not self._withheld or incoming.empty:
+            return incoming, rescaled
+        held = incoming["ticker"].astype(str).isin(self._withheld)
+        if held.any():
+            names = sorted(set(incoming.loc[held, "ticker"].astype(str)))
+            logger.warning(
+                "가격 적재 보류 %d종목(%d행): %s — 수정주가 기준이 바뀌었는데 계수를 정할 수 없다. "
+                "더 이른 --since 로 겹침을 %d거래일 이상 늘리거나 전체 이력을 다시 받아라",
+                len(names),
+                int(held.sum()),
+                _head(names),
+                MIN_ADJUSTMENT_OVERLAP,
+            )
+        return incoming.loc[~held], rescaled
+
+    def _classify_adjustments(
+        self,
+        incoming: pd.DataFrame,
+        tol: float = 1e-4,
+        min_overlap: int = MIN_ADJUSTMENT_OVERLAP,
+    ) -> tuple[dict[str, float], set[str], set[str]]:
+        """겹침 비율로 종목을 나눈다 (`detect_adjustment_factors` 의 규칙).
+
+        Args:
+            incoming: 새로 받은 일별 가격 (ticker·date·close).
+            tol: 계수에 대한 상대 허용 오차.
+            min_overlap: 계수를 믿기 위한 최소 겹침 일수.
+
+        Returns:
+            (재조정 계수, 이어 붙이면 경계가 깨지는 종목, 계수 없이 이력의 첫날부터 덮는 종목).
+        """
+        nothing: tuple[dict[str, float], set[str], set[str]] = ({}, set(), set())
         if incoming.empty or "close" not in incoming.columns:
-            return {}
+            return nothing
         new = incoming[["ticker", "date", "close"]].dropna()
         if new.empty:
-            return {}
+            return nothing
         new = new.assign(date=pd.to_datetime(new["date"]))
 
         # 들어온 티커·날짜 범위로 좁힌다 — 전체 스캔은 풀 히스토리에서 감당 안 된다
@@ -711,14 +777,40 @@ class PITStore:
             [*names, new["date"].min().date(), new["date"].max().date()],
         ).fetch_df()
         if stored.empty:
-            return {}
+            return nothing
         stored["date"] = pd.to_datetime(stored["date"])
 
         merged = stored.merge(new, on=["ticker", "date"], suffixes=("_old", "_new"))
         merged = merged[merged["close_old"] > 0]
         if merged.empty:
-            return {}
+            return nothing
         merged["ratio"] = merged["close_new"] / merged["close_old"]
+        # 벤더는 수정주가를 소수 셋째 자리로 반올림한다. $1 짜리 주가에서는 그것만으로 비율이
+        # 0.05% 흔들려, 고정 허용 오차로는 저가주의 분할을 '일관되지 않다' 고 보류했다.
+        rounding = 0.5 * 10.0**-PRICE_DECIMALS
+        merged["slack"] = rounding / merged["close_old"] + (
+            rounding / merged["close_new"].where(merged["close_new"] > 0)
+        ).fillna(0.0)
+        spans = self.conn.execute(
+            f"SELECT ticker, min(date) AS first, max(date) AS last FROM prices "  # noqa: S608
+            f"WHERE close IS NOT NULL AND ticker IN ({placeholders}) GROUP BY ticker",
+            names,
+        ).fetch_df()
+        first_stored = dict(zip(spans["ticker"], pd.to_datetime(spans["first"]), strict=True))
+        last_stored = dict(zip(spans["ticker"], pd.to_datetime(spans["last"]), strict=True))
+        last_new = new.assign(ticker=new["ticker"].astype(str)).groupby("ticker")["date"].max()
+
+        broken: set[str] = set()
+        whole: set[str] = set()
+
+        def undecided(name: str, group: pd.DataFrame) -> None:
+            seam = group.loc[group["date"].idxmin()]
+            if seam["date"] <= first_stored[name]:
+                whole.add(name)
+            elif abs(seam["ratio"] - 1.0) > tol + seam["slack"] and (
+                last_new[name] > last_stored[name]
+            ):
+                broken.add(name)
 
         factors: dict[str, float] = {}
         inconsistent: list[str] = []
@@ -727,17 +819,21 @@ class PITStore:
         for ticker, group in merged.groupby("ticker"):
             ratios = group["ratio"]
             name = str(ticker)
-            if ratios.std(ddof=0) > tol:  # 일관된 배수가 아니면 분할이 아니다
+            factor = float(group["close_new"].sum() / group["close_old"].sum())
+            off = (ratios - factor).abs() > (tol + group["slack"]) * abs(factor)
+            if off.any():  # 일관된 배수가 아니면 분할이 아니다
                 inconsistent.append(f"{name}[{ratios.min():.6g}~{ratios.max():.6g}]")
+                undecided(name, group)
                 continue
-            factor = float(ratios.mean())
             if abs(factor - 1.0) <= tol:
                 continue
             if not (math.isfinite(factor) and factor > 0):
                 invalid.append(f"{name}[{factor:.6g}]")
+                undecided(name, group)
                 continue
             if len(ratios) < min_overlap:
                 thin.append(f"{name}[{len(ratios)}일 ×{factor:.6g}]")
+                undecided(name, group)
                 continue
             factors[name] = factor
 
@@ -763,7 +859,7 @@ class PITStore:
                 len(invalid),
                 _head(invalid),
             )
-        return factors
+        return factors, broken, whole
 
     def rescale_prices(self, factors: dict[str, float]) -> int:
         """저장된 수정주가에 계수를 곱해 재조정 이전 구간을 새 기준에 맞춘다.
@@ -813,12 +909,25 @@ class PITStore:
         메타는 시점 정보가 없는 현재 스냅샷이라, 오래 사는 스토어에서도 섹터 재분류·
         폐지 플래그가 반영돼야 한다. 배치 안 같은 티커는 입력 순서상 첫 행이 남는다.
 
+        `permaticker`(회사 식별자)가 저장된 값과 다르면 티커가 다른 회사에 재사용된 것이다.
+        그 행은 쓰지 않고 경고한다 — 가격·재무가 두 회사를 이어 붙인 상태일 수 있다. 저장된
+        식별자를 덮으면 다음 적재부터는 아무 표시도 남지 않는다.
+
         Args:
             df: 정규화된 티커 메타 프레임.
 
         Returns:
             쓴 행 수 = 삽입 + 기존 행 갱신.
         """
+        reused = self._reused_tickers(df)
+        if reused:
+            logger.warning(
+                "다른 회사에 재사용된 티커 %d개의 메타를 쓰지 않았다: %s — 저장된 가격·재무가 두 "
+                "회사를 이어 붙였을 수 있다. 새 스토어에 다시 적재하라",
+                len(reused),
+                _head(sorted(reused)),
+            )
+            df = df[~df["ticker"].astype(str).isin(reused)]
         return self._upsert(
             "tickers",
             df,
@@ -828,6 +937,21 @@ class PITStore:
             string_fields=True,
             merge_fields=True,
         ).written
+
+    def _reused_tickers(self, df: pd.DataFrame) -> set[str]:
+        """들어온 `permaticker` 가 저장된 값과 다른 티커."""
+        if "permaticker" not in df.columns or "ticker" not in df.columns:
+            return set()
+        stored = self.conn.execute(
+            "SELECT ticker, permaticker FROM tickers WHERE permaticker IS NOT NULL"
+        ).fetch_df()
+        old = dict(zip(stored["ticker"], _identifier(stored["permaticker"]), strict=True))
+        new = df[["ticker", "permaticker"]].dropna()
+        return {
+            str(ticker)
+            for ticker, perma in zip(new["ticker"], _identifier(new["permaticker"]), strict=True)
+            if old.get(str(ticker), perma) != perma
+        }
 
     def _upsert(
         self,
@@ -911,7 +1035,12 @@ class PITStore:
             if pd.api.types.is_datetime64_dtype(frame[col].dtype):
                 frame[col] = frame[col].dt.normalize()
         coerced = 0
-        if not string_fields:
+        if string_fields:
+            for f in present_fields:
+                # 벤더의 `permaticker` 는 숫자다. 문자열 열과 섞으면 DuckDB 의 COALESCE 가 거부한다
+                if pd.api.types.is_numeric_dtype(frame[f].dtype):
+                    frame[f] = _identifier(frame[f]).where(frame[f].notna(), None)
+        else:
             for f in present_fields:
                 had = int(frame[f].notna().sum())
                 frame[f] = pd.to_numeric(frame[f], errors="coerce")
@@ -1021,6 +1150,7 @@ class PITStore:
         benchmark: str | None = None,
         price_fields: tuple[str, ...] | None = None,
         quarterly_fields: Iterable[str] | None = None,
+        index_memberships: Iterable[str] = (),
     ) -> PanelContext:
         """저장소 → PanelContext.
 
@@ -1038,17 +1168,20 @@ class PITStore:
             quarterly_fields: 실을 분기 필드 (B-9). None 이면 전부. 분기 필드가 아닌
                 이름(일별·메타)은 무시하므로 표현식이 쓰는 필드 이름을 통째로 넘겨도 된다.
                 한 필드도 고르지 않은 분기 테이블은 조회하지 않는다.
+            index_memberships: 실을 지수 편입 이력 (예: `("sp500",)`). 지수마다 일별
+                캘린더 × close 열의 시점 기준 편입 마스크를 `ctx.index_membership` 에 넣는다.
 
         Returns:
-            분기 패널(소스별 공시일 포함)·일별 패널(date × ticker)·티커 메타를 담은
-            `PanelContext`.
+            분기 패널(소스별 공시일 포함)·일별 패널(date × ticker)·티커 메타·지수 편입을
+            담은 `PanelContext`.
 
         Raises:
             ValueError: `tickers` 가 빈 목록일 때 (None 과 달리 '종목 없음' 이다 —
                 전 종목을 싣는 최대 메모리 경로로 바뀌면 안 된다), 또는 가격 테이블에 키
                 중복이 있을 때.
             MissingDataError: DAILY 필드(mcap·ev)를 요청했는데 (`price_fields=None` 포함)
-                범위 안에 가격 행만 있고 DAILY 값이 한 칸도 없을 때 — DAILY 미적재 (SC-4).
+                범위 안에 가격 행만 있고 DAILY 값이 한 칸도 없을 때 — DAILY 미적재 (SC-4),
+                지수 편입을 요청했는데 그 이력 표가 없거나 비었을 때.
         """
         if tickers is not None and len(tickers) == 0:
             raise ValueError("tickers=[] 는 빈 유니버스다 — 전 종목을 원하면 None 을 넘겨라")
@@ -1085,11 +1218,6 @@ class PITStore:
         if ins_avail is not None:
             avail_by_source["SF2"] = ins_avail
 
-        est, est_avail = self._load_quarterly("estimates", pick(ESTIMATE_FIELDS), tickers)
-        quarterly.update(est)
-        if est_avail is not None:
-            avail_by_source["FMP"] = est_avail
-
         daily = self._load_prices(start, end, tickers, price_fields)
         meta = self._load_meta()
 
@@ -1122,6 +1250,15 @@ class PITStore:
                     benchmark,
                 )
 
+        index_membership: dict[str, pd.DataFrame] = {}
+        close_cols = daily["close"].columns if "close" in daily else pd.Index([])
+        for index in index_memberships:
+            if calendar is None:
+                raise MissingDataError(f"지수 편입 '{index}' 를 펼칠 일별 캘린더가 없다")
+            index_membership[index] = reconstruct_membership(
+                self.index_events(index), calendar, close_cols
+            )
+
         return PanelContext(
             quarterly=quarterly,
             availability=fund_avail,
@@ -1129,7 +1266,101 @@ class PITStore:
             daily=daily,
             meta=meta,
             calendar=calendar,
+            index_membership=index_membership,
         )
+
+    def index_events(self, index: str = "sp500") -> pd.DataFrame:
+        """지수 편입 이력 표를 읽는다 (스냅샷 'historical' + 'added'/'removed' 이벤트).
+
+        Args:
+            index: 지수 이름. 지금은 "sp500" 하나 — 스토어 표 이름과 같다.
+
+        Returns:
+            `date`·`action`·`ticker` 열의 프레임.
+
+        Raises:
+            ValueError: 모르는 지수일 때.
+            MissingDataError: 표가 없거나 비었을 때 — 빈 이력으로 모든 종목을 조용히
+                지우지 않는다 (CLAUDE.md §1).
+        """
+        if index != "sp500":
+            raise ValueError(f"모르는 지수 {index!r} — 스토어에는 sp500 이력만 있다")
+        if not self._has_table(index):
+            raise MissingDataError(f"스토어에 '{index}' 표가 없다 — {_NO_MEMBERSHIP}")
+        frame = self.conn.execute(f"SELECT date, action, ticker FROM {index}").df()
+        if frame.empty:
+            raise MissingDataError(f"스토어 '{index}' 표가 비었다 — {_NO_MEMBERSHIP}")
+        return frame
+
+    def candidate_tickers(
+        self,
+        *,
+        index: str | None = None,
+        min_mcap_usd: float | None = None,
+        max_mcap_usd: float | None = None,
+        min_price_usd: float = 0.0,
+        start: str | pd.Timestamp | None = None,
+        end: str | pd.Timestamp | None = None,
+    ) -> list[str]:
+        """유니버스 필터가 하루라도 통과시킬 수 있는 티커 — 패널을 미리 좁히는 상위집합.
+
+        고정 목록 파일 대신 쓴다. 조건은 전부 **그날의 값**(일별 시총·수정 전 종가)으로 "어느
+        하루라도 만족" 을 묻고, 지수는 이력에 한 번이라도 나온 종목이다. 그래서 이 목록 밖의
+        종목은 유니버스 필터를 하루도 통과할 수 없다 — 좁혀도 결과가 같다(손실 없음). 실제
+        자격은 `build_universe` 가 그날 기준으로 다시 판정한다. 보통주(`tickers.category` 에
+        'Common Stock') 만 남긴다 — 우선주·ETF·워런트는 팩터 유니버스가 아니다.
+
+        옛 고정 목록(`universe_quantus.txt` 등)은 이 상위집합보다 작았다 — 시총 밴드에
+        잠깐이라도 들어온 보통주 9,913개 중 3,063개가 빠져 있었고, 빠진 종목은 밴드에 머문
+        날이 짧았다(중앙값 104일 대 854일). 목록을 만든 기준이 남아 있지 않아 미래 정보가
+        섞였는지 확인할 수 없다 (#145).
+
+        Args:
+            index: 지수 이름("sp500"). 주면 그 이력에 나온 티커로 좁힌다.
+            min_mcap_usd: 일별 시총 하한 (USD). None 이면 없음.
+            max_mcap_usd: 일별 시총 상한 (USD). None 이면 없음.
+            min_price_usd: 수정 전 종가 하한 (USD). 0 이면 없음.
+            start: 이 날짜 이후의 가격만 본다. None 이면 처음부터.
+            end: 이 날짜 이전의 가격만 본다. None 이면 끝까지.
+
+        Returns:
+            정렬된 티커 목록.
+
+        Raises:
+            MissingDataError: 조건을 만족하는 티커가 하나도 없을 때, 또는 `tickers` 표가
+                없어 보통주를 가를 수 없을 때.
+        """
+        clauses = ["close IS NOT NULL"]
+        params: list[object] = []
+        if min_mcap_usd is not None:
+            clauses.append("mcap >= ?")
+            params.append(float(min_mcap_usd))
+        if max_mcap_usd is not None:
+            clauses.append("mcap <= ?")
+            params.append(float(max_mcap_usd))
+        if min_price_usd > 0:
+            clauses.append("closeunadj >= ?")
+            params.append(float(min_price_usd))
+        if start is not None:
+            clauses.append("date >= ?")
+            params.append(pd.Timestamp(start).date())
+        if end is not None:
+            clauses.append("date <= ?")
+            params.append(pd.Timestamp(end).date())
+        if not self._has_table("tickers"):
+            raise MissingDataError("tickers 표가 없어 보통주를 가를 수 없다 — TICKERS 를 적재하라")
+        sql = (
+            "SELECT DISTINCT p.ticker FROM prices p JOIN tickers t ON p.ticker = t.ticker "
+            f"WHERE t.category LIKE '%Common Stock%' AND {' AND '.join('p.' + c for c in clauses)}"
+        )
+        found = {r[0] for r in self.conn.execute(sql, params).fetchall()}
+        if index is not None:
+            found &= ever_members(self.index_events(index))
+        if not found:
+            raise MissingDataError(
+                "후보 티커가 하나도 없다 — 유니버스 조건(지수·시총·주가)과 스토어 범위를 확인하라"
+            )
+        return sorted(found)
 
     def _load_quarterly(
         self,
@@ -1180,6 +1411,23 @@ class PITStore:
         avail = raw.pivot_table(
             index="calendardate", columns="ticker", values="datekey", aggfunc="min"
         )
+        # 분기 연산(ttm·yoy)은 "현재 행의 공시일 = 창 안의 가장 늦은 공시일" 을 전제로 한다
+        # (`dsl.expr.Panel`). 앞 분기가 뒤 분기보다 늦게 공시되면 공시 전 값이 TTM 에 들어가고,
+        # 최신값 승격은 옛 분기로 되돌아간다. 그런 분기는 빼서 전제를 보장한다 — 그 분기가 든
+        # TTM 은 NaN 이 되고 나머지 분기의 가용일은 그대로다.
+        late = avail > avail[::-1].cummin()[::-1]
+        n_late = int(late.to_numpy().sum())
+        if n_late:
+            logger.warning(
+                "%s: 뒤 분기보다 늦게 공시된 분기 %d칸을 뺀다 — 공시 순서가 뒤바뀌면 PIT 가 깨진다",
+                table,
+                n_late,
+            )
+            avail = avail.mask(late)
+            frames = {
+                f: p.mask(late.reindex(index=p.index, columns=p.columns, fill_value=False))
+                for f, p in frames.items()
+            }
         return frames, avail
 
     def _load_prices(
@@ -1487,6 +1735,50 @@ class PITStore:
         ).fetchall()
         return [r[0] for r in rows]
 
+    def set_store_meta(self, key: str, value: str) -> None:
+        """스토어 메타데이터 한 키를 쓴다 (있으면 덮어쓴다).
+
+        Args:
+            key: 메타데이터 키 (예: `META_SURVIVORSHIP_BIASED`).
+            value: 문자열 값.
+
+        Raises:
+            ReadOnlyStoreError: 읽기 전용으로 연 스토어일 때.
+        """
+        self._require_writable("set_store_meta")
+        self.conn.execute(
+            "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)", [key, value]
+        )
+
+    def store_meta(self) -> dict[str, str]:
+        """스토어 메타데이터 전체.
+
+        Returns:
+            키 → 값. 메타 테이블이 없는 옛 DB 는 빈 dict.
+        """
+        # `_has_table` 은 스키마 대조 대상 테이블만 안다 — 메타 테이블은 카탈로그에서 직접 본다
+        exists = self.conn.execute(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'store_meta'"
+        ).fetchone()
+        if not exists or not exists[0]:
+            return {}
+        rows = self.conn.execute("SELECT key, value FROM store_meta ORDER BY key").fetchall()
+        return {str(k): str(v) for k, v in rows}
+
+    def data_warnings(self) -> list[str]:
+        """이 스토어로 만든 결과마다 보여야 할 데이터 경고 (§1-b).
+
+        낙관 쪽 어긋남은 스스로 드러나지 않으므로 결과 옆에 찍는다.
+
+        Returns:
+            경고 문장 목록. 생존편향 플래그가 `"true"` 면 `SURVIVORSHIP_WARNING`.
+        """
+        meta = self.store_meta()
+        out: list[str] = []
+        if meta.get(META_SURVIVORSHIP_BIASED, "").lower() == "true":
+            out.append(SURVIVORSHIP_WARNING)
+        return out
+
     def coverage(self) -> pd.DataFrame:
         """테이블별 행수·기간 — CLI status 와 수동 점검용.
 
@@ -1499,7 +1791,6 @@ class PITStore:
             ("fundamentals", "calendardate"),
             ("institutions", "calendardate"),
             ("insiders", "calendardate"),
-            ("estimates", "calendardate"),
             ("prices", "date"),
             ("actions", "date"),
             ("sp500", "date"),

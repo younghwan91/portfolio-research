@@ -66,8 +66,8 @@ class Panel:
 
     트랜스폼(TTM/Growth/Shift)은 avail 을 그대로 보존한다. 과거 분기를
     참조하지만 datekey 는 종목 내에서 단조증가하므로 현재 행의 공시일이
-    곧 전체 윈도의 최댓값이다 (정정공시 재정렬은 어댑터에서 최초 공시
-    기준으로 dedup 하는 것을 전제로 한다 — store.py 참조).
+    곧 전체 윈도의 최댓값이다 (`PITStore._load_quarterly` 가 최초 공시로
+    dedup 하고, 뒤 분기보다 늦게 공시된 분기를 빼서 보장한다).
 
     Attributes:
         data: (date × ticker) 값 프레임. 분기 그리드면 date 는 calendardate.
@@ -1590,31 +1590,37 @@ def _residualize(data: pd.DataFrame, design: dict[str, pd.DataFrame]) -> pd.Data
     if not design:
         return data
 
-    out = pd.DataFrame(np.nan, index=data.index, columns=data.columns)
-    controls = list(design.values())
+    controls = [
+        (
+            c.to_numpy(),
+            c.index.get_indexer(data.index),
+            c.columns.get_indexer(data.columns),
+        )
+        for c in design.values()
+    ]
+    values = data.to_numpy(dtype=float)
+    out = np.full(values.shape, np.nan)
     dropped_cells = 0
     dropped_dates = 0
 
-    for date in data.index:
-        y = data.loc[date]
-        cols = [
-            c.loc[date] if date in c.index else pd.Series(np.nan, index=data.columns)
-            for c in controls
-        ]
-        frame = pd.concat(
-            [y.rename("__y__"), *[c.rename(f"x{i}") for i, c in enumerate(cols)]], axis=1
-        ).dropna()
-        observed = int(y.notna().sum())
-        if len(frame) < len(controls) + 2:
+    for i, y in enumerate(values):
+        x = np.full((len(y), len(controls) + 1), np.nan)
+        x[:, 0] = 1.0
+        for k, (control, rows, cols) in enumerate(controls, start=1):
+            if rows[i] >= 0:  # 그날 행이 없는 통제변수는 결측으로 남는다
+                known = cols >= 0
+                x[known, k] = control[rows[i], cols[known]]
+        seen = ~np.isnan(y)
+        use = seen & ~np.isnan(x).any(axis=1)
+        observed, used = int(seen.sum()), int(use.sum())
+        if used < len(controls) + 2:
             if observed:
                 dropped_dates += 1
                 dropped_cells += observed
             continue
-        dropped_cells += observed - len(frame)
-        x = np.column_stack([np.ones(len(frame)), frame.iloc[:, 1:].to_numpy(dtype=float)])
-        y_vec = frame["__y__"].to_numpy(dtype=float)
-        beta, *_ = np.linalg.lstsq(x, y_vec, rcond=None)
-        out.loc[date, frame.index] = y_vec - x @ beta
+        dropped_cells += observed - used
+        beta, *_ = np.linalg.lstsq(x[use], y[use], rcond=None)
+        out[i, use] = y[use] - x[use] @ beta
 
     keys = ", ".join(sorted({name.split("=")[0] for name in design}))
     if dropped_dates:
@@ -1634,7 +1640,7 @@ def _residualize(data: pd.DataFrame, design: dict[str, pd.DataFrame]) -> pd.Data
             dropped_cells,
             len(data.index),
         )
-    return out
+    return pd.DataFrame(out, index=data.index, columns=data.columns)
 
 
 class GridError(ValueError):

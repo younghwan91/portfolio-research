@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable
 
@@ -737,7 +738,11 @@ def _proportional_fill(
         if room_g <= 0.0:
             scale[g] = 0.0
         else:
-            scale[g] = _solve_monotone(lambda kg: _capped_sum(kg, members, name_cap), room_g, k)
+            # partial 로 이번 반복의 members 를 묶는다 — 루프 변수를 잡는 lambda 는 나중에 불리면
+            # 마지막 섹터의 members 를 본다(B023). 지금은 즉시 불려 결과는 같다.
+            scale[g] = _solve_monotone(
+                functools.partial(_capped_sum, base=members, name_cap=name_cap), room_g, k
+            )
     return np.asarray(np.minimum(name_cap, scale[codes] * base))
 
 

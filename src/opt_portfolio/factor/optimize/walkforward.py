@@ -109,6 +109,10 @@ def _rss_gb() -> float:
     return pages * page_size / 1024**3
 
 
+class InsufficientHistoryError(ValueError):
+    """데이터 기간이 walk-forward 폴드 하나를 만들기에도 짧을 때."""
+
+
 @dataclass(frozen=True)
 class Fold:
     """walk-forward 폴드 하나의 구간 경계 (모두 달력일, 양끝 포함).
@@ -205,9 +209,10 @@ def walk_forward_folds(
         folds.append(Fold(train_start, train_end, test_start, test_end))
         test_start = test_end
     if not folds:
-        raise ValueError(
+        raise InsufficientHistoryError(
             f"표본이 부족합니다: {start.date()} ~ {end.date()} 에서 "
-            f"train {min_train_years}년 + test {test_months}개월 분할 불가"
+            f"train {min_train_years}년 + test {test_months}개월 분할 불가 — "
+            "최소 학습 기간(`--min-train-years`)을 줄이거나 데이터를 더 적재하세요"
         )
     return folds
 

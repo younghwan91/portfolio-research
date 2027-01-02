@@ -1,7 +1,7 @@
 """
 정규화 데이터 스키마
 
-벤더(Sharadar/FMP/Polygon)마다 필드명이 다르므로, 팩터 정의가 벤더에 묶이지
+벤더(Sharadar·SEC 등)마다 필드명이 다르므로, 팩터 정의가 벤더에 묶이지
 않도록 표준 필드명을 정의하고 어댑터가 여기로 매핑한다.
 
 퀀트 관점:
@@ -21,7 +21,7 @@ from typing import Literal
 FieldKind = Literal["stock", "flow", "price", "ratio", "meta"]
 FieldGrid = Literal["quarterly", "daily"]
 #: 원천 테이블. `DAILY` 는 Sharadar 일별 지표(marketcap·ev) — 가격(SEP)과 따로 적재된다.
-SourceTable = Literal["SF1", "SEP", "DAILY", "SF2", "SF3", "TICKERS", "ACTIONS", "FMP", "MACRO"]
+SourceTable = Literal["SF1", "SEP", "DAILY", "SF2", "SF3", "TICKERS", "ACTIONS", "MACRO"]
 
 
 @dataclass(frozen=True)
@@ -35,8 +35,8 @@ class FieldSpec:
         name: 표준 필드명 (팩터 표현식이 참조하는 이름).
         kind: 필드 성격. `flow` 는 TTM 에서 4분기 합, `stock` 은 최신값.
         grid: 평가 그리드 (`quarterly` 또는 `daily`).
-        source: 원천 테이블 (SF1·SEP·DAILY·TICKERS·FMP 등).
-        vendor: 벤더명 → 벤더 쪽 필드명 읽기 전용 매핑 (`{"sharadar": ..., "fmp": ...}`).
+        source: 원천 테이블 (SF1·SEP·DAILY·TICKERS 등).
+        vendor: 벤더명 → 벤더 쪽 필드명 읽기 전용 매핑 (`{"sharadar": ...}`).
         desc: 사람이 읽는 설명.
     """
 
@@ -56,7 +56,6 @@ def _f(
     desc: str,
     *,
     sharadar: str | None = None,
-    fmp: str | None = None,
 ) -> FieldSpec:
     """`FieldSpec` 을 만드는 축약 생성자. 벤더 필드명이 주어진 것만 `vendor` 에 싣는다.
 
@@ -67,7 +66,6 @@ def _f(
         source: 원천 테이블.
         desc: 사람이 읽는 설명.
         sharadar: Sharadar 쪽 필드명. None 이면 매핑하지 않는다.
-        fmp: FMP 쪽 필드명. None 이면 매핑하지 않는다.
 
     Returns:
         만들어진 `FieldSpec`.
@@ -75,8 +73,6 @@ def _f(
     vendor: dict[str, str] = {}
     if sharadar:
         vendor["sharadar"] = sharadar
-    if fmp:
-        vendor["fmp"] = fmp
     return FieldSpec(
         name=name,
         kind=kind,
@@ -89,10 +85,10 @@ def _f(
 
 # --------------------------------------------------------------- 손익계산서 (flow)
 _INCOME = [
-    _f("revenue", "flow", "quarterly", "SF1", "매출액", sharadar="revenue", fmp="revenue"),
-    _f("cor", "flow", "quarterly", "SF1", "매출원가", sharadar="cor", fmp="costOfRevenue"),
-    _f("gp", "flow", "quarterly", "SF1", "매출총이익", sharadar="gp", fmp="grossProfit"),
-    _f("opex", "flow", "quarterly", "SF1", "영업비용", sharadar="opex", fmp="operatingExpenses"),
+    _f("revenue", "flow", "quarterly", "SF1", "매출액", sharadar="revenue"),
+    _f("cor", "flow", "quarterly", "SF1", "매출원가", sharadar="cor"),
+    _f("gp", "flow", "quarterly", "SF1", "매출총이익", sharadar="gp"),
+    _f("opex", "flow", "quarterly", "SF1", "영업비용", sharadar="opex"),
     _f(
         "sgna",
         "flow",
@@ -100,7 +96,6 @@ _INCOME = [
         "SF1",
         "판매관리비",
         sharadar="sgna",
-        fmp="sellingGeneralAndAdministrativeExpenses",
     ),
     _f(
         "rnd",
@@ -109,12 +104,11 @@ _INCOME = [
         "SF1",
         "연구개발비",
         sharadar="rnd",
-        fmp="researchAndDevelopmentExpenses",
     ),
-    _f("opinc", "flow", "quarterly", "SF1", "영업이익", sharadar="opinc", fmp="operatingIncome"),
-    _f("ebit", "flow", "quarterly", "SF1", "EBIT", sharadar="ebit", fmp="operatingIncome"),
-    _f("ebitda", "flow", "quarterly", "SF1", "EBITDA", sharadar="ebitda", fmp="ebitda"),
-    _f("intexp", "flow", "quarterly", "SF1", "이자비용", sharadar="intexp", fmp="interestExpense"),
+    _f("opinc", "flow", "quarterly", "SF1", "영업이익", sharadar="opinc"),
+    _f("ebit", "flow", "quarterly", "SF1", "EBIT", sharadar="ebit"),
+    _f("ebitda", "flow", "quarterly", "SF1", "EBITDA", sharadar="ebitda"),
+    _f("intexp", "flow", "quarterly", "SF1", "이자비용", sharadar="intexp"),
     _f(
         "taxexp",
         "flow",
@@ -122,10 +116,9 @@ _INCOME = [
         "SF1",
         "법인세비용",
         sharadar="taxexp",
-        fmp="incomeTaxExpense",
     ),
-    _f("netinc", "flow", "quarterly", "SF1", "당기순이익", sharadar="netinc", fmp="netIncome"),
-    _f("epsdil", "flow", "quarterly", "SF1", "희석주당순이익", sharadar="epsdil", fmp="epsdiluted"),
+    _f("netinc", "flow", "quarterly", "SF1", "당기순이익", sharadar="netinc"),
+    _f("epsdil", "flow", "quarterly", "SF1", "희석주당순이익", sharadar="epsdil"),
     _f(
         "depamor",
         "flow",
@@ -133,7 +126,6 @@ _INCOME = [
         "SF1",
         "감가상각비",
         sharadar="depamor",
-        fmp="depreciationAndAmortization",
     ),
     _f(
         "sbcomp",
@@ -142,13 +134,12 @@ _INCOME = [
         "SF1",
         "주식보상비용",
         sharadar="sbcomp",
-        fmp="stockBasedCompensation",
     ),
 ]
 
 # ------------------------------------------------------------- 재무상태표 (stock)
 _BALANCE = [
-    _f("assets", "stock", "quarterly", "SF1", "총자산", sharadar="assets", fmp="totalAssets"),
+    _f("assets", "stock", "quarterly", "SF1", "총자산", sharadar="assets"),
     _f(
         "assetsc",
         "stock",
@@ -156,7 +147,6 @@ _BALANCE = [
         "SF1",
         "유동자산",
         sharadar="assetsc",
-        fmp="totalCurrentAssets",
     ),
     _f(
         "assetsnc",
@@ -165,7 +155,6 @@ _BALANCE = [
         "SF1",
         "비유동자산",
         sharadar="assetsnc",
-        fmp="totalNonCurrentAssets",
     ),
     _f(
         "liabilities",
@@ -174,7 +163,6 @@ _BALANCE = [
         "SF1",
         "총부채",
         sharadar="liabilities",
-        fmp="totalLiabilities",
     ),
     _f(
         "liabilitiesc",
@@ -183,7 +171,6 @@ _BALANCE = [
         "SF1",
         "유동부채",
         sharadar="liabilitiesc",
-        fmp="totalCurrentLiabilities",
     ),
     _f(
         "equity",
@@ -192,11 +179,10 @@ _BALANCE = [
         "SF1",
         "자기자본",
         sharadar="equity",
-        fmp="totalStockholdersEquity",
     ),
-    _f("debt", "stock", "quarterly", "SF1", "총차입금", sharadar="debtusd", fmp="totalDebt"),
-    _f("debtc", "stock", "quarterly", "SF1", "단기차입금", sharadar="debtc", fmp="shortTermDebt"),
-    _f("debtnc", "stock", "quarterly", "SF1", "장기차입금", sharadar="debtnc", fmp="longTermDebt"),
+    _f("debt", "stock", "quarterly", "SF1", "총차입금", sharadar="debtusd"),
+    _f("debtc", "stock", "quarterly", "SF1", "단기차입금", sharadar="debtc"),
+    _f("debtnc", "stock", "quarterly", "SF1", "장기차입금", sharadar="debtnc"),
     _f(
         "cashneq",
         "stock",
@@ -204,9 +190,8 @@ _BALANCE = [
         "SF1",
         "현금성자산",
         sharadar="cashnequsd",
-        fmp="cashAndCashEquivalents",
     ),
-    _f("inventory", "stock", "quarterly", "SF1", "재고자산", sharadar="inventory", fmp="inventory"),
+    _f("inventory", "stock", "quarterly", "SF1", "재고자산", sharadar="inventory"),
     _f(
         "receivables",
         "stock",
@@ -214,7 +199,6 @@ _BALANCE = [
         "SF1",
         "매출채권",
         sharadar="receivables",
-        fmp="netReceivables",
     ),
     _f(
         "intangibles",
@@ -223,7 +207,6 @@ _BALANCE = [
         "SF1",
         "무형자산",
         sharadar="intangibles",
-        fmp="goodwillAndIntangibleAssets",
     ),
     _f("tangibles", "stock", "quarterly", "SF1", "유형자산", sharadar="tangibles"),
     _f("invcap", "stock", "quarterly", "SF1", "투하자본", sharadar="invcap"),
@@ -260,7 +243,6 @@ _BALANCE = [
         "SF1",
         "이익잉여금",
         sharadar="retearn",
-        fmp="retainedEarnings",
     ),
     _f("workingcapital", "stock", "quarterly", "SF1", "운전자본", sharadar="workingcapital"),
     _f("sharesbas", "stock", "quarterly", "SF1", "발행주식수", sharadar="sharesbas"),
@@ -276,7 +258,6 @@ _CASHFLOW = [
         "SF1",
         "영업활동현금흐름",
         sharadar="ncfo",
-        fmp="netCashProvidedByOperatingActivities",
     ),
     _f(
         "capex",
@@ -285,9 +266,8 @@ _CASHFLOW = [
         "SF1",
         "자본적지출",
         sharadar="capex",
-        fmp="capitalExpenditure",
     ),
-    _f("fcf", "flow", "quarterly", "SF1", "잉여현금흐름", sharadar="fcf", fmp="freeCashFlow"),
+    _f("fcf", "flow", "quarterly", "SF1", "잉여현금흐름", sharadar="fcf"),
     _f(
         "ncfdiv",
         "flow",
@@ -295,7 +275,6 @@ _CASHFLOW = [
         "SF1",
         "배당지급 (유출이라 음수)",
         sharadar="ncfdiv",
-        fmp="dividendsPaid",
     ),
     _f(
         "ncfcommon",
@@ -304,7 +283,6 @@ _CASHFLOW = [
         "SF1",
         "자사주매입 순액 (유출이라 음수)",
         sharadar="ncfcommon",
-        fmp="commonStockRepurchased",
     ),
     _f("ncfdebt", "flow", "quarterly", "SF1", "차입금 순증감", sharadar="ncfdebt"),
     _f("dps", "flow", "quarterly", "SF1", "주당배당금", sharadar="dps"),
@@ -312,19 +290,19 @@ _CASHFLOW = [
 
 # ---------------------------------------------------------------- 가격 (daily)
 _PRICE = [
-    _f("close", "price", "daily", "SEP", "수정 종가", sharadar="closeadj", fmp="adjClose"),
-    _f("closeunadj", "price", "daily", "SEP", "수정 전 종가", sharadar="closeunadj", fmp="close"),
-    _f("open", "price", "daily", "SEP", "시가", sharadar="open", fmp="open"),
-    _f("high", "price", "daily", "SEP", "고가", sharadar="high", fmp="high"),
-    _f("low", "price", "daily", "SEP", "저가", sharadar="low", fmp="low"),
-    _f("volume", "price", "daily", "SEP", "거래량", sharadar="volume", fmp="volume"),
+    _f("close", "price", "daily", "SEP", "수정 종가", sharadar="closeadj"),
+    _f("closeunadj", "price", "daily", "SEP", "수정 전 종가", sharadar="closeunadj"),
+    _f("open", "price", "daily", "SEP", "시가", sharadar="open"),
+    _f("high", "price", "daily", "SEP", "고가", sharadar="high"),
+    _f("low", "price", "daily", "SEP", "저가", sharadar="low"),
+    _f("volume", "price", "daily", "SEP", "거래량", sharadar="volume"),
     # mcap·ev 의 원천은 SEP 가 아니라 DAILY 다 (`SharadarProvider.daily_metrics`, 백만 달러 →
     # 달러 환산). DAILY 를 적재하지 않으면 이 두 필드만 통째로 빈다 (리뷰 SC-4).
     # 팩터 `requires`·전략 `subscribed` 는 구독 단위라 이를 "SEP" 로 묶어 두고 (바꾸면 SF1·SEP
     # 만 적은 설정에서 mcap 팩터가 빠져 게시 수치가 움직인다), DAILY 미적재는 스토어를 보는
     # `PITStore.build_context` 가 `MissingDataError` 로 잡는다 (이슈 #120).
-    _f("mcap", "price", "daily", "DAILY", "시가총액 (일별)", sharadar="marketcap", fmp="marketCap"),
-    _f("ev", "price", "daily", "DAILY", "기업가치", sharadar="ev", fmp="enterpriseValue"),
+    _f("mcap", "price", "daily", "DAILY", "시가총액 (일별)", sharadar="marketcap"),
+    _f("ev", "price", "daily", "DAILY", "기업가치", sharadar="ev"),
     _f("dividends", "price", "daily", "SEP", "배당락 배당금", sharadar="dividends"),
 ]
 
@@ -333,20 +311,6 @@ _FLOW_PROXY = [
     _f("inst_shares", "stock", "quarterly", "SF3", "13F 기관 보유 주식수 합계"),
     _f("inst_holders", "stock", "quarterly", "SF3", "13F 보고 기관 수"),
     _f("insider_net_shares", "flow", "quarterly", "SF2", "내부자 순매수 주식수 (Form 4)"),
-    _f("short_interest", "stock", "daily", "FMP", "공매도 잔고 주식수"),
-]
-
-# ------------------------------------------------- 애널리스트 추정치 (FMP 전용)
-_ESTIMATES = [
-    _f(
-        "eps_growth_fwd",
-        "ratio",
-        "quarterly",
-        "FMP",
-        "선행 EPS 성장률 (컨센서스)",
-        fmp="estimatedEpsGrowth",
-    ),
-    _f("eps_est_fwd", "ratio", "quarterly", "FMP", "선행 EPS 컨센서스", fmp="estimatedEpsAvg"),
 ]
 
 _META = [
@@ -425,7 +389,7 @@ def _index_fields(specs: Iterable[FieldSpec]) -> dict[str, FieldSpec]:
 
 
 FIELDS: dict[str, FieldSpec] = _index_fields(
-    (*_INCOME, *_BALANCE, *_CASHFLOW, *_PRICE, *_FLOW_PROXY, *_ESTIMATES, *_META)
+    (*_INCOME, *_BALANCE, *_CASHFLOW, *_PRICE, *_FLOW_PROXY, *_META)
 )
 
 

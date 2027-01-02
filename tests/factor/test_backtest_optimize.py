@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -176,7 +178,7 @@ class TestWalkForward:
         assert len(folds) >= 5
         for f in folds:
             assert (f.test_start - f.train_end).days >= 21
-        for prev, nxt in zip(folds, folds[1:]):
+        for prev, nxt in pairwise(folds):
             assert nxt.test_start >= prev.test_end
 
     def test_walk_forward_recovers_true_parameter(self) -> None:

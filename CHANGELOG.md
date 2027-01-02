@@ -7,6 +7,177 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — 데이터 무결성 (2026-12-24 리뷰)
+
+- **SEC 시총**: 분할 뒤 다음 공시까지 시총이 분할 비율만큼 틀렸다(10:1 이면 1/10). 주식수 기준일 뒤의 분할을 곱한다.
+- **SEC 분기 값**: 누적 차감에 같은 태그끼리만 쓴다. 총매출에서 세후 매출을 빼 4분기 매출이 두 배가 될 수 있었다.
+  이 두 건은 `--provider sec` 로 만든 스토어를 다시 적재해야 반영된다.
+- **가격 증분 적재**: 재조정 계수를 정할 수 없는데 새 날짜를 이어 붙이는 종목은 넣지 않고 매번 알린다. 옛 구현은
+  넣으면서 증거를 덮어 다음 적재부터 조용했다. 저가주는 소수 셋째 자리 반올림을 감안해 판정한다. 여러 청크로 나뉜
+  전체 재적재에서 계수를 두 번 곱하던 것도 막는다.
+- 다른 회사에 재사용된 티커(`permaticker` 변경), 읽지 못한 DAILY 시총, 100일 넘게 갱신되지 않은 지수 편입 이력을
+  경고한다.
+- 위험·수익 그림의 팩터 전략 점을 공개 수익률 파일에서 계산한다. 초소형주(방어 ON) 점이 −16.42% / −96.2% 로 적혀
+  있었는데 파일의 값은 −12.8% / −99.2% 다. README 성과 표도 파일과 대조하는 테스트를 넣었다.
+
+### Performance (2026-12-25 리뷰)
+
+- 백테스트의 리밸런싱마다 그날까지의 수익률 이력 전체를 복사하던 것과 팩터 중립화가 날짜마다 pandas 프레임을
+  만들던 것을 없앴다. 백테스트 결과는 일곱 비중 방식 모두에서 바이트 단위로 같다.
+
+### Fixed — 첫 사용 (2026-12-25 리뷰)
+
+- **가이드의 첫 적재 명령(TICKERS 벌크 CSV)이 죽던 것**을 고쳤다. 벤더의 `permaticker` 는 숫자인데 테스트 데이터만
+  문자열이었다.
+- 데이터 부족·쓰기 권한·깨진 스토어·팩터 이름 오타·모르는 비중 스킴과 주기는 트레이스백 대신 한 줄로 알린다.
+- `holdings --current` 의 계획이 비중을 줄이거나 늘릴 종목을 `유지` 로 적던 것을 `축소`·`확대` 로 적는다.
+
+### Removed·Changed (2026-12-25 리뷰 — 중복·죽은 코드)
+
+- `scripts/factor_lab.py --tickers-file` 이 쉼표로 나눈 파일에서 종목 대부분을 조용히 버리던 것을 고쳤다(CLI 와 같은
+  읽기). 열 `turnover` 는 `rank_change` 로 이름을 바꿨다 — `validate` 의 회전율과 다른 값이다.
+- `scripts/run_backtests.sh` 가 저장소의 `configs/` 를 기본으로 쓴다(예전: `~/data/configs` 사본).
+- TUI "데이터 상태" 가 생존편향 경고를 보여 준다. `ingest --provider sec --tables ""` 는 전부 적재하지 않고 멈춘다.
+- 데모의 `oos_returns.csv` 는 내용이 JSON 이라 `oos_returns.json` 으로 바꿨다.
+- 쓰는 곳이 없는 `weights_for_regime`·`FactorRegistry.available`·`scripts/update_readme_performance.py` 를 지웠다.
+  `current_holdings` 는 `config` 를 반드시 받는다.
+
+### Packaging (2026-12-25 리뷰)
+
+- **pandas 3 에서 기본 유니버스(시점 기준 S&P 500)를 만들 때 죽던 것**을 고쳤다(`assignment destination is
+  read-only`). 새로 설치하면 pandas 3 이 깔리는데 CI 는 잠긴 2.3 으로만 돌아 드러나지 않았다.
+- `pandas` 하한을 2.2.0 으로 올렸다. 2.0·2.1 은 설치되지만 `opt-factor demo` 부터 `Invalid frequency: QE` 로 죽었다.
+  CI 가 PR 마다 하한 버전으로, 머지 뒤와 매주 최신 버전으로 전체 테스트를 돈다.
+- wheel 에 `py.typed` 를 넣어 패키지를 import 하는 쪽에서도 타입 힌트가 쓰인다. sdist 에서 단독으로 돌지 않는 테스트와
+  내부 문서를 뺐다.
+
+### Docs (2026-12-24 리뷰)
+
+- 적재 안내대로 하면 생존편향 스토어가 만들어지고 `optimize` 가 SPY·`sp500` 이 없어 멈추던 것을 고쳤다
+  (`--universe store`, `sp500` 테이블, `ensure_benchmark.py`). 기본 유니버스 키 `index_membership` 을 설정 표에
+  넣고, 채택된 전략이 있는 것처럼 읽히던 문장과 끝난 일을 다음 할 일로 적은 ROADMAP 을 고쳤다.
+- 문서의 `opt-factor` 명령이 실제 옵션과 맞는지, 설정 표에 빠진 키가 없는지 테스트가 본다.
+
+### Security (2026-12-24 리뷰)
+
+- `opt-portfolio` 와 README 가 아직 등록되지 않은 PyPI 이름(`portfolio-research[vaa]`) 대신 저장소에서 설치하게
+  안내한다. 첫 릴리스(#99) 전에 누가 그 이름을 선점하면 안내를 따른 사용자가 남의 코드를 실행한다.
+- 릴리스 워크플로는 `main` 에 있는 커밋의 태그만 올린다. twine 버전을 고정했다.
+- dependabot PR 은 `develop` 으로 오고, 나온 지 7일 지난 버전만 받는다.
+- 커밋 신원 검사가 범위 오류를 삼키고 0개를 본 채 통과하던 것을 고쳤다.
+- 응답 헤더가 깨졌을 때 `urllib3` 경고에 API 키가 남던 것을 가린다.
+
+### Added — 절대 규칙을 고정하는 테스트 (2026-12-24 변이 검사)
+
+- 폴드 팩터 선택의 학습 끝, 레짐 IC 지연, 공식 경로의 비용·타이밍·유니버스, CLI 가 넘기는 옵션을 망가뜨려도
+  통과하던 자리에 테스트를 넣었다(`tests/factor/test_absolute_rules.py`). 방어 장치를 끈 공개 설정 17개에
+  이유(`_note`)를 적고, 이유 없는 설정이 들어오면 실패한다.
+- xfail 은 엄격 모드다 — 결함이 고쳐지면 실패로 알린다.
+
+### Fixed — 조용히 끝나던 실패 (2026-12-24 리뷰)
+
+- **`ingest --provider sec`**: 생존편향 표시를 첫 행보다 먼저 남긴다. 옛 구현은 중간에 죽으면 표시 없는 편향
+  스토어를 남기고 재실행도 거부했다. 429·5xx·연결 실패는 최대 5회 재시도한다. 차단 페이지를
+  `company_tickers.json` 으로 저장하지 않는다.
+- **`ingest`**: 요청한 티커 중 행이 하나도 오지 않은 수와 예시를 알린다. CSV 에 하나도 없으면 실패한다.
+- **벤치마크가 종목 가격보다 5거래일 넘게 일찍 끝나면 멈춘다**(`BENCHMARK_MAX_LAG_DAYS`,
+  `scripts/ensure_benchmark.py` 도). 옛 구현은 경고 없이 마지막 판정을 계속 썼다.
+- **`--out` 디렉터리는 계산 전에 확인하고** 산출물은 임시 파일로 쓴 뒤 바꾼다. `backtest --out` 은 받기만 하고
+  무시하던 옵션이었다 — 이제 통계 JSON 을 쓴다.
+- **`holdings --current`**: 티커를 대문자로 맞추고 중복·빈 비중을 거부한다. 소문자 티커는 전량 매도 후 재매수
+  계획(회전율 100%)이 됐다. 후보에 없는 보유 종목은 경고한다.
+- **`scripts/run_backtests.sh`** 는 실패한 작업이나 모르는 `JOBS` 이름이 있으면 1 로 끝난다.
+- 없는 설정·CSV 파일과 잘못된 날짜는 한 줄 메시지로 알리고, 빈 스토어 파일을 만들지 않는다.
+
+### Fixed — 살 수 없는 종목이 점수를 바꾸던 문제 외 (2026-12-24 리뷰)
+
+- **팩터 횡단면(윈저·중립화·순위·IC)을 그날 유니버스 안에서만 계산한다**(`FactorPipeline.eligible`). 옛 구현은
+  패널에 실린 전 종목으로 순위를 매긴 뒤 선정 때만 유니버스를 걸었다. 팩터가 둘 이상이면 나중에 지수에
+  들어올 종목이 지금 구성종목의 합성 점수를 바꿨다 — 구성을 통한 look-ahead 다. "후보를 좁혀도 결과가 같다"
+  는 아래 항목의 설명도 이제야 점수까지 성립한다. **모든 다중 팩터 설정의 수치가 바뀌며, 게시 수치는 수정 전
+  값이고 다시 재지 않았다.**
+- **벤치마크(SPY)는 종목으로 담기지 않는다.** 지수 조건도 시총 밴드도 없는 설정에서 필터를 통과했다.
+- **팩터 선택과 레짐 가중의 최소 관측을 유효 IC 수로 센다.** 그리드 행 수로 세어 IC 가 한 달뿐인 팩터가
+  60 달짜리를 이겼다. 히스토리 부족(`unknown`) 구간은 레짐으로 치지 않고 1/N 을 쓴다.
+- **뒤 분기보다 늦게 공시된 분기는 뺀다**(경고). `ttm`·`yoy` 가 전제하던 공시 순서를 스토어가 보장한다. 지금
+  Sharadar 스토어에는 그런 행이 없어(655,108 행 중 0) 결과가 같다.
+
+### Fixed — 타이밍 오버레이가 종목 신호와 같은 날 체결한다 (#145)
+
+- **노출 전환을 판정 다음 날 종가에 체결한다**(`engine.EXPOSURE_LAG_DAYS = 2` — t 판정, t+1 체결, t+2 수익).
+  옛 시프트 1 은 판정한 그날 종가에 거래한 셈이라 종목 신호보다 하루 빨랐다(낙관 쪽, #100 리뷰 M4). 타이밍을
+  켠 모든 설정의 수치가 바뀐다. 게시된 E안 수치는 이 수정 전 값이고 다시 재지 않았다.
+- **전환·리밸런싱 비용과 회전율은 체결일(t+1)의 체결 후 노출로 잰다.** 첫 편입일에 전환이 겹쳐도 사지 않은
+  포트폴리오에 비용을 물지 않고, 구간 마지막 날에 체결한 전환도 비용을 문다.
+
+### Changed — 시점 기준 지수 편입이 기본 유니버스 (#145)
+
+- **`universe.index_membership` 기본값이 `"sp500"` 이다.** 그날 실제 S&P 500 구성종목만 후보다. 분기
+  스냅샷 사이는 편입·편출 이벤트로 굴리고(스냅샷 114개 전부에서 어긋남 0), 첫 스냅샷 이전은 이벤트를
+  거꾸로 되돌린다. 이력이 없으면 `MissingDataError` 로 멈춘다. 옛 "한 번이라도 편입" 은
+  `"sp500_ever"` 로만 고를 수 있고 쓸 때마다 경고한다. 시총 밴드 설정은 `index_membership: null` 을 명시한다.
+- **`--tickers-file` 없이 돌리면 후보를 스토어에서 유도한다** — 유니버스 조건(지수·시총·주가)을 하루라도
+  만족한 보통주. 손실 없는 상위집합이라 결과를 바꾸지 않고 패널만 줄인다. 옛 고정 목록(`universe_quantus.txt`
+  등)은 이 상위집합보다 작았다(밴드에 잠깐 든 보통주 9,913개 중 3,063개 누락). `--tickers-file` 을 쓰면 경고한다.
+- 임시 스크립트 `scripts/pit_sp500_sensitivity.py` 는 지웠다. 같은 E안을 엔진 옵션으로 재면 Sharpe
+  0.347 · DSR 0.234 다(스크립트 0.327 — 차이는 스냅샷 사이 이벤트 반영과 1998년 이전 처리).
+
+### Fixed — 구 VAA OU 예측의 두 결함 (3-K)
+
+- **시뮬레이션이 지평을 끝까지 걷는다.** `OUForecaster.simulate`·`simulate_momentum_ou` 가
+  `range(1, forecast_days)` 로 21일 지평을 20걸음만 걸었고, 예측 프레임은 현재값 열을 첫 미래 영업일로
+  라벨했다. 이제 0열(현재) + 지평 걸음이고, 예측 프레임은 미래 열만 싣는다. `simulate(..., return_paths=True)`
+  의 경로는 열이 하나 늘어 `(시뮬레이션 수, 지평 + 1)` 이다.
+- **μ 를 클립 전 기울기로 계산한다.** 0.999 로 클립한 기울기와 클립 전 절편을 섞어 μ = 1000×절편이
+  됐다(0..99 추세의 회귀 목표가 1000). 클립 전 기울기가 `SLOPE_MAX` 이상(단위근 근처)이면 표본 평균을 쓴다.
+  `calibrate` 결과에 `raw_slope` 가 더해졌다.
+- 구 VAA 의 OU 전략(1·3·6개월 예측) 선택 결과가 바뀔 수 있다(2026-12-20 사용자 결정). 현 동작을 고정하던
+  테스트는 지우지 않고 고친 기대값과 이유를 주석으로 남겼다. CHANGELOG 의 Known issues 항목은 지웠다.
+
+### Removed — 고아 FMP 어댑터 (원장 D-1)
+
+- **`factor/data/fmp.py` 를 지웠다**(2026-12-20 결정). 어떤 `ingest` 경로에도 연결되지 않은 모듈이었고,
+  Sharadar 밖 보조 데이터라는 목적은 무료 SEC 제공자(`factor/data/sec.py`)가 대신한다. 그것만 쓰던 것도
+  함께 지웠다: `estimates` 테이블·`PITStore.upsert_estimates`, 스키마의 `FMP` 원천과 `fmp` 벤더 매핑,
+  `short_interest`·`eps_growth_fwd`·`eps_est_fwd` 필드, `PEG_FWD`·`SHORT_INT_CHG`·`INST_SHORT_COMBO`
+  팩터(155 → 152개 — 데이터가 없어 한 번도 활성화된 적이 없어 IC 스캔 시도 수는 그대로다),
+  `Settings.fmp_api_key`. 원장의 blocked 8행(D-1, FMP-4~8, PV-5·SC-2, SC-3)은 삭제로 닫혔다.
+  기존 스토어의 `estimates` 테이블·`prices.short_interest` 컬럼은 남아 있어도 무시된다.
+
+### Changed — 구 VAA 의존성을 선택 extra `vaa` 로 (#99)
+
+- **기본 설치가 가벼워졌다.** 구 VAA 만 쓰는 `yfinance`·`matplotlib`·`python-dateutil` 을
+  `portfolio-research[vaa]` 로 옮겼다. 팩터 엔진(`opt-factor`)·TAA 는 extra 없이 돈다.
+- `opt-portfolio` 는 extra 가 없으면 트레이스백 대신 `install portfolio-research[vaa]` 안내를 내고 코드 1 로
+  끝난다(`ui.entry`). `make install`·CI 의 typecheck·test 잡은 `--extra vaa` 로 레거시 경로를 계속 시험하고,
+  `scripts/check_wheel.sh` 는 기본 설치(안내 확인)와 `[vaa]` 설치(메뉴 기동)를 둘 다 본다.
+
+### Changed — TAA PBO 를 초과수익 Sharpe 순위로 (#120)
+
+- **TAA PBO 도 Sharpe·DSR 과 같은 초과수익(월 rf/12) 순위로 잰다**(`taa.evaluate.taa_pbo`, 2026-12-20
+  결정). 원수익률 순위는 변동성이 다른 구성 사이에서 IS 최적을 바꿔 실제 선택 규칙이 아닌 것을 쟀다.
+  게시값 0.897 → **0.778**(BAA 6개 0.897 → 0.877). 0.5 관문 위라 "채택 0개" 결론은 그대로다.
+
+### Changed — E안 재측정: 관문 탈락 (#100)
+
+- **E안을 감사 수정 후 다시 쟀고, 관문을 넘지 못한다.** 고정 목록(`universe_sp500_ever.txt`)으로 재면
+  CAGR 19.56% · Sharpe 0.881 · DSR 0.968 이다. 하지만 그 목록은 S&P 500 에 한 번이라도 든 종목 전부라
+  미래 편입 정보다(보유의 32% 만 그날 구성종목이었다). 시점 기준 편입으로 재면 CAGR 8.84% · Sharpe 0.327 ·
+  DSR 0.206 으로 SPY 에 진다. README 표제·그림을 이 값으로 바꿨고, 튜닝은 하지 않았다.
+  재현은 당시 `scripts/pit_sp500_sensitivity.py`(#145 에서 엔진 옵션으로 대체), 산출물은 `results/remeasure-2026-12/` 에 있다.
+- `results/oos/oos_lean_timed_{train5,slip50}.json` 을 재측정 실행으로 바꿨다. 전략 탐색 PBO 는 0.283 이고,
+  감사 전 산출물과 섞여 판정 불가로 표기한다. `strategy_search_cost.py` 는 관문 상수를 공유하고
+  초과수익 순위 PBO(0.313)도 출력한다. `make_readme_charts.py` 는 저장소 `results/` 를 먼저 읽는다.
+- EN-3 · CM-4 는 측정한 뒤 wontfix 로 정했다(원장 참고).
+
+### Changed — PyPI 배포 준비 (#99)
+
+- **배포 이름을 `portfolio-research` 로(결정 D2).** import 경로 `opt_portfolio` 와 콘솔 스크립트
+  (`opt-factor`·`opt-factor-tui`·`opt-portfolio`)는 그대로다. 작성자·프로젝트 URL 의 자리표시자를 실제 값으로.
+- **`release.yml` 이 trusted publishing(OIDC)으로 올린다.** 태그 → 빌드·검사 → TestPyPI → TestPyPI 에서
+  설치 확인 → PyPI → 깨끗한 러너에서 `uvx --from portfolio-research opt-factor --help` → GitHub Release.
+  `id-token: write` 는 두 publish 잡에만 있다. 아직 아무것도 배포하지 않았다.
+
 ### Fixed — 원장 밖 후속 (#120)
 
 - **DAILY(mcap·ev) 미적재를 조립 단계에서 잡는다(SC-4 잔여).** 팩터 `requires` 는 mcap 을 "SEP" 로
@@ -96,7 +267,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matplotlib·구 VAA 를 싣지 않는다(B-10). 레거시 캐시는 수정주가를 티커 단위로 통째 교체하고 이어 붙은
   캐시를 감지해 다시 받으며, 저장·다운로드 실패나 빠진 티커는 예외다(A 1-16·A 1-17·A 3-4). VAA 백테스트의
   날짜 라벨 밀림을 고치고 CAGR 을 실제 구간으로 잰다(A 1-15). 성과 보고서 Sharpe 는 월 12회로 연율화한다.
-  `run.py` 는 패키지 이름으로 import 한다. OU 결함 두 건(아래 Known issues)은 그대로다.
+  `run.py` 는 패키지 이름으로 import 한다. OU 결함 두 건은 이때 그대로 뒀다(2026-12-20 '구 VAA OU 예측의 두 결함' 에서 수정).
 - **저장소 위생(#103).** Dependabot 자동 머지를 `github.actor` 가 아니라 PR 작성자와 같은 저장소 출처로
   거르고, CodeQL 기본 토큰을 읽기 전용으로 낮췄다. `.gitignore` 가 DuckDB WAL·parquet·sqlite·`*.pem`·
   `credentials*.json` 을 막는다. `00-overview.md` §9 트리와 `guide.md` 의 `make typecheck` 범위를 현재
@@ -211,13 +382,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   98~100%, 전체 58% → 65%. 네트워크 없이 돈다.
 - 클래스 범위 pytest 픽스처를 classmethod 로 — pytest 10 에서 제거되는 형태였다.
 - CI 매트릭스에 Python 3.13 추가. pre-commit ruff 핀 v0.16.2 → v0.16.9.
-
-### Known issues (미수정, 테스트는 현 동작을 고정)
-
-- `ou_process.py` 두 시뮬레이션의 `range(1, forecast_days)` 는 21일 지평을
-  20걸음만 걷고, `future_dates` 는 현재값 열을 첫 미래 영업일로 라벨한다.
-- `OUForecaster.calibrate` 의 μ 가 0.999 로 클립된 slope 로 계산되어 추세
-  시계열에서 회귀 목표가 비현실적으로 커진다.
 
 ## [3.1.0] - 2026-08-16
 

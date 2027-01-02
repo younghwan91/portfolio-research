@@ -15,6 +15,7 @@ import pytest
 from opt_portfolio.factor.dsl.context import MissingDataError, PanelContext
 from opt_portfolio.factor.dsl.expr import F, GridError
 from opt_portfolio.factor.dsl.registry import REGISTRY
+from opt_portfolio.factor.pipeline import StrategyConfig
 
 TICKERS = ["AAA", "BBB"]
 
@@ -37,7 +38,7 @@ def ctx() -> PanelContext:
         ),
         "assets": pd.DataFrame({"AAA": [1000.0] * 8, "BBB": [2000.0] * 8}, index=periods),
     }
-    availability = pd.DataFrame({t: datekeys for t in TICKERS}, index=periods)
+    availability = pd.DataFrame(dict.fromkeys(TICKERS, datekeys), index=periods)
 
     calendar = pd.date_range("2020-01-01", "2022-06-30", freq="B")
     rng = np.random.default_rng(42)
@@ -185,11 +186,11 @@ class TestRegistry:
     def test_unsubscribed_datasets_disable_factors(self) -> None:
         import opt_portfolio.factor.library  # noqa: F401
 
-        sharadar_only = REGISTRY.available({"SF1", "SEP", "SF2", "SF3"})
-        names = {s.name for s in sharadar_only}
-        assert "PER" in names
-        assert "PEG_FWD" not in names, "FMP 미구독인데 forward PEG 가 활성화됨"
-        assert "SHORT_INT_CHG" not in names
+        pair = ("PER", "INST_HOLD_CHG")
+        with_13f = StrategyConfig(factors=pair, subscribed=("SF1", "SEP", "SF3"))
+        without = StrategyConfig(factors=pair, subscribed=("SF1", "SEP"))
+        assert [f.name for f in with_13f.resolved_factors()] == ["PER", "INST_HOLD_CHG"]
+        assert [f.name for f in without.resolved_factors()] == ["PER"], "13F 미구독인데 켜졌다"
 
     def test_accruals_direction_is_negative(self) -> None:
         import opt_portfolio.factor.library  # noqa: F401

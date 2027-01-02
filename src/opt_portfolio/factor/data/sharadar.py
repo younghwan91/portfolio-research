@@ -20,7 +20,7 @@ marketcap/ev 는 백만 달러 단위 (달러로 환산).
 환경변수: SHARADAR_API_KEY (직판) / NASDAQ_DATA_LINK_API_KEY (폴백).
 `settings.Settings.from_env()` 가 읽는다.
 요청 한도·타임아웃·재시도 횟수는 `factor/data/limits.py`. 예외(`TransientAPIError`·
-`APIHTTPError`·`TruncatedDataError` 등)는 FMP 어댑터와 함께 쓰도록
+`APIHTTPError`·`TruncatedDataError` 등)는 다른 어댑터도 함께 쓰도록
 `factor/data/provider.py` 에 있고, 예전 import 경로를 위해 이 모듈에서도 같은 이름으로 보인다.
 """
 
@@ -29,37 +29,32 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
-from tenacity import (
-    before_sleep_log,
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-)
 
+# HTTP 규칙은 `_http.py` 로 옮겼다. 예전 경로(`sharadar._default_get_json`)를 쓰는
+# 스크립트·테스트를 위해 이 이름으로도 보인다
+from opt_portfolio.factor.data._http import _cap_urllib3_logging as _cap_urllib3_logging
+from opt_portfolio.factor.data._http import _default_get_json as _default_get_json
+from opt_portfolio.factor.data._http import _transient_retry
 from opt_portfolio.factor.data.limits import (
-    HTTP_TIMEOUT_S,
     MAX_NDL_PAGES_PER_QUERY,
     MAX_PAGES_PER_QUERY,
     MAX_TICKERS_PER_REQUEST,
     NDL_TICKER_PARAM_MAX_CHARS,
-    RETRY_BACKOFF_MAX_S,
-    RETRY_BACKOFF_MULTIPLIER,
-    RETRY_MAX_ATTEMPTS,
     SHARADAR_PAGE_LIMIT,
 )
+from opt_portfolio.factor.data.provider import APIHTTPError as APIHTTPError  # 재수출
+from opt_portfolio.factor.data.provider import APIRequestError as APIRequestError  # 재수출
 from opt_portfolio.factor.data.provider import (
-    APIHTTPError,
-    APIRequestError,
     PitViolationTally,
-    TransientAPIError,
     TruncatedDataError,
     drop_pit_violations,
     normalize_columns,
     validate_pit_frame,
 )
+from opt_portfolio.factor.data.provider import TransientAPIError as TransientAPIError  # 재수출
 from opt_portfolio.factor.data.schema import DEFAULT_DIMENSION, FILING_LAG_13F_DAYS
 from opt_portfolio.settings import Settings
 
@@ -266,7 +261,7 @@ class SharadarProvider:
     def __init__(
         self,
         api_key: str | None = None,
-        get_json: Callable[[str, dict], dict] | None = None,
+        get_json: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
         page_size: int = SHARADAR_PAGE_LIMIT,
         api: str = "direct",
         chunk_size: int | None = None,
@@ -370,10 +365,7 @@ class SharadarProvider:
             params["lastupdated.gte"] = since
         for chunk in self._paginate("DAILY", params, tickers):
             frame = normalize_columns(chunk, "sharadar")
-            for col in ("mcap", "ev"):
-                if col in frame.columns:
-                    frame[col] = pd.to_numeric(frame[col], errors="coerce") * 1e6
-            yield frame
+            yield _millions_to_dollars(frame)
 
     def institutions(
         self, since: str | None = None, tickers: list[str] | None = None
@@ -502,10 +494,7 @@ class SharadarProvider:
         if not frames:
             return pd.DataFrame()
         raw = pd.concat(frames, ignore_index=True)
-        out = normalize_columns(raw, "sharadar")
-        if "isdelisted" in out.columns and "is_delisted" not in out.columns:
-            out = out.rename(columns={"isdelisted": "is_delisted"})
-        return out
+        return normalize_columns(raw, "sharadar")
 
     def accessible_tickers(self) -> list[str]:
         """이 API 키로 실제 재무 데이터가 조회되는 티커 목록.
@@ -565,14 +554,15 @@ class SharadarProvider:
             ValueError: 알 수 없는 `kind` 일 때, fundamentals 의 PIT 위반이 파일 누적 1% 를
                 넘을 때.
         """
+        if kind == "insiders":  # 청크별로 집계하면 부분합이 된다 — 파일 전체를 한 번에
+            yield from _load_insiders_csv(path)
+            return
         # PIT 위반 1% 판정은 청크가 아니라 파일 누적으로 한다 (리뷰 SH-11)
         tally = PitViolationTally()
         readers: dict[str, Callable[[pd.DataFrame], Iterator[pd.DataFrame]]] = {
             "fundamentals": lambda df: iter([_csv_fundamentals(df, tally=tally)]),
             "prices": lambda df: iter([normalize_columns(_drop_raw_close(df), "sharadar")]),
             "institutions": lambda df: iter([_csv_institutions(df)]),
-            # insiders 는 청크별로 내보내면 안 된다 — 아래 `_load_insiders_csv` 가 맡는다
-            "insiders": lambda df: iter([_aggregate_insiders(df)]),
             # 이벤트 테이블은 벤더 컬럼명이 이미 표준형이라 그대로 통과시킨다
             "actions": lambda df: iter([df]),
             "sp500": lambda df: iter([df]),
@@ -580,16 +570,15 @@ class SharadarProvider:
             "daily": lambda df: iter([_csv_daily(df)]),
         }
         if kind not in readers:
-            raise ValueError(f"알 수 없는 CSV 종류 '{kind}'. 지원: {sorted(readers)}")
-        if kind == "insiders":
-            yield from _load_insiders_csv(path)
-            return
+            raise ValueError(
+                f"알 수 없는 CSV 종류 '{kind}'. 지원: {sorted([*readers, 'insiders'])}"
+            )
         for chunk in _read_csv_chunks(path):
             yield from readers[kind](_restore_pit_column(chunk, kind))
 
     # ------------------------------------------------------------------ 내부
     def _paginate(
-        self, table: str, params: dict, tickers: list[str] | None = None
+        self, table: str, params: dict[str, Any], tickers: list[str] | None = None
     ) -> Iterator[pd.DataFrame]:
         """`self.api` 에 따라 직판 또는 NDL 페이지네이션으로 보낸다.
 
@@ -627,7 +616,7 @@ class SharadarProvider:
         return [tickers[i : i + size] for i in range(0, len(tickers), size)]
 
     def _paginate_direct(
-        self, table: str, params: dict, tickers: list[str] | None = None
+        self, table: str, params: dict[str, Any], tickers: list[str] | None = None
     ) -> Iterator[pd.DataFrame]:
         """티커 청크 × 날짜 전진 마칭(과거 → 최신) — 전 기간 수집을 보장한다.
 
@@ -662,7 +651,7 @@ class SharadarProvider:
                 yield frame.rename(columns=rename)
 
     def _march_forward(
-        self, url: str, params: dict, date_col: str | None, table: str = "?"
+        self, url: str, params: dict[str, Any], date_col: str | None, table: str = "?"
     ) -> Iterator[pd.DataFrame]:
         """과거 → 최신 방향 페이지네이션.
 
@@ -729,7 +718,7 @@ class SharadarProvider:
             f"티커 청크를 줄이거나 기간을 나눠 요청하세요 (대상: {params})"
         )
 
-    def _paginate_ndl(self, table: str, params: dict) -> Iterator[pd.DataFrame]:
+    def _paginate_ndl(self, table: str, params: dict[str, Any]) -> Iterator[pd.DataFrame]:
         """Nasdaq Data Link datatables — 커서 페이지네이션 (폴백 경로).
 
         Args:
@@ -777,15 +766,8 @@ class SharadarProvider:
             "누락됐습니다. 티커를 나누거나 기간을 나눠 요청하세요"
         )
 
-    @retry(
-        retry=retry_if_exception_type(TransientAPIError),
-        wait=wait_exponential(multiplier=RETRY_BACKOFF_MULTIPLIER, max=RETRY_BACKOFF_MAX_S),
-        stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
-        # 재시도가 일어났는지 로그로 남긴다 (리뷰 SH-15). 메시지에는 키 없는 예외 문자열만 실린다
-        before_sleep=before_sleep_log(logger, logging.WARNING),
-        reraise=True,
-    )
-    def _fetch(self, url: str, params: dict) -> dict | list:
+    @_transient_retry(logger)
+    def _fetch(self, url: str, params: dict[str, Any]) -> dict[str, Any] | list[Any]:
         """주입된 GET 으로 JSON 을 받는다. `TransientAPIError` 는 최대 5회 지수 백오프 재시도.
 
         Args:
@@ -795,11 +777,11 @@ class SharadarProvider:
         Returns:
             해석된 JSON 응답 (dict 또는 list).
         """
-        payload: dict | list = self._get_json(url, params)
+        payload: dict[str, Any] | list[Any] = self._get_json(url, params)
         return payload
 
 
-def _parse_direct_payload(payload: dict | list) -> pd.DataFrame:
+def _parse_direct_payload(payload: dict[str, Any] | list[Any]) -> pd.DataFrame:
     """직판 JSON 응답 → DataFrame.
 
     문서에 응답 스키마가 명시돼 있지 않아 두 관례를 모두 받는다:
@@ -821,72 +803,6 @@ def _parse_direct_payload(payload: dict | list) -> pd.DataFrame:
         names = [c["name"] if isinstance(c, dict) else c for c in columns] if columns else None
         return pd.DataFrame(payload["data"], columns=names)
     raise ValueError(f"해석할 수 없는 직판 응답 형식: {type(payload).__name__}")
-
-
-def _default_get_json(url: str, params: dict) -> dict | list:
-    """HTTP GET → JSON. 오류 메시지에 쿼리스트링(api_key)을 절대 담지 않는다.
-
-    requests 의 HTTPError·ConnectionError·Timeout 문자열은 키가 든 전체 URL 을
-    담고, CLI 는 예외를 잡지 않아 트레이스백이 터미널·Airflow 로그에 그대로
-    남는다. 그래서 `url`(쿼리 없는 기본 URL)만 남기고 `from None` 으로 원인
-    체인을 끊는다. `resp.url` 도 키를 담으므로 쓰지 않는다.
-
-    키는 여전히 쿼리스트링으로 간다 (헤더 인증을 벤더가 받는지 실측 기록이 없다, CLAUDE.md §4).
-    루트 로깅을 DEBUG 로 내리면 `urllib3` 가 요청 경로(키 포함)를 DEBUG 로 남기므로, 요청 전에
-    `urllib3` 로거를 INFO 이상으로 묶는다 (`_cap_urllib3_logging`, 리뷰 SH-12).
-
-    잘못된 URL·스킴처럼 다시 보내도 같은 결과인 요청 오류는 재시도하지 않는다
-    (`APIRequestError`). 예전에는 `RequestException` 전부를 일시 오류로 보고 5회 재시도했다.
-
-    Args:
-        url: 쿼리스트링 없는 기본 URL. 오류 메시지에는 이것만 담는다.
-        params: 쿼리 파라미터 (api_key 포함).
-
-    Returns:
-        해석된 JSON 응답 (dict 또는 list).
-
-    Raises:
-        TransientAPIError: 연결 오류·타임아웃, HTTP 429/5xx, JSON 해석 실패 (재시도 대상).
-        APIRequestError: 잘못된 URL·스킴·헤더 (재시도하지 않는다).
-        APIHTTPError: 429 를 뺀 HTTP 4xx.
-    """
-    import requests
-
-    _cap_urllib3_logging()
-    permanent = (
-        requests.exceptions.InvalidURL,
-        requests.exceptions.InvalidSchema,
-        requests.exceptions.MissingSchema,
-        requests.exceptions.InvalidHeader,
-        requests.exceptions.URLRequired,
-    )
-    try:
-        resp = requests.get(url, params=params, timeout=HTTP_TIMEOUT_S)
-    except permanent as exc:
-        raise APIRequestError(f"{type(exc).__name__}: {url}") from None
-    except requests.RequestException as exc:
-        raise TransientAPIError(f"{type(exc).__name__}: {url}") from None
-    if resp.status_code == 429 or resp.status_code >= 500:
-        raise TransientAPIError(f"HTTP {resp.status_code}: {url}")
-    if resp.status_code >= 400:
-        raise APIHTTPError(f"HTTP {resp.status_code} {resp.reason}: {url}")
-    try:
-        payload: dict | list = resp.json()
-    except ValueError:  # JSONDecodeError 포함 — 잘린 본문은 다시 받으면 된다
-        raise TransientAPIError(f"응답 JSON 해석 실패 (잘린 본문?): {url}") from None
-    return payload
-
-
-def _cap_urllib3_logging() -> None:
-    """`urllib3` 로거의 실효 레벨이 INFO 보다 낮으면 INFO 로 올린다.
-
-    `urllib3.connectionpool` 은 요청마다 쿼리스트링이 붙은 경로를 DEBUG 로 남긴다. 키가
-    쿼리스트링에 있으므로, 사용자가 루트 로깅을 DEBUG 로 내리면 키가 로그 파일·Airflow
-    로그로 샌다. 그 레코드만 막고 INFO 이상(경고·오류)은 그대로 둔다.
-    """
-    urllib3_logger = logging.getLogger("urllib3")
-    if urllib3_logger.getEffectiveLevel() < logging.INFO:
-        urllib3_logger.setLevel(logging.INFO)
 
 
 def _drop_raw_close(df: pd.DataFrame) -> pd.DataFrame:
@@ -963,18 +879,43 @@ def _csv_daily(df: pd.DataFrame) -> pd.DataFrame:
         정규화된 프레임. `mcap`·`ev` 는 달러 단위.
     """
     frame = normalize_columns(df, "sharadar")
+    return _millions_to_dollars(frame)
+
+
+def _millions_to_dollars(frame: pd.DataFrame) -> pd.DataFrame:
+    """DAILY 의 `mcap`·`ev` 를 백만 달러에서 달러로 바꾼다.
+
+    숫자로 읽지 못한 값은 결측이 되므로 수를 세어 경고한다 — 여기서 이미 결측으로 바뀌면
+    스토어의 변환 실패 집계(ST-12)에 잡히지 않고, 시총 필터가 그 종목을 조용히 뺀다.
+
+    Args:
+        frame: 정규화된 DAILY 프레임. 제자리에서 고친다.
+
+    Returns:
+        같은 프레임.
+    """
     for col in ("mcap", "ev"):
-        if col in frame.columns:
-            frame[col] = pd.to_numeric(frame[col], errors="coerce") * 1e6
+        if col not in frame.columns:
+            continue
+        values = pd.to_numeric(frame[col], errors="coerce")
+        given = frame[col].notna() & (frame[col].astype(str).str.strip() != "")
+        bad = given & values.isna()
+        if bad.any():
+            logger.warning(
+                "DAILY %s: 숫자로 읽지 못한 값 %d개를 결측으로 둔다 (예: %s)",
+                col,
+                int(bad.sum()),
+                ", ".join(repr(v) for v in frame.loc[bad, col].head(3)),
+            )
+        frame[col] = values * 1e6
     return frame
 
 
 def _csv_tickers(df: pd.DataFrame) -> pd.DataFrame:
     """TICKERS 벌크 CSV → 정규화 메타.
 
-    CSV 는 `isdelisted`, 스토어는 `is_delisted` 를 쓴다. API 경로만 리네임하고
-    있어서 벌크로 적재하면 폐지 여부가 통째로 NULL 이 된다 — 폐지 종목을 사놓고
-    어느 것이 폐지됐는지 모르게 되므로, 생존편향 제거가 여기서 무산된다.
+    CSV 의 `isdelisted` 는 필드 카탈로그(`schema.py`)를 거쳐 `is_delisted` 가 된다. 이 이름이
+    빠지면 폐지 여부가 통째로 NULL 이 되어 생존편향 제거가 무산된다.
 
     Args:
         df: TICKERS 벌크 CSV 청크 (벤더 컬럼명).
@@ -982,10 +923,7 @@ def _csv_tickers(df: pd.DataFrame) -> pd.DataFrame:
     Returns:
         정규화된 티커 메타 프레임 (`is_delisted` 포함).
     """
-    out = normalize_columns(df, "sharadar")
-    if "isdelisted" in out.columns and "is_delisted" not in out.columns:
-        out = out.rename(columns={"isdelisted": "is_delisted"})
-    return out
+    return normalize_columns(df, "sharadar")
 
 
 def _csv_institutions(df: pd.DataFrame) -> pd.DataFrame:

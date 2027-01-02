@@ -36,15 +36,15 @@ written down:** [`docs/journal/`](journal/README.md).
 ### Tactical asset allocation — nine pre-registered, nine rejected
 
 Monthly rotation across 18 ETFs. **Nine pre-registered configurations, all nine
-rejected: PBO = 0.770.** The gate was not relaxed.
+rejected: PBO = 0.778** (re-measured 2026-12-20). The gate was not relaxed.
 
 That does not mean nothing works. All six BAA variants (Keller 2022) beat 60/40 on
-Calmar without exception, 0.535–0.812 against 0.354 — but PBO across just those six is
-0.861, so **which one is best cannot be determined from this data.** Both sentences
+Calmar without exception, 0.540–0.809 against 0.351 — but PBO across just those six is
+0.877, so **which one is best cannot be determined from this data.** Both sentences
 have to stand together.
 
 The nine configurations, the eight defects caught along the way, and why VAA measured
-6.07% here against the papers' 16–17% are in
+6.06% here against the papers' 16–17% are in
 [`docs/taa/01-results.md`](taa/01-results.md) (Korean) and
 [`docs/journal/`](journal/README.md).
 
@@ -55,7 +55,7 @@ flowchart LR
     subgraph Factor engine
         SH[(Sharadar<br/>sf1 · sep · daily · actions)] -->|"opt-factor ingest"| STORE[(PITStore<br/>us.duckdb)]
         STORE --> CTX["PanelContext<br/>(datekey-aligned, no look-ahead)"]
-        CTX --> DSL["Factor DSL<br/>155 factors, factor/library"]
+        CTX --> DSL["Factor DSL<br/>152 factors, factor/library"]
         DSL --> UNIV["Universe filters<br/>price · dollar-volume · sector"]
         UNIV --> PIPE["FactorPipeline.run<br/>factor/pipeline.py"]
         PIPE --> BT["Backtest engine<br/>factor/backtest"]
@@ -83,9 +83,9 @@ flowchart LR
 ```text
 src/opt_portfolio/
 ├── factor/            # factor engine — the main subsystem
-│   ├── data/          #   vendor adapters (Sharadar, FMP), PIT validation, DuckDB PITStore
+│   ├── data/          #   vendor adapters (Sharadar, SEC), PIT validation, DuckDB PITStore
 │   ├── dsl/           #   factor expression language and PanelContext (no look-ahead)
-│   ├── library/       #   155 factor definitions
+│   ├── library/       #   152 factor definitions
 │   ├── universe/      #   price / dollar-volume / sector / market-cap filters
 │   ├── portfolio/     #   scoring and weighting schemes
 │   ├── backtest/      #   backtest engine, cost model, 200-day timing overlay
@@ -114,10 +114,14 @@ Module dependencies, data flow and the store schema are in [ARCHITECTURE.md](../
 > `Provider` protocol, so swapping sources means rewriting one file.
 
 ```bash
-# Ingest data (Sharadar subscription required)
+# Ingest data (Sharadar subscription required). Load the TICKERS bulk CSV first: with
+# --universe store the delisted names come along; without it only live tickers are found.
 export SHARADAR_API_KEY=...
-uv run opt-factor ingest --store us.duckdb --provider sharadar \
-  --tables sf1,sep,daily,actions,sp500,tickers
+uv run opt-factor ingest --store us.duckdb --provider csv --kind tickers --csv tickers.csv
+uv run opt-factor ingest --store us.duckdb --provider sharadar --universe store \
+  --tables sf1,sep,daily,actions,sp500
+# SPY is a fund, so it is not in SEP. Timing needs it: load it from the funds bulk file.
+uv run python scripts/ensure_benchmark.py --store us.duckdb --funds-zip funds.csv.zip
 
 # Screen factor predictive power — decile spread, IC, turnover
 uv run python scripts/factor_lab.py --store us.duckdb --factors GP_A,PER,SIZE
@@ -144,6 +148,7 @@ A strategy is one JSON file read by `opt-factor` (unknown keys abort). The field
 |---|---|---|
 | `factors` / `factor_weights` | — / equal | Factor names from `opt-factor factors` |
 | `timing_ma_days` | `null` | e.g. `200`: hold cash when the benchmark is below its moving average |
+| `universe.index_membership` | **`"sp500"`** | Only names that were in the index on that date (needs the `sp500` table). `null` opens the whole store, which a market-cap band study needs |
 | `universe.min_price_usd` | **5.0** | Guard — minimum unadjusted price |
 | `universe.min_adv_usd` | **1,000,000** | Guard — minimum 20-day average dollar volume |
 | `universe.min_mcap_usd` / `max_mcap_usd` | `null` | Market-cap band |
@@ -156,9 +161,8 @@ Turning a guard off (setting it to `0`/`null`) must be justified in the config o
 | Environment variable | Needed for |
 |---|---|
 | `SHARADAR_API_KEY` | `opt-factor ingest --provider sharadar` (falls back to `NASDAQ_DATA_LINK_API_KEY`) |
-| `FMP_API_KEY` | Optional FMP adapter (short interest, estimates); no CLI command uses it yet |
 
-No other environment variables are read; tests and every read-only command run without them.
+`OPT_FACTOR_CONFIG_DIR` changes the folder where `opt-factor-tui` looks for configs. No other environment variables are read; tests and every read-only command run without them.
 
 ## Develop
 

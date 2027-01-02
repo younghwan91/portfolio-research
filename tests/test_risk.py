@@ -13,26 +13,26 @@ import pytest
 from opt_portfolio.analysis.risk import RiskAnalyzer
 
 
-@pytest.fixture()
+@pytest.fixture
 def analyzer() -> RiskAnalyzer:
     return RiskAnalyzer(risk_free_rate=0.02)
 
 
-@pytest.fixture()
+@pytest.fixture
 def positive_returns() -> pd.Series:
     """Consistent 1%/month returns — low risk, positive drift."""
     rng = np.random.default_rng(1)
     return pd.Series(rng.normal(0.01, 0.02, 60))
 
 
-@pytest.fixture()
+@pytest.fixture
 def negative_returns() -> pd.Series:
     """Consistent -1%/month returns."""
     rng = np.random.default_rng(2)
     return pd.Series(rng.normal(-0.01, 0.02, 60))
 
 
-@pytest.fixture()
+@pytest.fixture
 def price_series() -> pd.Series:
     """60-month price series derived from positive returns."""
     rng = np.random.default_rng(1)

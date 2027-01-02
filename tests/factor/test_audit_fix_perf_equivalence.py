@@ -32,7 +32,7 @@ from opt_portfolio.factor.research.selection import SELECTORS
 from opt_portfolio.factor.universe.filters import UniverseConfig
 from tests.factor.conftest import BENCH
 
-_UNIVERSE = UniverseConfig(min_adv_usd=0.0, exclude_distressed=False)
+_UNIVERSE = UniverseConfig(index_membership=None, min_adv_usd=0.0, exclude_distressed=False)
 
 
 def _old_panel(ctx: PanelContext, spec: FactorSpec, dates: pd.DatetimeIndex) -> pd.DataFrame:
@@ -101,7 +101,8 @@ class TestForwardReturnsAt:
         dates = close.index[[0, 3, 11, 14, 19, 20, 24, 30, 36, 39]]
         vals = forward_returns_at(close, dates, 1).to_numpy()
 
-        assert close.iloc[15, 1] == 0.0 and dates[3] == close.index[14]  # ZEROCO 진입가 0
+        assert close.iloc[15, 1] == 0.0  # ZEROCO 진입가 0
+        assert dates[3] == close.index[14]
         assert np.isnan(vals[3, 1])  # ±inf 가 아니라 NaN
         assert not np.isinf(vals).any()
         assert np.isnan(vals).any()  # 결측·0/0·폐지·끝 범위
@@ -300,7 +301,7 @@ class TestScoreCache:
         assert pipe.scores(self._config()) is first  # 새 객체지만 같은 설정
 
         dates = pipe.signal_dates(cfg.signal_freq)
-        panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
+        panels = {s.name: pipe.factor_panel(s, dates, cfg) for s in cfg.resolved_factors()}
         pd.testing.assert_frame_equal(first, composite_score(panels, None), check_exact=True)
 
     def test_different_weights_give_different_frame(self, synth_ctx: PanelContext) -> None:
@@ -316,7 +317,7 @@ class TestScoreCache:
         assert pipe.scores(cfg, factor_weights=dict(weights)) is weighted
 
         dates = pipe.signal_dates(cfg.signal_freq)
-        panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
+        panels = {s.name: pipe.factor_panel(s, dates, cfg) for s in cfg.resolved_factors()}
         pd.testing.assert_frame_equal(weighted, composite_score(panels, weights), check_exact=True)
 
     def test_cache_is_bounded(self, synth_ctx: PanelContext) -> None:
@@ -336,7 +337,7 @@ class TestScoreCache:
 
         # 옛 경로: 전체 D×N 순방향 수익으로 고르고, 고른 패널을 그대로 합성
         dates = pipe.signal_dates(cfg.signal_freq)
-        panels = {s.name: pipe.factor_panel(s, dates) for s in cfg.resolved_factors()}
+        panels = {s.name: pipe.factor_panel(s, dates, cfg) for s in cfg.resolved_factors()}
         old_fwd = forward_returns(pipe.close, horizon=21).reindex(dates)
         names = SELECTORS[cfg.select_method](panels, old_fwd, end=train_end, k=cfg.select_top_k)
         # 캐시 키는 (해석된 팩터, freq, horizon, k, 기준, train_end) 다 (리뷰 PL-17)

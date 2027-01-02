@@ -19,7 +19,7 @@ import pytest
 import requests
 from tenacity import wait_none
 
-from opt_portfolio.factor.data import fmp, provider, sharadar
+from opt_portfolio.factor.data import provider, sharadar
 from opt_portfolio.factor.data.limits import NDL_TICKER_PARAM_MAX_CHARS, SHARADAR_PAGE_LIMIT
 from opt_portfolio.factor.data.provider import (
     APIRequestError,
@@ -45,7 +45,7 @@ _PROVIDER_LOGGER = "opt_portfolio.factor.data.provider"
 _DOC = Path(__file__).resolve().parents[2] / "docs" / "factor-system" / "04-data-contract.md"
 
 
-@pytest.fixture()
+@pytest.fixture
 def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     """재시도 대기를 없앤다 — 재시도 횟수·로그만 본다."""
     monkeypatch.setattr(SharadarProvider._fetch.retry, "wait", wait_none())
@@ -133,11 +133,6 @@ class TestRawFallbackIsDropped:
         out = normalize_columns(raw, "sharadar")
         assert out["debt"].tolist() == [7.0]
         assert out["close"].tolist() == [4.0]
-
-    def test_fmp_close_is_renamed_not_dropped(self) -> None:
-        # FMP 의 `close` 는 closeunadj 로 매핑된 벤더 컬럼이다 — 원시 폴백이 아니다
-        out = normalize_columns(pd.DataFrame({"close": [3.0]}), "fmp")
-        assert out["closeunadj"].tolist() == [3.0]
 
 
 # ------------------------------------------------------------- A 1-18 · PV-3 · SH-13
@@ -348,6 +343,17 @@ class TestInsiderPageMerge:
         assert out["insider_net_shares"].tolist() == [-100.0]
 
 
+def test_unreadable_daily_values_are_counted(caplog: pytest.LogCaptureFixture) -> None:
+    """백만 달러 환산이 먼저 결측으로 바꿔 스토어의 변환 실패 집계(ST-12)를 비켜 갔다."""
+    raw = pd.DataFrame({"mcap": ["1234.5", "1,234.5", "", None], "ev": [1.0, 2.0, 3.0, 4.0]})
+    with caplog.at_level(logging.WARNING):
+        out = sharadar._millions_to_dollars(raw)
+    assert out["mcap"].iloc[0] == 1234.5e6
+    assert out["mcap"].isna().tolist() == [False, True, True, True]
+    assert "DAILY mcap: 숫자로 읽지 못한 값 1개" in caplog.text
+    assert "DAILY ev" not in caplog.text
+
+
 # ----------------------------------------------------------------- SH-12 · SH-15
 
 
@@ -385,6 +391,30 @@ class TestHttpPolicy:
         sharadar._default_get_json("https://api.example.test/x", {"api_key": "SECRET"})
         assert logging.getLogger("urllib3").getEffectiveLevel() >= logging.INFO
 
+    def test_malformed_response_headers_do_not_log_the_key(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """응답 헤더가 깨지면 urllib3 가 전체 URL 을 WARNING 으로 남긴다 (2026-12-24 리뷰)."""
+        import socket
+        import threading
+
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def answer() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nbroken header\r\nContent-Length: 2\r\n\r\n{}")
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        with server, caplog.at_level(logging.DEBUG):
+            port = server.getsockname()[1]
+            sharadar._default_get_json(f"http://127.0.0.1:{port}/x", {"api_key": "SECRET"})
+            thread.join(5)
+        assert "Failed to parse headers" in caplog.text
+        assert "SECRET" not in caplog.text
+
     def test_retry_is_logged(self, no_backoff: None, caplog: pytest.LogCaptureFixture) -> None:
         # SH-15: before_sleep 로그가 없어 재시도가 일어났는지 알 수 없었다
         prov, calls = _provider([TransientAPIError("HTTP 503: https://x"), _EMPTY])
@@ -402,7 +432,7 @@ class TestSharedContract:
     def test_adapters_share_exception_classes(self) -> None:
         """SH-20·FMP-9: 같은 이름의 예외를 모듈마다 정의해 한 except 로 둘을 못 잡았다."""
         for name in ("TransientAPIError", "APIHTTPError"):
-            assert getattr(sharadar, name) is getattr(fmp, name) is getattr(provider, name)
+            assert getattr(sharadar, name) is getattr(provider, name)
         assert sharadar.TruncatedDataError is TruncatedDataError
 
     @pytest.mark.parametrize("method", ["fundamentals", "prices", "tickers"])

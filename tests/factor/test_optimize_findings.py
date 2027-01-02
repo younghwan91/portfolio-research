@@ -265,7 +265,7 @@ class TestNoFiniteTrialInFold:
         with pytest.raises(RuntimeError, match="폴드 1/.*유한한 목적값을 낸 시도가 없습니다"):
             run_walk_forward(too_short, SPACE_X, CAL, method="random", n_trials_per_fold=4)
 
-        assert starts and all(s == CAL[0] for s in starts)  # test 구간은 한 번도 안 돌았다
+        assert set(starts) == {CAL[0]}  # test 구간은 한 번도 안 돌았다
 
 
 # ------------------------------------------------------------------ WF-5 페이지 크기
@@ -304,7 +304,8 @@ class TestTrainEndPassing:
 
         self._run(evaluate)
 
-        assert received and all(isinstance(t, pd.Timestamp) for t in received)
+        assert received
+        assert all(isinstance(t, pd.Timestamp) for t in received)
 
     def test_explicit_flag_wins(self) -> None:
         received: list[Any] = []
@@ -317,7 +318,8 @@ class TestTrainEndPassing:
 
         self._run(evaluate, pass_train_end=False)
 
-        assert received and all(t is None for t in received)
+        assert received
+        assert all(t is None for t in received)
 
     def test_uninspectable_evaluator_requires_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def no_signature(obj: Any) -> inspect.Signature:
